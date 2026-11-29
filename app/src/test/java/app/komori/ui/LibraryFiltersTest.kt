@@ -5,6 +5,7 @@ import app.komori.data.LibraryCount
 import app.komori.data.Manga
 import app.komori.data.Shelf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -66,23 +67,70 @@ class LibraryFiltersTest {
     }
 
     @Test
-    fun multipleLibrariesAreOredAndUncategorizedIsSupported() {
+    fun oneCustomLibraryIsSelectedAtATime() {
+        assertEquals(listOf(first.id), ids(LibraryFilters(category = "action")))
+        assertEquals(listOf(second.id), ids(LibraryFilters(category = "romance")))
+        assertEquals(listOf(first.id, second.id, third.id), ids(LibraryFilters(category = null)))
+
+        assertEquals("action", nextLibrarySelection(null, "action"))
+        assertEquals("romance", nextLibrarySelection("action", "romance"))
+        assertNull(nextLibrarySelection("action", "action"))
+    }
+
+    @Test
+    fun unreadAndReadFiltersAreIndependentFromReadingStatus() {
+        assertEquals(listOf(first.id, third.id), ids(LibraryFilters(read = LibraryReadFilter.UNREAD)))
+        assertEquals(listOf(second.id), ids(LibraryFilters(read = LibraryReadFilter.READ)))
         assertEquals(
-            listOf(first.id, second.id),
-            ids(LibraryFilters(categories = setOf("action", "romance"))),
+            listOf(first.id),
+            ids(
+                LibraryFilters(
+                    read = LibraryReadFilter.UNREAD,
+                    favoritesOnly = true,
+                    download = LibraryDownloadFilter.DOWNLOADED,
+                )
+            ),
         )
         assertEquals(
-            listOf(first.id, third.id),
-            ids(LibraryFilters(categories = setOf("action", UNCATEGORIZED_LIBRARY))),
+            listOf(second.id),
+            ids(LibraryFilters(read = LibraryReadFilter.READ, statuses = setOf("Completed"))),
         )
     }
 
     @Test
-    fun unreadAndFavoriteFiltersCanBeCombined() {
-        assertEquals(
-            listOf(first.id),
-            ids(LibraryFilters(favoritesOnly = true, unreadOnly = true, download = LibraryDownloadFilter.DOWNLOADED)),
+    fun titlesWithoutChapterCountsAreNotReportedAsUnread() {
+        val unknown = Manga("weeb:unknown", "Unknown", "", "")
+        val result = filterLibraryTitles(
+            listOf(unknown),
+            emptyMap(),
+            emptyMap(),
+            emptySet(),
+            emptyMap(),
+            LibraryFilters(read = LibraryReadFilter.READ),
         )
+        assertEquals(listOf(unknown.id), result.map { it.id })
+        assertTrue(
+            filterLibraryTitles(
+                listOf(unknown),
+                emptyMap(),
+                emptyMap(),
+                emptySet(),
+                emptyMap(),
+                LibraryFilters(read = LibraryReadFilter.UNREAD),
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun sourceOptionsUseEachTitlesActualSource() {
+        assertEquals(listOf("asura", "hive", "mangadex"), librarySourceKeys(titles))
+        assertEquals("AsuraScans", librarySourceLabel("asura"))
+        assertEquals("HiveToons", librarySourceLabel("hive"))
+        assertEquals("MangaDex", librarySourceLabel("mangadex"))
+        assertEquals("Local", librarySourceLabel("local"))
+        assertEquals("new-source", librarySourceLabel("new-source"))
+        assertEquals(listOf(first.id), ids(LibraryFilters(sources = setOf("asura"))))
+        assertEquals(listOf(second.id), ids(LibraryFilters(sources = setOf("hive"))))
     }
 
     @Test
@@ -90,10 +138,10 @@ class LibraryFiltersTest {
         val original = LibraryFilters(
             download = LibraryDownloadFilter.NOT_DOWNLOADED,
             statuses = setOf("Reading", "On hold"),
-            categories = setOf("action", UNCATEGORIZED_LIBRARY),
+            category = "action",
             sources = setOf("asura", "hive"),
             favoritesOnly = true,
-            unreadOnly = true,
+            read = LibraryReadFilter.UNREAD,
         )
         val saved = with(LibraryFiltersSaver) {
             androidx.compose.runtime.saveable.SaverScope { true }.save(original)
@@ -105,14 +153,13 @@ class LibraryFiltersTest {
     @Test
     fun staleCategoryRemovalKeepsOtherFilters() {
         val filters = LibraryFilters(
-            categories = setOf("deleted", "kept"),
+            category = "deleted",
             statuses = setOf("Reading"),
-            unreadOnly = true,
+            read = LibraryReadFilter.UNREAD,
         )
-        val updated = filters.copy(categories = filters.categories - "deleted")
-        assertTrue("deleted" !in updated.categories)
-        assertEquals(setOf("kept"), updated.categories)
+        val updated = filters.copy(category = null)
+        assertNull(updated.category)
         assertEquals(setOf("Reading"), updated.statuses)
-        assertTrue(updated.unreadOnly)
+        assertEquals(LibraryReadFilter.UNREAD, updated.read)
     }
 }

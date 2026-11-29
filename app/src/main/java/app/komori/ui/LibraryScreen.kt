@@ -92,30 +92,22 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
     val libraryTabs = rememberLazyListState()
     val libraryGrid = rememberLazyGridState()
     var filter by rememberSaveable { mutableStateOf("Saved") }
-    var libraryCollection by rememberSaveable { mutableStateOf("All titles") }
     var filters by rememberSaveable(stateSaver = LibraryFiltersSaver) { mutableStateOf(LibraryFilters()) }
-    val activeCollection = if (librarySection) libraryCollection else filter
     var showLibraryFilters by remember { mutableStateOf(false) }
     var manageLibraries by remember { mutableStateOf(false) }
     if (manageLibraries) CategoryManagerDialog(vm) { manageLibraries = false }
     var knownLibraries by remember { mutableStateOf(emptySet<String>()) }
-    LaunchedEffect(categoryNames, filters.categories) {
+    LaunchedEffect(categoryNames, filters.category) {
         val current = categoryNames.map { it.id }.toSet()
-        // Wait for the first library load before pruning restored selections, but still
-        // remove filters for libraries that were deleted while the app was running.
-        val stale =
-            if (current.isNotEmpty() || knownLibraries.isNotEmpty())
-                filters.categories.filter { it != UNCATEGORIZED_LIBRARY && it !in current }.toSet()
-            else emptySet()
-        if (stale.isNotEmpty()) filters = filters.copy(categories = filters.categories - stale)
+        // Wait for the first library load before pruning a restored selection, but still
+        // clear the filter when its library is deleted while the app is running.
+        if (
+            filters.category != null && filters.category !in current &&
+            (current.isNotEmpty() || knownLibraries.isNotEmpty())
+        ) filters = filters.copy(category = null)
         knownLibraries = current
     }
-    if (showLibraryFilters) LibraryFilterDialog(vm, filters, activeCollection, librarySection,
-        { selected, collection ->
-            filters = selected
-            if (librarySection) libraryCollection = collection else filter = collection
-        },
-        { showLibraryFilters = false })
+    if (showLibraryFilters) LibraryFilterDialog(vm, filters, { filters = it }, { showLibraryFilters = false })
     val downloadedIds = remember(downloads) { downloadedMangaIds(downloads) }
     val settings by vm.settings.collectAsStateWithLifecycle()
     fun openLibraryTitle(title: Manga, immediately: Boolean) {
@@ -132,21 +124,23 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
             librarySection = saved.startsWith("library:")
             if (librarySection) {
                 val id = saved.removePrefix("library:")
-                filters = filters.copy(categories = id.takeIf { it.isNotEmpty() && (it == UNCATEGORIZED_LIBRARY || vm.app.dao.backupCategories().any { row -> row.id == it }) }?.let(::setOf).orEmpty())
+                filters = filters.copy(
+                    category = id.takeIf { it.isNotEmpty() && vm.app.dao.backupCategories().any { row -> row.id == it } },
+                )
             } else {
                 filter = saved.removePrefix("collection:").takeIf { it in listOf("Saved", "Liked", "History") } ?: "Saved"
             }
             initialized = true
         }
     }
-    val persistedLibrarySelection = filters.categories.singleOrNull().orEmpty()
+    val persistedLibrarySelection = filters.category.orEmpty()
     LaunchedEffect(initialized, librarySection, persistedLibrarySelection, filter) {
         if (initialized) vm.libraryView(if (librarySection) "library:$persistedLibrarySelection" else "collection:$filter")
     }
     LaunchedEffect(initialized, librarySection, persistedLibrarySelection, categoryNames) {
         if (initialized && librarySection) {
-            val index = categoryNames.indexOfFirst { it.id == persistedLibrarySelection }.let { if (it < 0) 0 else it + 1 }
-            libraryTabs.scrollToItem(index)
+            val index = categoryNames.indexOfFirst { it.id == persistedLibrarySelection }
+            if (index >= 0) libraryTabs.scrollToItem(index)
         }
     }
     var query by rememberSaveable { mutableStateOf("") }
@@ -188,24 +182,17 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
         }
         if (!imagesSection) {
             val activeFilters = buildList {
-                if (librarySection && libraryCollection != "All titles")
-                    add(libraryCollection to { libraryCollection = "All titles" })
                 if (!librarySection && filter != "Saved")
                     add(filter to { filter = "Saved" })
                 if (filters.download != LibraryDownloadFilter.ALL)
                     add(filters.download.label to { filters = filters.copy(download = LibraryDownloadFilter.ALL) })
+                if (filters.read != LibraryReadFilter.ALL)
+                    add(filters.read.label to { filters = filters.copy(read = LibraryReadFilter.ALL) })
                 filters.statuses.forEach { status -> add(status to { filters = filters.copy(statuses = filters.statuses - status) }) }
-                // The library strip already shows and removes category selections; only
-                // repeat them as chips when that strip is hidden in the Collection view.
-                if (!librarySection) filters.categories.forEach { id ->
-                    val label = if (id == UNCATEGORIZED_LIBRARY) "Uncategorized" else categoryNames.find { it.id == id }?.name ?: "Library"
-                    add(label to { filters = filters.copy(categories = filters.categories - id) })
-                }
                 filters.sources.forEach { key ->
-                    add(app.komori.data.sourceName(key) to { filters = filters.copy(sources = filters.sources - key) })
+                    add(librarySourceLabel(key) to { filters = filters.copy(sources = filters.sources - key) })
                 }
                 if (filters.favoritesOnly) add("Favorites" to { filters = filters.copy(favoritesOnly = false) })
-                if (filters.unreadOnly) add("Unread chapters" to { filters = filters.copy(unreadOnly = false) })
             }
             if (activeFilters.isNotEmpty()) {
                 FlowRow(
@@ -223,7 +210,7 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                     }
                     TextButton(onClick = {
                         filters = LibraryFilters()
-                        if (librarySection) libraryCollection = "All titles" else filter = "Saved"
+                        if (!librarySection) filter = "Saved"
                     }) { Text("Clear all") }
                 }
             }
@@ -275,17 +262,11 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
             }
         } else Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             LazyRow(Modifier.weight(1f), state = libraryTabs, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { FilterChip(selected = filters.categories.isEmpty(), onClick = { filters = filters.copy(categories = emptySet()) }, label = { Text("All") }) }
                 items(categoryNames, key = { it.id }) { library ->
                     FilterChip(
-                        selected = library.id in filters.categories,
+                        selected = filters.category == library.id,
                         onClick = {
-                            filters = filters.copy(
-                                categories =
-                                    if (library.id in filters.categories)
-                                        filters.categories - library.id
-                                    else filters.categories + library.id,
-                            )
+                            filters = filters.copy(category = nextLibrarySelection(filters.category, library.id))
                         },
                         label = { Text(library.name) },
                     )
@@ -295,7 +276,7 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
         }
         val recent = shelf.firstOrNull { it.lastRelease != null }
         val book = manga.find { it.id == recent?.mangaId }
-        if (book != null && settings.showContinue && query.isEmpty() && !librarySection && filter == "Saved" && filters.isEmpty) {
+        if (book != null && settings.showContinue && query.isEmpty() && !librarySection && filter == "Saved" && filters.copy(category = null).isEmpty) {
             Card(
                 onClick = { vm.open(book, true) },
                 modifier = Modifier.fillMaxWidth().padding(20.dp, 0.dp, 20.dp, 16.dp),
@@ -331,9 +312,9 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
         }
         run {
             val entries =
-                shelf.filter {
-                    when (activeCollection) {
-                        "All titles" -> true
+                if (librarySection) shelf
+                else shelf.filter {
+                    when (filter) {
                         "Liked" -> it.liked
                         "History" -> it.lastRelease != null
                         else -> it.saved
@@ -341,8 +322,11 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                 }
             val categoriesByTitle = remember(memberships) { memberships.groupBy { it.mangaId }.mapValues { (_, rows) -> rows.map { it.categoryId }.toSet() } }
             val baseTitles =
-                if (activeCollection == "All titles") manga
+                if (librarySection) manga
                 else entries.mapNotNull { entry -> mangaById[entry.mangaId] }
+            // A custom-library selection only narrows the Libraries tab. Saved, Liked and
+            // History stay independent even while a library chip is rememberSaveable.
+            val appliedFilters = if (librarySection) filters else filters.copy(category = null)
             val titles =
                 filterLibraryTitles(
                     baseTitles.filter { it.title.contains(query, true) },
@@ -350,15 +334,14 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                     countById,
                     downloadedIds,
                     categoriesByTitle,
-                    filters,
+                    appliedFilters,
                 ).let {
                     if (settings.libraryAlphabetical)
                         it.sortedBy { book -> book.title.lowercase() }
                     else it
                 }
             if (titles.isEmpty()) {
-                val filtered = query.isNotEmpty() || !filters.isEmpty ||
-                    (librarySection && libraryCollection != "All titles")
+                val filtered = query.isNotEmpty() || !appliedFilters.isEmpty
                 EmptyState(
                     KomoriIcons.MenuBook,
                     if (filtered) "No matching titles" else "Your next story starts here",
@@ -367,7 +350,7 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                     if (filtered) ({
                         query = ""
                         filters = LibraryFilters()
-                        if (librarySection) libraryCollection = "All titles" else filter = "Saved"
+                        if (!librarySection) filter = "Saved"
                     }) else discover,
                 )
             }

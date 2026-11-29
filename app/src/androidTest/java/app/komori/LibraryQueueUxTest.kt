@@ -35,7 +35,7 @@ class LibraryQueueUxTest {
         val second = LibraryCategory("ux-b-$token", "Second $token", 1001)
         val book = Manga("ux-book-$token", "Book $token", "", "")
         app.dao.putCategory(first); app.dao.putCategory(second)
-        app.dao.putManga(book); app.dao.putShelf(Shelf(book.id, saved = true))
+        app.dao.putManga(book); app.dao.putShelf(Shelf(book.id, saved = false))
         app.dao.putMembership(CategoryMembership(book.id, second.id))
         app.settings.libraryView("last", true); app.settings.libraryView("collection:Saved")
         lateinit var vm: ReaderViewModel
@@ -50,52 +50,73 @@ class LibraryQueueUxTest {
         try {
             compose.waitUntil(5000) { compose.onAllNodes(hasText("Collection") and isSelected()).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Collection").assertIsSelected()
+            compose.waitForIdle()
+            // Membership alone does not put a title in Saved.
+            compose.onAllNodesWithText(book.title).assertCountEquals(0)
+
             compose.onNodeWithText("Libraries", useUnmergedTree = true).performClick()
-            compose.onNodeWithText("All", useUnmergedTree = true).assertExists()
+            compose.onNodeWithText("All", useUnmergedTree = true).assertDoesNotExist()
             compose.onNodeWithContentDescription("Manage libraries").assertIsDisplayed().assertHasClickAction().assertTouchWidthIsEqualTo(48.dp)
             compose.onNodeWithText(first.name).performClick()
             compose.onAllNodesWithText(book.title).assertCountEquals(0)
             compose.onNodeWithText(second.name).performClick()
-            compose.onNodeWithText(book.title).assertExists()
-            // A second library joins the active filters. Remove the first library so the
-            // last-viewed value below still represents the single library under test.
-            compose.onNodeWithText(first.name).performClick()
-            app.dao.putShelf(Shelf(book.id, saved = false))
-            compose.waitUntil(5000) { vm.shelf.value.find { it.mangaId == book.id }?.saved == false }
-            compose.waitForIdle()
-            compose.onNodeWithText(book.title).assertExists()
+            compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
+            // Selecting another custom library replaces the first instead of adding to it.
+            compose.onNode(hasText(first.name) and isSelected()).assertDoesNotExist()
+            compose.onNode(hasText(second.name) and isSelected()).assertIsSelected()
             assertTrue(app.dao.backupMemberships().any { it.mangaId == book.id && it.categoryId == second.id })
+            assertEquals(false, app.dao.shelf(book.id)?.saved)
+            waitView("library:${second.id}")
+
+            compose.onNodeWithText("Collection").performClick()
+            compose.waitForIdle()
+            compose.onAllNodesWithText(book.title).assertCountEquals(0)
+            waitView("collection:Saved")
+            app.dao.putShelf(Shelf(book.id, saved = true))
+            compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
+
+            compose.onNodeWithText("Libraries", useUnmergedTree = true).performClick()
+            compose.waitUntil(5000) {
+                compose.onAllNodes(hasText(second.name) and isSelected()).fetchSemanticsNodes().isNotEmpty() &&
+                    compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty()
+            }
+            // Removing a custom-library membership leaves an explicitly saved title alone.
+            app.dao.removeMembership(book.id, second.id)
+            compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithText("Collection").performClick()
+            compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
+
+            app.dao.putMembership(CategoryMembership(book.id, second.id))
+            compose.onNodeWithText("Libraries", useUnmergedTree = true).performClick()
+            compose.waitUntil(5000) {
+                compose.onAllNodes(hasText(second.name) and isSelected()).fetchSemanticsNodes().isNotEmpty() &&
+                    compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty()
+            }
+            // The read filter is based on unread chapter counts, not the Reading status.
             compose.onNodeWithContentDescription("Filter library").performClick()
-            compose.onNodeWithText("Saved").performClick()
+            compose.onNodeWithText("Unread titles").performClick()
             compose.onNodeWithText("Apply").performClick()
             compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isEmpty() }
             compose.onNodeWithContentDescription("Filter library").performClick()
-            compose.onNodeWithText("All titles").performClick()
+            compose.onNodeWithText("All").performClick()
             compose.onNodeWithText("Apply").performClick()
-            compose.onNodeWithText(book.title).assertExists()
-            app.dao.putShelf(Shelf(book.id, saved = true))
-            compose.onNodeWithContentDescription("Filter library").performClick()
-            compose.onNodeWithText("Liked").performClick()
-            compose.onNodeWithText("Apply").performClick()
-            compose.onAllNodesWithText(book.title).assertCountEquals(0)
-            compose.onNodeWithContentDescription("Filter library").performClick()
-            compose.onNodeWithText("Saved").performClick()
-            compose.onNodeWithText("Apply").performClick()
-            compose.onNodeWithText(book.title).assertExists()
+            compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
             waitView("library:${second.id}")
             compose.runOnUiThread { screen++ }
             compose.waitUntil(5000) { compose.onAllNodes(hasText(second.name) and isSelected()).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(hasText(second.name) and isSelected()).assertIsSelected()
             compose.onNodeWithText("Collection").performClick()
-            compose.onNodeWithText(book.title).assertExists()
+            compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
             waitView("collection:Saved")
+
             app.settings.libraryView("library:${first.id}", true)
             compose.runOnUiThread { screen++ }
             compose.waitUntil(5000) { compose.onAllNodes(hasText(first.name) and isSelected()).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(hasText(first.name) and isSelected()).assertIsSelected()
             app.dao.deleteCategory(first.id)
             compose.waitUntil(5000) { runBlocking { app.settings.flow.first().lastLibraryView == "library:" } }
-            compose.onNodeWithText("All").assertIsSelected()
+            compose.onAllNodesWithText(first.name).assertCountEquals(0)
+            compose.onNode(hasText(second.name) and isSelected()).assertDoesNotExist()
             screenshot("komori-library-tabs")
         } finally {
             compose.runOnUiThread { vm.viewModelScope.cancel(); compose.activity.setContent {} }

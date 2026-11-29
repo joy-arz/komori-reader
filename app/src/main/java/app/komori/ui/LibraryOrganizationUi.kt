@@ -96,29 +96,12 @@ internal fun CategoryAssignmentDialog(vm: ReaderViewModel, ids: List<String>, ti
 internal fun LibraryFilterDialog(
     vm: ReaderViewModel,
     filters: LibraryFilters,
-    collection: String,
-    customLibraries: Boolean,
-    apply: (LibraryFilters, String) -> Unit,
+    apply: (LibraryFilters) -> Unit,
     dismiss: () -> Unit,
 ) {
-    val categories by vm.categories.collectAsStateWithLifecycle()
     val titles by vm.library.collectAsStateWithLifecycle()
-    val allowedCollections =
-        (if (customLibraries) listOf("All titles") else emptyList()) + listOf("Saved", "Liked", "History")
-    var collectionChoice by remember {
-        mutableStateOf(
-            collection.takeIf { it in allowedCollections }
-                ?: if (customLibraries) "All titles" else "Saved",
-        )
-    }
     var filtersChoice by remember(filters) { mutableStateOf(filters) }
-    var manage by remember { mutableStateOf(false) }
-    val availableSources =
-        remember(titles) {
-            titles.map { app.komori.data.sourceKey(it.id) }
-                .distinct()
-                .sortedBy { app.komori.data.sourceName(it) }
-        }
+    val availableSources = remember(titles) { librarySourceKeys(titles) }
     AlertDialog(onDismissRequest = dismiss, title = { Text("Filter Library") }, text = {
         LazyColumn(Modifier.heightIn(max = 460.dp)) {
             item { Text("Download status", style = MaterialTheme.typography.titleSmall) }
@@ -136,14 +119,22 @@ internal fun LibraryFilterDialog(
                     Text(label, Modifier.padding(top = 12.dp))
                 }
             }
-            item { ToolSwitch("Only favorites (Liked)", filtersChoice.favoritesOnly) { filtersChoice = filtersChoice.copy(favoritesOnly = it) } }
-            item { ToolSwitch("Only titles with unread chapters", filtersChoice.unreadOnly) { filtersChoice = filtersChoice.copy(unreadOnly = it) } }
-            item { Text("Collection", style = MaterialTheme.typography.titleSmall) }
-            items(allowedCollections) { choice ->
-                Row(Modifier.fillMaxWidth().clickable { collectionChoice = choice }) {
-                    RadioButton(collectionChoice == choice, { collectionChoice = choice }); Text(choice, Modifier.padding(top = 12.dp))
+            item { Text("Read status", style = MaterialTheme.typography.titleSmall) }
+            items(
+                listOf(
+                    LibraryReadFilter.ALL to "All",
+                    LibraryReadFilter.UNREAD to "Unread titles",
+                    LibraryReadFilter.READ to "Read titles",
+                )
+            ) { (key, label) ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { filtersChoice = filtersChoice.copy(read = key) },
+                ) {
+                    RadioButton(filtersChoice.read == key, { filtersChoice = filtersChoice.copy(read = key) })
+                    Text(label, Modifier.padding(top = 12.dp))
                 }
             }
+            item { ToolSwitch("Only favorites (Liked)", filtersChoice.favoritesOnly) { filtersChoice = filtersChoice.copy(favoritesOnly = it) } }
             item { Text("Reading status", style = MaterialTheme.typography.titleSmall) }
             item {
                 Row(
@@ -172,33 +163,6 @@ internal fun LibraryFilterDialog(
                     Text(status, Modifier.padding(top = 12.dp))
                 }
             }
-            item { Text("Library", style = MaterialTheme.typography.titleSmall) }
-            item {
-                Row(
-                    Modifier.fillMaxWidth().clickable { filtersChoice = filtersChoice.copy(categories = emptySet()) },
-                ) {
-                    Checkbox(filtersChoice.categories.isEmpty(), { if (it) filtersChoice = filtersChoice.copy(categories = emptySet()) })
-                    Text("All libraries", Modifier.padding(top = 12.dp))
-                }
-            }
-            items(listOf(UNCATEGORIZED_LIBRARY to "Uncategorized") + categories.map { it.id to it.name }) { (key, label) ->
-                val selected = key in filtersChoice.categories
-                Row(
-                    Modifier.fillMaxWidth().clickable {
-                        filtersChoice = filtersChoice.copy(
-                            categories = if (selected) filtersChoice.categories - key else filtersChoice.categories + key,
-                        )
-                    },
-                ) {
-                    Checkbox(selected, {
-                        filtersChoice = filtersChoice.copy(
-                            categories = if (selected) filtersChoice.categories - key else filtersChoice.categories + key,
-                        )
-                    })
-                    Text(label, Modifier.padding(top = 12.dp))
-                }
-            }
-            item { TextButton(onClick = { manage = true }) { Text("Manage libraries") } }
             if (availableSources.isNotEmpty()) {
                 item { Text("Sources", style = MaterialTheme.typography.titleSmall) }
                 item {
@@ -223,21 +187,20 @@ internal fun LibraryFilterDialog(
                                 sources = if (selected) filtersChoice.sources - key else filtersChoice.sources + key,
                             )
                         })
-                        Text(app.komori.data.sourceName(key), Modifier.padding(top = 12.dp))
+                        Text(librarySourceLabel(key), Modifier.padding(top = 12.dp))
                     }
                 }
             }
         }
     }, confirmButton = {
-        TextButton(onClick = { apply(filtersChoice, collectionChoice); dismiss() }) { Text("Apply") }
+        TextButton(onClick = { apply(filtersChoice); dismiss() }) { Text("Apply") }
     }, dismissButton = {
         Row {
             TextButton(onClick = {
-                apply(LibraryFilters(), if (customLibraries) "All titles" else "Saved")
+                apply(LibraryFilters())
                 dismiss()
             }) { Text("Reset") }
             TextButton(onClick = dismiss) { Text("Cancel") }
         }
     })
-    if (manage) CategoryManagerDialog(vm) { manage = false }
 }

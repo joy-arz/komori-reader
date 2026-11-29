@@ -125,17 +125,18 @@ class OfflineLibraryTest {
             compose.runOnUiThread { assertTrue(earlier.action()) }
             withTimeout(5000) { vm.categories.first { rows -> rows.indexOfFirst { it.id == created[1].id } < rows.indexOfFirst { it.id == created[0].id } } }
             assertEquals(created[1].id, app.dao.backupMemberships().single { it.mangaId == book.id }.categoryId)
-            app.settings.libraryView("collection:Saved", true)
+            assertNotEquals(true, app.dao.shelf(book.id)?.saved)
+            app.settings.libraryView("library:", true)
             compose.activity.runOnUiThread { compose.activity.setContent { MaterialTheme { Library(vm) { } } } }
             compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("Libraries", useUnmergedTree = true).performClick()
             compose.onNodeWithText("First $token").performClick()
             compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isEmpty() }
             compose.onNodeWithText("Second $token").performClick()
             compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(hasText("First $token") and isSelected()).assertDoesNotExist()
             withContext(Dispatchers.Main) { vm.deleteCategory(created[1].id) }.join()
             assertTrue(app.dao.backupMemberships().none { it.mangaId == book.id })
-            assertTrue(app.dao.shelf(book.id)!!.saved)
+            assertNotEquals(true, app.dao.shelf(book.id)?.saved)
             assertNotNull(app.dao.manga(book.id))
         } finally {
             compose.activity.runOnUiThread { compose.activity.setContent { } }

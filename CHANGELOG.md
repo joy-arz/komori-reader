@@ -1,5 +1,13 @@
 # Komori changelog
 
+## 0.8.23
+
+- Keep Saved and custom libraries independent. Assigning a title to a custom library no longer adds it to Saved, membership-only titles stay visible in Libraries and in metadata backups, and removing an assignment leaves Saved untouched.
+- Make custom-library switching single-select: choosing another library replaces the current chip instead of combining filters, tapping the active chip returns to all titles, and the custom-library strip no longer shows a redundant All chip.
+- Remove the duplicate Collection and Library selectors from the filter dialog. Use the existing Collection tabs and Libraries strip, which remain available outside the dialog.
+- Add a separate Read status filter with All, Unread titles and Read titles, based on actual unread chapter counts and independent from Reading status.
+- Show every Library source with its own display name and keep unknown sources readable instead of mislabeling them as MangaDex.
+
 ## 0.8.22
 
 - Keep Library covers inside their cards with consistent cropping, stable image state and preserved grid scroll when filters or tabs change.

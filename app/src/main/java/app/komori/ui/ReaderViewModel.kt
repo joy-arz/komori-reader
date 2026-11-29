@@ -997,8 +997,9 @@ class ReaderViewModel(
                     if (changes.values.any { it }) {
                         val title = dao.manga(id) ?: titles.find { it.id == id }
                             ?: throw IllegalArgumentException("This title is no longer available. Refresh and try again.")
+                        // Custom libraries are independent from Saved. Persist the title metadata
+                        // so the membership has something to display without changing the shelf.
                         dao.putManga(title)
-                        dao.putShelf((dao.shelf(id) ?: Shelf(id)).copy(saved = true))
                     }
                     for ((category, add) in changes) {
                         if (add) dao.putMembership(CategoryMembership(id, category)) else dao.removeMembership(id, category)

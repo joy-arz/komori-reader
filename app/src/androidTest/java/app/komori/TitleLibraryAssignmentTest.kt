@@ -20,7 +20,7 @@ import java.util.UUID
 class TitleLibraryAssignmentTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
-    @Test fun libraryPickerPreservesDuplicateConfirmationAndDoesNotSaveOnCancel() = runBlocking<Unit> {
+    @Test fun libraryPickerDoesNotSaveAndDuplicateConfirmationStillGuardsSave() = runBlocking<Unit> {
         val app = compose.activity.application as KomoriApp
         val token = UUID.randomUUID().toString()
         val old = Manga(sourceId("weeb", "/series/duplicate-$token"), "Duplicate $token", "", "")
@@ -34,14 +34,16 @@ class TitleLibraryAssignmentTest {
         try {
             compose.waitUntil(5000) { vm.library.value.any { it.id == old.id } && vm.shelf.value.any { it.mangaId == old.id && it.saved } }
             compose.onNodeWithContentDescription("Add to libraries").performClick()
-            compose.onNodeWithText("Already in your library?").assertIsDisplayed()
-            compose.onNodeWithText("Cancel").performClick()
-            assertNull(app.dao.shelf(book.id))
-            compose.onNodeWithContentDescription("Add to libraries").performClick()
-            compose.onNodeWithText("Add anyway").performClick()
             compose.onNodeWithText("Libraries · 1 title").assertIsDisplayed()
             compose.onNodeWithText("Cancel").performClick()
             assertNull(app.dao.shelf(book.id))
+            compose.onNodeWithContentDescription("Add to library").performClick()
+            compose.onNodeWithText("Already in your library?").assertIsDisplayed()
+            compose.onNodeWithText("Cancel").performClick()
+            assertNull(app.dao.shelf(book.id))
+            compose.onNodeWithContentDescription("Add to library").performClick()
+            compose.onNodeWithText("Add anyway").performClick()
+            compose.waitUntil(5000) { runBlocking { app.dao.shelf(book.id)?.saved == true } }
             assertTrue(app.dao.shelf(old.id)!!.saved)
         } finally {
             compose.runOnUiThread { vm.viewModelScope.cancel(); compose.activity.setContent {} }
@@ -52,7 +54,7 @@ class TitleLibraryAssignmentTest {
         }
     }
 
-    @Test fun titlePickerSavesIntoMultipleLibrariesAndCancelDoesNotMutate() = runBlocking<Unit> {
+    @Test fun titlePickerAssignsMultipleLibrariesWithoutSavingAndCancelDoesNotMutate() = runBlocking<Unit> {
         val app = compose.activity.application as KomoriApp
         val token = UUID.randomUUID().toString()
         val book = Manga(sourceId("demonic", "/manga/library-$token"), "Picker $token", "", "")
@@ -81,13 +83,13 @@ class TitleLibraryAssignmentTest {
             compose.onNodeWithText(b.name).performClick()
             compose.onNodeWithText("Apply").performClick()
             compose.waitUntil(5000) { runBlocking { app.dao.backupMemberships().count { it.mangaId == book.id } == 2 } }
-            assertTrue(app.dao.shelf(book.id)!!.saved)
+            assertNotEquals(true, app.dao.shelf(book.id)?.saved)
             assertEquals(book.title, app.dao.manga(book.id)!!.title)
             button.performClick()
             compose.onNodeWithText(a.name).performClick()
             compose.onNodeWithText("Apply").performClick()
             compose.waitUntil(5000) { runBlocking { app.dao.backupMemberships().filter { it.mangaId == book.id }.map { it.categoryId } == listOf(b.id) } }
-            assertTrue("Removing an assignment does not unsave the title", app.dao.shelf(book.id)!!.saved)
+            assertNotEquals("Removing an assignment does not save the title", true, app.dao.shelf(book.id)?.saved)
         } finally {
             compose.runOnUiThread { vm.viewModelScope.cancel(); compose.activity.setContent {} }
             app.dao.deleteCategory(a.id); app.dao.deleteCategory(b.id)

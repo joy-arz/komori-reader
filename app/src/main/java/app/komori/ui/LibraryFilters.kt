@@ -5,6 +5,7 @@ import app.komori.data.LibraryCount
 import app.komori.data.Manga
 import app.komori.data.Shelf
 import app.komori.data.sourceKey
+import app.komori.data.sourceNames
 
 internal enum class LibraryDownloadFilter {
     ALL,
@@ -19,21 +20,45 @@ internal enum class LibraryDownloadFilter {
         }
 }
 
+/** Independent from the reading status: it only checks whether chapters remain unread. */
+internal enum class LibraryReadFilter {
+    ALL,
+    UNREAD,
+    READ;
+
+    val label: String
+        get() = when (this) {
+            ALL -> "All read states"
+            UNREAD -> "Unread titles"
+            READ -> "Read titles"
+        }
+}
+
 /** Filters are ANDed across groups and ORed inside each multi-select group. */
 internal data class LibraryFilters(
     val download: LibraryDownloadFilter = LibraryDownloadFilter.ALL,
     val statuses: Set<String> = emptySet(),
-    val categories: Set<String> = emptySet(),
+    val category: String? = null,
     val sources: Set<String> = emptySet(),
     val favoritesOnly: Boolean = false,
-    val unreadOnly: Boolean = false,
+    val read: LibraryReadFilter = LibraryReadFilter.ALL,
 ) {
     val isEmpty: Boolean
         get() = download == LibraryDownloadFilter.ALL && statuses.isEmpty() &&
-            categories.isEmpty() && sources.isEmpty() && !favoritesOnly && !unreadOnly
+            category == null && sources.isEmpty() && !favoritesOnly && read == LibraryReadFilter.ALL
 }
 
-internal const val UNCATEGORIZED_LIBRARY = "uncategorized"
+/** Custom-library chips replace the current selection; tapping the active chip clears it. */
+internal fun nextLibrarySelection(current: String?, tapped: String): String? =
+    tapped.takeIf { it != current }
+
+/** Resolves the visible source label for a filter key, never guessing another source. */
+internal fun librarySourceLabel(key: String): String =
+    if (key == "local") "Local"
+    else sourceNames[key] ?: key.ifBlank { "Unknown source" }
+
+internal fun librarySourceKeys(titles: List<Manga>): List<String> =
+    titles.map { sourceKey(it.id) }.distinct().sortedBy { librarySourceLabel(it).lowercase() }
 
 internal fun downloadedMangaIds(downloads: List<app.komori.data.Download>): Set<String> =
     downloads.filter { it.done > 0 }.map { it.mangaId }.toSet()
@@ -48,19 +73,23 @@ internal fun filterLibraryTitles(
 ): List<Manga> = titles.filter { title ->
     val shelf = shelfById[title.id]
     val categories = categoriesByTitle[title.id].orEmpty()
+    val unread = counts[title.id]?.unread ?: 0
     val downloadMatches = when (filters.download) {
         LibraryDownloadFilter.ALL -> true
         LibraryDownloadFilter.DOWNLOADED -> title.id in downloadedIds
         LibraryDownloadFilter.NOT_DOWNLOADED -> title.id !in downloadedIds
     }
+    val readMatches = when (filters.read) {
+        LibraryReadFilter.ALL -> true
+        LibraryReadFilter.UNREAD -> unread > 0
+        LibraryReadFilter.READ -> unread == 0
+    }
     downloadMatches &&
+        readMatches &&
         (filters.statuses.isEmpty() || shelf?.status in filters.statuses) &&
-        (filters.categories.isEmpty() || filters.categories.any { selected ->
-            if (selected == UNCATEGORIZED_LIBRARY) categories.isEmpty() else selected in categories
-        }) &&
+        (filters.category == null || filters.category in categories) &&
         (filters.sources.isEmpty() || sourceKey(title.id) in filters.sources) &&
-        (!filters.favoritesOnly || shelf?.liked == true) &&
-        (!filters.unreadOnly || (counts[title.id]?.unread ?: 0) > 0)
+        (!filters.favoritesOnly || shelf?.liked == true)
 }
 
 private const val FILTER_SEPARATOR = "\u001F"
@@ -71,10 +100,10 @@ internal val LibraryFiltersSaver =
             listOf(
                 it.download.name,
                 it.statuses.joinToString(FILTER_SEPARATOR),
-                it.categories.joinToString(FILTER_SEPARATOR),
+                it.category.orEmpty(),
                 it.sources.joinToString(FILTER_SEPARATOR),
                 it.favoritesOnly,
-                it.unreadOnly,
+                it.read.name,
             )
         },
         restore = {
@@ -83,10 +112,12 @@ internal val LibraryFiltersSaver =
                     LibraryDownloadFilter.valueOf(it[0] as String)
                 }.getOrDefault(LibraryDownloadFilter.ALL),
                 statuses = (it[1] as String).split(FILTER_SEPARATOR).filter(String::isNotEmpty).toSet(),
-                categories = (it[2] as String).split(FILTER_SEPARATOR).filter(String::isNotEmpty).toSet(),
+                category = (it[2] as String).takeIf(String::isNotEmpty),
                 sources = (it[3] as String).split(FILTER_SEPARATOR).filter(String::isNotEmpty).toSet(),
                 favoritesOnly = it[4] as Boolean,
-                unreadOnly = it[5] as Boolean,
+                read = runCatching {
+                    LibraryReadFilter.valueOf(it[5] as String)
+                }.getOrDefault(LibraryReadFilter.ALL),
             )
         },
     )

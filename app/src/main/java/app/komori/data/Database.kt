@@ -110,7 +110,7 @@ interface LibraryDao {
     suspend fun backupCountsWithinLimits(): Boolean
 
     @Query("""SELECT
-        COALESCE((SELECT SUM(length(CAST(id || title || description || cover || creatorsJson || status || tagsJson AS BLOB))) FROM manga WHERE id IN (SELECT mangaId FROM shelf UNION SELECT mangaId FROM progress UNION SELECT mangaId FROM chapter_preferences)), 0) +
+        COALESCE((SELECT SUM(length(CAST(id || title || description || cover || creatorsJson || status || tagsJson AS BLOB))) FROM manga WHERE id IN (SELECT mangaId FROM shelf UNION SELECT mangaId FROM progress UNION SELECT mangaId FROM chapter_preferences UNION SELECT mangaId FROM category_memberships)), 0) +
         COALESCE((SELECT SUM(length(CAST(id || mangaId || json AS BLOB))) FROM chapters WHERE id IN (SELECT releaseId FROM progress UNION SELECT lastRelease FROM shelf)), 0) +
         COALESCE((SELECT SUM(length(CAST(releaseId || mangaId || chapterKey AS BLOB))) FROM progress), 0) +
         COALESCE((SELECT SUM(length(CAST(mangaId || status || COALESCE(lastRelease, '') AS BLOB))) FROM shelf), 0) +
@@ -122,7 +122,7 @@ interface LibraryDao {
     """)
     suspend fun backupSizeEstimate(): Long
 
-    @Query("SELECT * FROM manga WHERE id IN (SELECT mangaId FROM shelf UNION SELECT mangaId FROM progress UNION SELECT mangaId FROM chapter_preferences) ORDER BY id")
+    @Query("SELECT * FROM manga WHERE id IN (SELECT mangaId FROM shelf UNION SELECT mangaId FROM progress UNION SELECT mangaId FROM chapter_preferences UNION SELECT mangaId FROM category_memberships) ORDER BY id")
     suspend fun backupManga(): List<Manga>
 
     @Query("SELECT id FROM manga") suspend fun allMangaIds(): List<String>
@@ -135,7 +135,7 @@ interface LibraryDao {
     @Query("SELECT id, mangaId FROM chapters") suspend fun chapterOwners(): List<BackupChapterOwner>
     @Query("SELECT releaseId AS id, mangaId FROM downloads") suspend fun downloadOwners(): List<BackupChapterOwner>
 
-    @Query("SELECT * FROM manga WHERE id IN (SELECT mangaId FROM shelf UNION SELECT mangaId FROM downloads UNION SELECT mangaId FROM progress) ORDER BY title") fun observeManga(): Flow<List<Manga>>
+    @Query("SELECT * FROM manga WHERE id IN (SELECT mangaId FROM shelf UNION SELECT mangaId FROM downloads UNION SELECT mangaId FROM progress UNION SELECT mangaId FROM category_memberships) ORDER BY title") fun observeManga(): Flow<List<Manga>>
 
     @Query("SELECT * FROM shelf ORDER BY touched DESC") fun observeShelf(): Flow<List<Shelf>>
 
