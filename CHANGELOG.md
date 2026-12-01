@@ -1,5 +1,11 @@
 # Komori changelog
 
+## 0.8.24
+
+- Preserve the image format Atsumaru publishes instead of rewriting every AVIF page to WebP. AVIF-only chapters download again, while the WebP sibling is retried only when the published AVIF is missing or cannot be decoded on the device.
+- Resume Atsumaru downloads across a WebP/AVIF manifest change without discarding pages that already downloaded.
+- Retry Manhwa18.cc image transfers that fail with HTTP 505 over HTTP/1.1, and keep using that compatibility protocol for subsequent pages.
+
 ## 0.8.23
 
 - Keep Saved and custom libraries independent. Assigning a title to a custom library no longer adds it to Saved, membership-only titles stay visible in Libraries and in metadata backups, and removing an assignment leaves Saved untouched.

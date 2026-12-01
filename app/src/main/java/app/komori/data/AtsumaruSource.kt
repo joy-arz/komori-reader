@@ -15,6 +15,24 @@ import org.jsoup.Jsoup
 
 val atsumaruSources = setOf("atsu", "atsuadult")
 
+/**
+ * The same Atsumaru page in its sibling format. Atsumaru does not publish both formats for every
+ * chapter, so this is only retried after the published URL cannot be fetched or decoded.
+ */
+internal fun atsumaruImageAlternate(url: String, source: String): String? {
+    if (source !in atsumaruSources) return null
+    val target = url.toHttpUrlOrNull() ?: return null
+    if (!target.isHttps || target.username.isNotEmpty() || target.password.isNotEmpty()) return null
+    val path = target.encodedPath
+    val extension = path.substringAfterLast('.', "").lowercase()
+    val sibling = when (extension) {
+        "avif" -> "webp"
+        "webp" -> "avif"
+        else -> return null
+    }
+    return target.newBuilder().encodedPath(path.dropLast(extension.length) + sibling).build().toString()
+}
+
 /** The website's public comic API. Normal/adult IDs never share local ownership. */
 class AtsumaruSource(private val key: String, private val client: OkHttpClient,
     private val base: String = "https://atsu.moe", private val media: String = "https://cdn.atsu.moe") {
@@ -47,7 +65,11 @@ class AtsumaruSource(private val key: String, private val client: OkHttpClient,
     }
     private fun quoted(value: String) = "`" + value.replace("`", "\\`") + "`"
 
-    /** Keep absolute CDN URLs intact; relative API paths use the website's published CDN. */
+    /**
+     * Keep absolute CDN URLs intact; relative API paths use the website's published CDN.
+     * The API already publishes the format that exists for each page. Some chapters only have
+     * AVIF pages, so rewriting the published path to WebP turns readable pages into HTTP 404s.
+     */
     fun imageUrl(value: String): String {
         if (value.isBlank()) return ""
         val absolute = value.toHttpUrlOrNull()
@@ -57,9 +79,7 @@ class AtsumaruSource(private val key: String, private val client: OkHttpClient,
                 ?: throw ContentFailure("Invalid Atsumaru image location.")
         }
         require(url.isHttps || url.host == "localhost" || url.host == "127.0.0.1") { "Atsumaru images require HTTPS." }
-        // Atsumaru publishes WebP alternatives for clients without AVIF decoding (Android 8–11).
-        return if (url.encodedPath.endsWith(".avif", true)) url.newBuilder()
-            .encodedPath(url.encodedPath.dropLast(5) + ".webp").build().toString() else url.toString()
+        return url.toString()
     }
     private fun metadata(o: JSONObject): String {
         val tags = mutableListOf(SourceTag("en", "English", "language"), SourceTag(o.optString("type"), o.optString("type").replace("Manwha", "Manhwa"), "category"))

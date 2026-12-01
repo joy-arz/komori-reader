@@ -162,35 +162,63 @@ class Sources(val client: OkHttpClient, apiClient: OkHttpClient = client) {
     private val dexImages = apiClient
     private val dexCompatibility by lazy { apiClient.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).connectionPool(ConnectionPool()).build() }
     @Volatile private var dexImageCompatibilityUntil = 0L
+    private val manhwaCompatibility by lazy { client.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).connectionPool(ConnectionPool()).build() }
+    @Volatile private var manhwaCompatibilityUntil = 0L
+
+    private fun atsumaruAlternateApplies(error: IOException) =
+        error is ImageContentFailure && error.problem == ImageContentProblem.UNREADABLE ||
+            error is SourceHttpException && error.status in setOf(404, 410)
 
     suspend fun transferPage(id: String, url: String, file: java.io.File, progress: (Long, Long) -> Unit = { _, _ -> }) {
         sourceRequest(sourceKey(id), SourceStage.IMAGE) {
+        val key = sourceKey(id)
         val request = imageRequest(url, id)
-        if (sourceKey(id) != "mangadex") {
-            try { transferImage(client, request, file, progress) }
+        if (key != "mangadex") {
+            val usingManhwaCompatibility = key in manhwaSources && System.nanoTime() < manhwaCompatibilityUntil
+            try { transferImage(if (usingManhwaCompatibility) manhwaCompatibility else client, request, file, progress) }
             catch (error: IOException) {
                 // A redirect can move image delivery to another host; map the final host that failed.
                 val location = (error as? SourceHttpException)?.location ?: request.url
                 val alternative = when {
                     // 526 and legacy-CDN 502 are host specific; retry on www or the verified replacement image host.
-                    sourceKey(id) in manhwaSources && error is SourceHttpException &&
+                    key in manhwaSources && error is SourceHttpException &&
                         (error.status == 526 ||
                             error.status == 502 && location.host in manhwaLegacyImageHosts) ->
-                        manhwaImageFallback(location.toString(), sourceKey(id))?.toHttpUrlOrNull()
-                    sourceKey(id) == "demonic" && location.isHttps && location.port == 443 &&
+                        manhwaImageFallback(location.toString(), key)?.toHttpUrlOrNull()
+                    // Atsumaru publishes only one format for some pages. Retry the sibling only after
+                    // the published URL is missing or cannot be decoded on this device.
+                    key in atsumaruSources && atsumaruAlternateApplies(error) ->
+                        atsumaruImageAlternate(location.toString(), key)?.toHttpUrlOrNull()
+                    key == "demonic" && location.isHttps && location.port == 443 &&
                         location.host == "cdn.demoniclibs.com" && location.username.isEmpty() && location.password.isEmpty() &&
                         (error is ImageContentFailure || error is SourceHttpException && error.status in setOf(404, 410)) ->
                         location.newBuilder().host("cdn.librarydm.com").build()
                     else -> null
                 }
-                if (alternative == null) throw error
-                // Demonic's own reader advertises this exact alternate CDN on image error.
-                try { transferImage(client, imageRequest(alternative.toString(), id), file, progress) }
+                // Some Manhwa18 image shards answer HTTP/2 requests with 505 while the same URL
+                // works over HTTP/1.1. Keep using the compatible protocol for subsequent pages.
+                val protocolRetry = alternative == null && key in manhwaSources &&
+                    error is SourceHttpException && error.status == 505
+                if (alternative == null && !protocolRetry) throw error
+                try {
+                    if (protocolRetry) {
+                        transferImage(
+                            if (usingManhwaCompatibility) client else manhwaCompatibility,
+                            imageRequest(location.toString(), id), file, progress,
+                        )
+                        manhwaCompatibilityUntil =
+                            if (usingManhwaCompatibility) 0L else System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(15)
+                    } else {
+                        // Demonic's own reader advertises this exact alternate CDN on image error.
+                        transferImage(client, imageRequest(alternative.toString(), id), file, progress)
+                    }
+                }
                 catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-                catch (alternate: IOException) {
-                    if (requiresSourceAction(alternate) || failureKind(alternate) in setOf(FailureKind.RATE_LIMIT, FailureKind.SECURE_CONNECTION, FailureKind.STORAGE))
-                        throw alternate
-                    error.addSuppressed(alternate)
+                catch (retry: IOException) {
+                    if (protocolRetry && usingManhwaCompatibility) manhwaCompatibilityUntil = 0L
+                    if (requiresSourceAction(retry) || failureKind(retry) in setOf(FailureKind.RATE_LIMIT, FailureKind.SECURE_CONNECTION, FailureKind.STORAGE))
+                        throw retry
+                    error.addSuppressed(retry)
                     throw error
                 }
             }

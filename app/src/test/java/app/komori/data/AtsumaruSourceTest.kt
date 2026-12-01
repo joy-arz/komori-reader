@@ -59,10 +59,15 @@ class AtsumaruSourceTest {
             assertEquals("Source team", chapters[0].release().groupNames)
             assertEquals(chapters[0].release().key, chapters[1].release().key)
             assertNotEquals(chapters[0].id, chapters[1].id)
-            val pages = JSONArray().put(JSONObject().put("number", 1).put("image", "https://images.example/page.webp?signature=keep"))
+            val pages = JSONArray().put(JSONObject().put("number", 2).put("image", "/static/pages/book1/chapter1/1.avif"))
+                .put(JSONObject().put("number", 1).put("image", "https://images.example/page.webp?signature=keep"))
                 .put(JSONObject().put("number", 0).put("image", "/static/pages/book1/chapter1/0.webp"))
             server.enqueue(MockResponse().setBody(JSONObject().put("readChapter", JSONObject().put("id", "chapter1").put("pages", pages)).toString()))
-            assertEquals(listOf("https://cdn.atsu.moe/static/pages/book1/chapter1/0.webp", "https://images.example/page.webp?signature=keep"), source.pages(chapters[0].id))
+            assertEquals(listOf(
+                "https://cdn.atsu.moe/static/pages/book1/chapter1/0.webp",
+                "https://images.example/page.webp?signature=keep",
+                "https://cdn.atsu.moe/static/pages/book1/chapter1/1.avif",
+            ), source.pages(chapters[0].id))
             assertEquals("chapter1", server.takeRequest().requestUrl!!.queryParameter("chapterId"))
         }
     }
@@ -75,8 +80,24 @@ class AtsumaruSourceTest {
             server.enqueue(MockResponse().setBody(JSONObject().put("readChapter", JSONObject().put("id", "wrong").put("pages", JSONArray())).toString()))
             try { source.pages(sourceId("atsu", "/read/book1/chapter1")); fail("Expected chapter ownership failure") } catch (_: ContentFailure) { }
             assertThrows(IllegalArgumentException::class.java) { source.imageUrl("http://untrusted.example/page.png") }
-            assertEquals("https://cdn.atsu.moe/static/posters/test.webp?version=2", source.imageUrl("/static/posters/test.avif?version=2"))
+            assertEquals("https://cdn.atsu.moe/static/posters/test.avif?version=2", source.imageUrl("/static/posters/test.avif?version=2"))
+            assertEquals("https://cdn.atsu.moe/static/posters/test.avif", source.imageUrl("https://cdn.atsu.moe/static/posters/test.avif"))
         }
+    }
+    @Test fun publishedImageFormatIsKeptAndSiblingRetryStaysNarrow() {
+        val source = AtsumaruSource("atsu", OkHttpClient())
+        assertEquals("https://cdn.atsu.moe/static/pages/book1/0.webp", source.imageUrl("/static/pages/book1/0.webp"))
+        assertEquals(
+            "https://cdn.atsu.moe/static/pages/book1/0.webp?token=keep",
+            atsumaruImageAlternate("https://cdn.atsu.moe/static/pages/book1/0.avif?token=keep", "atsu"),
+        )
+        assertEquals(
+            "https://cdn.atsu.moe/static/pages/book1/0.avif",
+            atsumaruImageAlternate("https://cdn.atsu.moe/static/pages/book1/0.webp", "atsuadult"),
+        )
+        assertNull(atsumaruImageAlternate("https://cdn.atsu.moe/static/pages/book1/0.jpg", "atsu"))
+        assertNull(atsumaruImageAlternate("https://cdn.atsu.moe/static/pages/book1/0.avif", "weeb"))
+        assertNull(atsumaruImageAlternate("http://cdn.atsu.moe/static/pages/book1/0.avif", "atsu"))
     }
     @Test fun defaultsAndManualOrderKeepAdultSourceOffAndConsentShared() {
         assertEquals(listOf("asura", "hive", "demonic", "weeb", "atsu"), enabledSourceOrder(Settings()))

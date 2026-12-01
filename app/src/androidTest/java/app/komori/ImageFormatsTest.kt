@@ -137,6 +137,78 @@ class ImageFormatsTest {
         }
     }
 
+    @Test fun atsumaruKeepsPublishedAvifAndRetriesWebpOnlyWhenThePageFails() = runBlocking {
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val bytes = instrument.context.assets.open("images/sample.png").use { it.readBytes() }
+        for ((primary, expectedCalls) in listOf("valid" to 1, "unreadable" to 2, "missing" to 2)) {
+            val calls = mutableListOf<Request>()
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                synchronized(calls) { calls.add(request) }
+                val extension = request.url.encodedPath.substringAfterLast('.')
+                when {
+                    extension == "avif" && primary == "missing" ->
+                        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(404).message("Missing")
+                            .body(ByteArray(0).toResponseBody()).build()
+                    extension == "avif" && primary == "unreadable" ->
+                        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("Invalid")
+                            .body("not an image".toResponseBody()).build()
+                    extension == "avif" || extension == "webp" ->
+                        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                            .body(bytes.toResponseBody()).build()
+                    else -> throw AssertionError("Unexpected image format $extension")
+                }
+            }.build()
+            val file = File.createTempFile("atsu-format-", ".img", instrument.targetContext.cacheDir)
+            try {
+                Sources(client).transferPage(
+                    sourceId("atsu", "/read/book1/chapter1"),
+                    "https://cdn.atsu.moe/static/pages/book1/8f6056dc8add0a00.avif",
+                    file,
+                )
+                assertTrue(validImage(file))
+                assertEquals(expectedCalls, calls.size)
+                assertEquals("avif", calls.first().url.encodedPath.substringAfterLast('.'))
+                if (expectedCalls == 2) {
+                    assertEquals("webp", calls.last().url.encodedPath.substringAfterLast('.'))
+                    assertEquals(calls.first().url.encodedPath.substringBeforeLast('.'), calls.last().url.encodedPath.substringBeforeLast('.'))
+                }
+                assertEquals("https://atsu.moe/", calls.last().header("Referer"))
+            } finally {
+                file.delete()
+                client.dispatcher.executorService.shutdown()
+            }
+        }
+    }
+
+    @Test fun manhwa18ccRetriesA505ImageOverTheCompatibilityClient() = runBlocking {
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val bytes = instrument.context.assets.open("images/sample.png").use { it.readBytes() }
+        val calls = mutableListOf<Request>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val number = synchronized(calls) { calls.add(request); calls.size }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(if (number == 1) 505 else 200).message("Fixture")
+                .body(if (number == 1) ByteArray(0).toResponseBody() else bytes.toResponseBody()).build()
+        }.build()
+        val file = File.createTempFile("manhwa-505-", ".img", instrument.targetContext.cacheDir)
+        try {
+            Sources(client).transferPage(
+                sourceId("manhwa18cc", "/webtoon/fixture/chapter-1"),
+                "https://img02.manhwa18.cc/uploads/4411/19/1-c8fcf.jpg",
+                file,
+            )
+            assertTrue(validImage(file))
+            assertEquals(2, calls.size)
+            assertEquals(calls.first().url, calls.last().url)
+            assertEquals("https://manhwa18.cc/", calls.last().header("Referer"))
+        } finally {
+            file.delete()
+            client.dispatcher.executorService.shutdown()
+        }
+    }
+
     @Test fun alternateCdnPreservesVerificationCooldownTlsAndStorageActions() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val until = System.currentTimeMillis() + 60000

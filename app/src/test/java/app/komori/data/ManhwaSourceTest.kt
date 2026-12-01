@@ -51,6 +51,18 @@ class ManhwaSourceTest {
         }
     }
 
+    @Test fun ccRetriesHttp505WithACompatibleProtocolAndKeepsTheManifestReadable() = runBlocking {
+        MockWebServer().use { server ->
+            val source = ManhwaSource("manhwa18cc", server.url("/").toString().trimEnd('/'), MangaDex.client())
+            server.enqueue(MockResponse().setResponseCode(505))
+            server.enqueue(MockResponse().setBody(ccCard()))
+            val page = source.browse("", 1, BrowseFilter())
+            assertEquals("Fixture fixture", page.titles.single().title)
+            assertEquals(2, server.requestCount)
+            assertEquals(server.url("/webtoons/1?orderby=").encodedPath, server.takeRequest().requestUrl!!.encodedPath)
+        }
+    }
+
     @Test fun ccSearchRefinesMetadataWithoutLosingPaginationOnEmptyMatches() = runBlocking {
         MockWebServer().use { server ->
             val source = ManhwaSource("manhwa18cc", server.url("/").toString().trimEnd('/'), MangaDex.client())

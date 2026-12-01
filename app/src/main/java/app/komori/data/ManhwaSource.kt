@@ -1,14 +1,17 @@
 package app.komori.data
 
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -48,12 +51,16 @@ class ManhwaSource(private val key: String, private val base: String, private va
     private val com = key == "manhwa18"
     private val titlePath = if (com) "manga" else "webtoon"
     @Volatile private var knownGenres = comGenres
+    private val compatibility by lazy {
+        client.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).connectionPool(ConnectionPool()).build()
+    }
+    @Volatile private var compatibilityUntil = 0L
     private suspend fun document(path: String): Document = withContext(Dispatchers.IO) {
         require(path.startsWith('/') && !path.startsWith("//"))
         val target = base + path
-        suspend fun fetch(url: String): Document {
+        suspend fun fetch(url: String, callClient: OkHttpClient = client): Document {
             val request = Request.Builder().url(url).header("Referer", "$base/").build()
-            return client.newCall(request).readResponse { response ->
+            return callClient.newCall(request).readResponse { response ->
                 if (!response.isSuccessful) throw httpFailure(response, key)
                 if (response.header("cf-mitigated") == "challenge") throw SourceVerificationRequired(key)
                 val body = response.body?.source() ?: throw IOException("Empty source response")
@@ -64,17 +71,34 @@ class ManhwaSource(private val key: String, private val base: String, private va
                 }
             }
         }
+        val usingCompatibility = System.nanoTime() < compatibilityUntil
         try {
-            fetch(target)
+            fetch(target, if (usingCompatibility) compatibility else client)
         } catch (error: SourceHttpException) {
-            val alternate = manhwaWwwUrl(target)?.takeIf { error.status == 526 } ?: throw error
-            try {
-                fetch(alternate)
-            } catch (cancel: kotlinx.coroutines.CancellationException) {
-                throw cancel
-            } catch (fallback: Exception) {
-                error.addSuppressed(fallback)
-                throw error
+            if (error.status == 505) {
+                // Cloudflare occasionally rejects HTTP/2 for these hosts while HTTP/1.1 works.
+                try {
+                    fetch(target, if (usingCompatibility) client else compatibility).also {
+                        compatibilityUntil =
+                            if (usingCompatibility) 0L else System.nanoTime() + TimeUnit.MINUTES.toNanos(15)
+                    }
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (retry: Exception) {
+                    if (usingCompatibility) compatibilityUntil = 0L
+                    error.addSuppressed(retry)
+                    throw error
+                }
+            } else {
+                val alternate = manhwaWwwUrl(target)?.takeIf { error.status == 526 } ?: throw error
+                try {
+                    fetch(alternate)
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (fallback: Exception) {
+                    error.addSuppressed(fallback)
+                    throw error
+                }
             }
         }
     }

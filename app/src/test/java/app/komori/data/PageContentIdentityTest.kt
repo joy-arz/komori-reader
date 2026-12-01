@@ -48,6 +48,26 @@ class PageContentIdentityTest {
         )
     }
 
+    @Test fun atsumaruFormatAlternatesKeepResumeIdentityButContentChangesDoNot() {
+        val webp = listOf(
+            "https://cdn.atsu.moe/static/pages/CtVMyw/8f6056dc8add0a00.webp",
+            "https://cdn.atsu.moe/static/pages/CtVMyw/e0d70a08e4ada85a.webp",
+        )
+        val avif = webp.map { it.replace(".webp", ".avif") }
+        assertEquals(PageContentIdentity.manifest("atsu", webp), PageContentIdentity.manifest("atsu", avif))
+        assertTrue(PageContentIdentity.legacyCompatible("atsu", webp.joinToString("\n"), avif))
+        for (changed in listOf(
+            avif.reversed(),
+            avif.take(1),
+            avif.map { it.replace("CtVMyw", "OtherChapter") },
+            avif.map { it.replace("8f6056dc8add0a00", "ffffffffffffffff") },
+        )) assertNotEquals(PageContentIdentity.manifest("atsu", avif), PageContentIdentity.manifest("atsu", changed))
+        assertNotEquals(
+            PageContentIdentity.page("atsu", "https://images.example/static/pages/CtVMyw/8f6056dc8add0a00.webp"),
+            PageContentIdentity.page("atsu", "https://images.example/static/pages/CtVMyw/8f6056dc8add0a00.avif"),
+        )
+    }
+
     @Test fun otherSourcesSignedQueriesAndUnrecognizedHostsRemainExact() {
         for (source in listOf("nhentai", "zap", "demonic", "weeb", "manhwa18", "manhwa18cc")) {
             val value = "https://i.nhentai.net/galleries/123/1.jpg?token=first"

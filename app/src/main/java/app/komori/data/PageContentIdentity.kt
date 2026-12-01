@@ -5,6 +5,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 /** Only source-proven content paths can survive a delivery-host rotation. Unknown URLs stay exact. */
 internal object PageContentIdentity {
     private val manhwaImagePath = Regex("/.+\\.(jpg|jpeg|png|webp|gif|avif|bmp)", RegexOption.IGNORE_CASE)
+    private val atsuPagePath = Regex(
+        "/static/pages/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+[.](jpg|jpeg|png|webp|gif|avif)",
+        RegexOption.IGNORE_CASE,
+    )
     fun page(source: String, value: String): String {
         val url = value.toHttpUrlOrNull() ?: return value
         if (url.scheme != "https" || url.query != null || url.fragment != null) return value
@@ -14,6 +18,10 @@ internal object PageContentIdentity {
                 Regex("/galleries/[0-9]+/[0-9]+[.](jpg|jpeg|png|webp|gif|avif)").matches(url.encodedPath) -> "nhentai:${url.encodedPath}"
             source == "manhwa18" && url.host in manhwaComImageHosts && manhwaImagePath.matches(url.encodedPath) ->
                 "manhwa18:${url.encodedPath}"
+            // Atsumaru publishes AVIF-only pages that previously could not be fetched as WebP.
+            // Dropping the extension lets an in-progress chapter resume after that fix.
+            source in atsumaruSources && url.host == "cdn.atsu.moe" && atsuPagePath.matches(url.encodedPath) ->
+                "atsu:${url.encodedPath.substringBeforeLast('.')}"
             else -> value
         }
     }
