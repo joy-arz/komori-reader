@@ -39,9 +39,11 @@ interface SourceCookieStore {
 /**
  * The site's own age gate writes this cookie before revealing any server-rendered page. Seeding it
  * keeps the shared browser/native session past the date-of-birth form the user already confirmed.
+ * Older WebView CookieManager versions drop cookies carrying SameSite, so leave that attribute off;
+ * this top-level navigation is same-site by default.
  */
 internal fun sourceVerificationCookie(key: String): String? =
-    if (key == "nhentai") "age_verified=1; Max-Age=31536000; Path=/; SameSite=Lax; Secure" else null
+    if (key == "nhentai") "age_verified=1; Max-Age=31536000; Path=/; Secure" else null
 
 private fun ageVerificationHost(host: String) = host == "nhentai.net" || host == "www.nhentai.net"
 
