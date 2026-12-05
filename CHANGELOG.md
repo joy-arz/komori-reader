@@ -1,5 +1,10 @@
 # Komori changelog
 
+## 0.8.25
+
+- Recover older HentaiZap galleries whose page manifest advertises PNG files that are actually JPEG. Retry the JPEG sibling only after the published page is missing or cannot be decoded, and preserve resume identity across the extension or image-host repair.
+- Complete Nhentai's date-of-birth age gate automatically with the site's own `age_verified` cookie for both browser verification and native requests, so verification no longer repeats the age form.
+
 ## 0.8.24
 
 - Preserve the image format Atsumaru publishes instead of rewriting every AVIF page to WebP. AVIF-only chapters download again, while the WebP sibling is retried only when the published AVIF is missing or cannot be decoded on the device.

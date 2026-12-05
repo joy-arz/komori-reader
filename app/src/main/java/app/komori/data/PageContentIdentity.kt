@@ -9,6 +9,7 @@ internal object PageContentIdentity {
         "/static/pages/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+[.](jpg|jpeg|png|webp|gif|avif)",
         RegexOption.IGNORE_CASE,
     )
+    private val zapPagePath = Regex("/.+/[0-9]+[.](jpg|jpeg|png|webp|gif|avif)", RegexOption.IGNORE_CASE)
     fun page(source: String, value: String): String {
         val url = value.toHttpUrlOrNull() ?: return value
         if (url.scheme != "https" || url.query != null || url.fragment != null) return value
@@ -22,6 +23,10 @@ internal object PageContentIdentity {
             // Dropping the extension lets an in-progress chapter resume after that fix.
             source in atsumaruSources && url.host == "cdn.atsu.moe" && atsuPagePath.matches(url.encodedPath) ->
                 "atsu:${url.encodedPath.substringBeforeLast('.')}"
+            // HentaiZap can move a gallery between numbered image hosts and fix a wrong extension.
+            // Dropping host and extension lets an in-progress download resume after that repair.
+            source == "zap" && (url.host == "hentaizap.com" || url.host.endsWith(".hentaizap.com")) &&
+                zapPagePath.matches(url.encodedPath) -> "zap:${url.encodedPath.substringBeforeLast('.')}"
             else -> value
         }
     }

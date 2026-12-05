@@ -114,6 +114,22 @@ class SourceMetadataTest {
         assertEquals(listOf("weeb", "mangadex"), sourceOrder("comix,weeb,comix,mangadex").filter { it in setOf("weeb", "mangadex") })
     }
 
+    @Test fun nhentaiAgeAcknowledgementReachesNativeRequestsOnlyForItsHosts() {
+        val jar = SourceCookieJar(object : SourceCookieStore {
+            override fun read(url: String): String? = null
+            override fun write(url: String, cookie: String) {}
+            override fun flush() {}
+        })
+        for (host in listOf("nhentai.net", "www.nhentai.net")) {
+            val cookies = jar.loadForRequest("https://$host/g/1/".toHttpUrl())
+            assertEquals("1", cookies.single { it.name == "age_verified" }.value)
+        }
+        assertTrue(jar.loadForRequest("https://hentaizap.com/gallery/1/".toHttpUrl()).isEmpty())
+        assertTrue(jar.loadForRequest("https://nhentai.net.evil.example/".toHttpUrl()).isEmpty())
+        assertEquals("age_verified=1", sourceVerificationCookie("nhentai")?.substringBefore(';'))
+        assertNull(sourceVerificationCookie("zap"))
+    }
+
     @Test fun cookieJarIsIsolatedToHttpsSourceHosts() {
         val reads = mutableListOf<String>()
         val writes = mutableListOf<String>()

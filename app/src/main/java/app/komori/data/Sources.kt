@@ -189,6 +189,11 @@ class Sources(val client: OkHttpClient, apiClient: OkHttpClient = client) {
                     // the published URL is missing or cannot be decoded on this device.
                     key in atsumaruSources && atsumaruAlternateApplies(error) ->
                         atsumaruImageAlternate(location.toString(), key)?.toHttpUrlOrNull()
+                    // Older HentaiZap manifests say PNG while the CDN stores JPEG. Use the sibling
+                    // format only after the published image is missing or cannot be decoded.
+                    key == "zap" && (error is ImageContentFailure ||
+                        error is SourceHttpException && error.status in setOf(404, 410)) ->
+                        hentaiZapImageAlternate(location.toString(), key)?.toHttpUrlOrNull()
                     key == "demonic" && location.isHttps && location.port == 443 &&
                         location.host == "cdn.demoniclibs.com" && location.username.isEmpty() && location.password.isEmpty() &&
                         (error is ImageContentFailure || error is SourceHttpException && error.status in setOf(404, 410)) ->

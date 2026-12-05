@@ -68,6 +68,24 @@ class PageContentIdentityTest {
         )
     }
 
+    @Test fun hentaiZapFormatAndImageHostRepairsKeepResumeIdentity() {
+        val png = listOf(
+            "https://m3.hentaizap.com/011/g6w1jvqank/1.png",
+            "https://m3.hentaizap.com/011/g6w1jvqank/2.png",
+        )
+        val jpg = png.map { it.replace(".png", ".jpg") }
+        val rotated = jpg.map { it.replace("m3.hentaizap.com", "m11.hentaizap.com") }
+        assertEquals(PageContentIdentity.manifest("zap", png), PageContentIdentity.manifest("zap", jpg))
+        assertEquals(PageContentIdentity.manifest("zap", png), PageContentIdentity.manifest("zap", rotated))
+        assertTrue(PageContentIdentity.legacyCompatible("zap", png.joinToString("\n"), rotated))
+        for (changed in listOf(
+            rotated.reversed(),
+            rotated.take(1),
+            rotated.map { it.replace("/1.", "/2.") },
+            rotated.map { it.replace("g6w1jvqank", "other") },
+        )) assertNotEquals(PageContentIdentity.manifest("zap", png), PageContentIdentity.manifest("zap", changed))
+    }
+
     @Test fun otherSourcesSignedQueriesAndUnrecognizedHostsRemainExact() {
         for (source in listOf("nhentai", "zap", "demonic", "weeb", "manhwa18", "manhwa18cc")) {
             val value = "https://i.nhentai.net/galleries/123/1.jpg?token=first"

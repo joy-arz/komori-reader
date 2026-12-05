@@ -36,14 +36,37 @@ interface SourceCookieStore {
     fun flush()
 }
 
+/**
+ * The site's own age gate writes this cookie before revealing any server-rendered page. Seeding it
+ * keeps the shared browser/native session past the date-of-birth form the user already confirmed.
+ */
+internal fun sourceVerificationCookie(key: String): String? =
+    if (key == "nhentai") "age_verified=1; Max-Age=31536000; Path=/; SameSite=Lax; Secure" else null
+
+private fun ageVerificationHost(host: String) = host == "nhentai.net" || host == "www.nhentai.net"
+
 /** CookieManager applies expiry, domain, path and Secure rules before returning cookies. */
 class SourceCookieJar(private val store: SourceCookieStore) : CookieJar {
     private fun allowed(url: HttpUrl) =
         url.isHttps && sourceOrigins.keys.any { url.host in sourceSessionHosts(it) }
 
+    private fun ageVerification(url: HttpUrl): Cookie? {
+        if (!ageVerificationHost(url.host)) return null
+        return runCatching {
+                Cookie.Builder()
+                    .name("age_verified")
+                    .value("1")
+                    .hostOnlyDomain(url.host)
+                    .path("/")
+                    .secure()
+                    .build()
+            }
+            .getOrNull()
+    }
+
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         if (!allowed(url)) return emptyList()
-        return store.read(url.toString()).orEmpty().split(';').mapNotNull { part ->
+        val cookies = store.read(url.toString()).orEmpty().split(';').mapNotNull { part ->
             val name = part.substringBefore('=').trim()
             if (name.isEmpty() || !part.contains('=')) null
             else
@@ -58,6 +81,8 @@ class SourceCookieJar(private val store: SourceCookieStore) : CookieJar {
                     }
                     .getOrNull()
         }
+        if (cookies.any { it.name == "age_verified" }) return cookies
+        return ageVerification(url)?.let { cookies + it } ?: cookies
     }
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
@@ -130,6 +155,16 @@ class SourceSessions(context: Context) {
                 paths.edit().putStringSet(parsed.host, known).apply()
             }
         }
+    }
+
+    /** Persists an automatic source acknowledgement before its browser verification page loads. */
+    suspend fun prepareVerification(key: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+        val cookie = sourceVerificationCookie(key) ?: return@withContext
+        val origin = sourceOrigins.getValue(key).trimEnd('/') + "/"
+        kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
+            manager.setCookie(origin, cookie) { if (continuation.isActive) continuation.resume(Unit) }
+        }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { manager.flush() }
     }
 
     /** Expires source cookies on root, supported routes and paths used by native requests. */

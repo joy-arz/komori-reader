@@ -295,6 +295,19 @@ class SourcesTest {
     }
 
     @Test
+    fun hentaiZapRetriesOnlyTheObservedJpegSiblingForPngManifests() {
+        assertEquals(
+            "https://m3.hentaizap.com/011/g6w1jvqank/1.jpg?token=keep",
+            hentaiZapImageAlternate("https://m3.hentaizap.com/011/g6w1jvqank/1.png?token=keep", "zap"),
+        )
+        assertNull(hentaiZapImageAlternate("https://m3.hentaizap.com/011/g6w1jvqank/1.jpg", "zap"))
+        assertNull(hentaiZapImageAlternate("https://m3.hentaizap.com/011/g6w1jvqank/1t.png", "zap"))
+        assertNull(hentaiZapImageAlternate("https://m3.hentaizap.com/011/g6w1jvqank/1.png", "weeb"))
+        assertNull(hentaiZapImageAlternate("http://m3.hentaizap.com/011/g6w1jvqank/1.png", "zap"))
+        assertNull(hentaiZapImageAlternate("https://m3.hentaizap.com.evil.example/011/g6w1jvqank/1.png", "zap"))
+    }
+
+    @Test
     fun nhentaiUsesGalleryReaderAndEmbeddedApiManifest() = runBlocking {
         MockWebServer().use { server ->
             val source = WebSource("nhentai", server.url("/").toString().trimEnd('/'), MangaDex.client())

@@ -181,6 +181,50 @@ class ImageFormatsTest {
         }
     }
 
+    @Test fun hentaiZapPublishedPngUsesTheActualJpegOnlyWhenMissingOrUnreadable() = runBlocking {
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val bytes = instrument.context.assets.open("images/sample.png").use { it.readBytes() }
+        for ((primary, expectedCalls) in listOf("valid" to 1, "unreadable" to 2, "missing" to 2)) {
+            val calls = mutableListOf<Request>()
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                synchronized(calls) { calls.add(request) }
+                val extension = request.url.encodedPath.substringAfterLast('.')
+                when {
+                    extension == "png" && primary == "missing" ->
+                        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(404).message("Missing")
+                            .body(ByteArray(0).toResponseBody()).build()
+                    extension == "png" && primary == "unreadable" ->
+                        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("Invalid")
+                            .body("not an image".toResponseBody()).build()
+                    extension == "png" || extension == "jpg" ->
+                        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                            .body(bytes.toResponseBody()).build()
+                    else -> throw AssertionError("Unexpected image format $extension")
+                }
+            }.build()
+            val file = File.createTempFile("zap-format-", ".img", instrument.targetContext.cacheDir)
+            try {
+                Sources(client).transferPage(
+                    sourceId("zap", "/g/432955/1/"),
+                    "https://m3.hentaizap.com/011/g6w1jvqank/1.png",
+                    file,
+                )
+                assertTrue(validImage(file))
+                assertEquals(expectedCalls, calls.size)
+                assertEquals("png", calls.first().url.encodedPath.substringAfterLast('.'))
+                if (expectedCalls == 2) {
+                    assertEquals("jpg", calls.last().url.encodedPath.substringAfterLast('.'))
+                    assertEquals(calls.first().url.encodedPath.substringBeforeLast('.'), calls.last().url.encodedPath.substringBeforeLast('.'))
+                }
+                assertEquals("https://hentaizap.com/", calls.last().header("Referer"))
+            } finally {
+                file.delete()
+                client.dispatcher.executorService.shutdown()
+            }
+        }
+    }
+
     @Test fun manhwa18ccRetriesA505ImageOverTheCompatibilityClient() = runBlocking {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val bytes = instrument.context.assets.open("images/sample.png").use { it.readBytes() }

@@ -96,7 +96,8 @@ class SourceVerificationActivity : Activity() {
                     button.isEnabled = false
                     scope.launch {
                         try {
-                            web.stopLoading(); app.sessions.resetSource(key); web.clearHistory(); web.loadUrl(origin)
+                            web.stopLoading(); app.sessions.resetSource(key); web.clearHistory()
+                            app.sessions.prepareVerification(key); web.loadUrl(origin)
                             status.text = "Source session reset. Complete verification, then test native access."
                         } catch (e: CancellationException) { throw e }
                         catch (e: Exception) { status.text = connectionMessage(e) }
@@ -111,7 +112,11 @@ class SourceVerificationActivity : Activity() {
                     web.stopLoading()
                     CookieManager.getInstance().removeAllCookies {
                         CookieManager.getInstance().flush(); web.clearCache(true)
-                        android.webkit.WebStorage.getInstance().deleteAllData(); web.loadUrl(origin)
+                        android.webkit.WebStorage.getInstance().deleteAllData()
+                        scope.launch {
+                            app.sessions.prepareVerification(key)
+                            if (!isFinishing && !isDestroyed) web.loadUrl(origin)
+                        }
                     }
                 }.show()
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -119,7 +124,11 @@ class SourceVerificationActivity : Activity() {
         layout.addView(web, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(layout)
         ViewCompat.requestApplyInsets(layout)
-        if (savedInstanceState == null || web.restoreState(savedInstanceState) == null) web.loadUrl(origin)
+        scope.launch {
+            app.sessions.prepareVerification(key)
+            if (isFinishing || isDestroyed) return@launch
+            if (savedInstanceState == null || web.restoreState(savedInstanceState) == null) web.loadUrl(origin)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) { browser?.saveState(outState); super.onSaveInstanceState(outState) }
