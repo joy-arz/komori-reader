@@ -176,7 +176,9 @@ class AtsumaruSource(private val key: String, private val client: OkHttpClient,
         val native = identifier(path[2]); val chapter = identifier(path[3])
         val data = json("/api/read/chapter", mapOf("mangaId" to native, "chapterId" to chapter)).getJSONObject("readChapter")
         if (data.getString("id") != chapter) throw ContentFailure("Atsumaru returned a different chapter.")
-        return data.getJSONArray("pages").objects().sortedBy { it.getInt("number") }.map { imageUrl(it.getString("image")) }
+        // The API publishes pages in reading order. Sorting by `number` can reorder chapters whose
+        // page numbers are repeated, incomplete, or out of step with the array itself.
+        return data.getJSONArray("pages").objects().map { imageUrl(it.getString("image")) }
             .ifEmpty { throw ContentFailure("This Atsumaru chapter has no readable images.") }
     }
 }

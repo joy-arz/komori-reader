@@ -59,14 +59,15 @@ class AtsumaruSourceTest {
             assertEquals("Source team", chapters[0].release().groupNames)
             assertEquals(chapters[0].release().key, chapters[1].release().key)
             assertNotEquals(chapters[0].id, chapters[1].id)
+            // Repeated and out-of-order numbers prove the reading order comes from the array itself.
             val pages = JSONArray().put(JSONObject().put("number", 2).put("image", "/static/pages/book1/chapter1/1.avif"))
-                .put(JSONObject().put("number", 1).put("image", "https://images.example/page.webp?signature=keep"))
+                .put(JSONObject().put("number", 2).put("image", "https://images.example/page.webp?signature=keep"))
                 .put(JSONObject().put("number", 0).put("image", "/static/pages/book1/chapter1/0.webp"))
             server.enqueue(MockResponse().setBody(JSONObject().put("readChapter", JSONObject().put("id", "chapter1").put("pages", pages)).toString()))
             assertEquals(listOf(
-                "https://cdn.atsu.moe/static/pages/book1/chapter1/0.webp",
-                "https://images.example/page.webp?signature=keep",
                 "https://cdn.atsu.moe/static/pages/book1/chapter1/1.avif",
+                "https://images.example/page.webp?signature=keep",
+                "https://cdn.atsu.moe/static/pages/book1/chapter1/0.webp",
             ), source.pages(chapters[0].id))
             assertEquals("chapter1", server.takeRequest().requestUrl!!.queryParameter("chapterId"))
         }

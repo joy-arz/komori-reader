@@ -4,6 +4,7 @@
 
 - Recover older HentaiZap galleries whose page manifest advertises PNG files that are actually JPEG. Retry the JPEG sibling only after the published page is missing or cannot be decoded, and preserve resume identity across the extension or image-host repair.
 - Complete Nhentai's date-of-birth age gate automatically with the site's own `age_verified` cookie for both browser verification and native requests, so verification no longer repeats the age form.
+- Keep Atsumaru and Atsumaru 18+ pages in the order the source publishes them, including downloaded chapters. Repeated or out-of-order page numbers no longer reorder the reader away from the website's reading sequence.
 
 ## 0.8.24
 
