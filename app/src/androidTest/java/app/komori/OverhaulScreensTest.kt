@@ -173,8 +173,11 @@ class OverhaulScreensTest {
             waitText("Works & manga")
             shot("authors")
             tab("Downloads")
-            waitText(chapter.label)
+            waitText("Chapter 2")
             shot("downloads")
+            // The completed card can be below the fold at 200% text.
+            compose.onNodeWithText("Offline", useUnmergedTree = true).performClick()
+            waitText(chapter.label)
             tab("Settings")
             waitText("Settings")
             shot("settings")
