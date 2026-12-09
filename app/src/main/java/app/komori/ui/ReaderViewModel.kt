@@ -873,51 +873,57 @@ class ReaderViewModel(
             try {
                 val language = sourceReadingLanguage(title.id, settings.value.language, dao.titlePreferences(title.id)?.language.orEmpty())
                 val local = sourceKey(title.id) == "local"
-                val fresh = if (action == "Mark all read" && !local) try {
+                val refresh = action == "Mark all read" && !local
+                val before = if (refresh) dao.feed(title.id, language) else null
+                val fresh = if (refresh) try {
                     (pageSource ?: app.source).chapters(title.id, language)
                 } catch (e: IOException) {
                     if (dao.feed(title.id, language) == null) throw e
                     null
                 } else null
-                mutation.withLock { app.database.withTransaction {
-                if (dao.manga(title.id) == null) dao.putManga(title)
-                val old = dao.shelf(title.id) ?: Shelf(title.id)
-                if (action == "Mark unread") {
-                    dao.observeProgressForManga(title.id).first().filter { it.completed }
-                        .forEach { dao.putProgress(it.copy(completed = false)) }
-                }
-                if (action == "Mark all read") {
-                    if (fresh != null) dao.saveFeed(title.id, language, fresh)
-                    val rows = when {
-                        fresh != null -> fresh
-                        local -> dao.chapters(title.id)
-                        else -> {
-                            val feed = checkNotNull(dao.feed(title.id, language))
-                            val ids = org.json.JSONArray(feed.releaseIds)
-                            val active = (0 until ids.length()).mapTo(hashSetOf()) { ids.getString(it) }
-                            dao.chapters(title.id).filter { it.id in active }
+                val usedCached = mutation.withLock {
+                    app.database.withTransaction {
+                        if (dao.manga(title.id) == null) dao.putManga(title)
+                        val old = dao.shelf(title.id) ?: Shelf(title.id)
+                        val accepted = fresh?.takeIf { dao.feed(title.id, language) == before }
+                        when (action) {
+                            "Mark unread" -> dao.observeProgressForManga(title.id).first()
+                                .filter { it.completed }.forEach { dao.putProgress(it.copy(completed = false)) }
+                            "Mark all read" -> {
+                                if (accepted != null) dao.saveFeed(title.id, language, accepted)
+                                val rows = when {
+                                    accepted != null -> accepted
+                                    local -> dao.chapters(title.id)
+                                    else -> {
+                                        val feed = checkNotNull(dao.feed(title.id, language))
+                                        val ids = org.json.JSONArray(feed.releaseIds)
+                                        val active = (0 until ids.length()).mapTo(hashSetOf()) { ids.getString(it) }
+                                        dao.chapters(title.id).filter { it.id in active }
+                                    }
+                                }
+                                for (release in rows.map { it.release() }) {
+                                    if (!release.readable || !(language == "*" || release.language == language || local)) continue
+                                    val position = dao.progress(release.id)
+                                    dao.putProgress(position?.copy(completed = true)
+                                        ?: Progress(release.id, release.mangaId, release.key, completed = true))
+                                }
+                            }
                         }
-                    }
-                    rows.map { it.release() }.filter { it.readable && (language == "*" || it.language == language || local) }.forEach {
-                        val position = dao.progress(it.id)
-                        dao.putProgress(Progress(it.id, it.mangaId, it.key, position?.page ?: 0, true, position?.scroll ?: 0f))
+                        dao.putShelf(when (action) {
+                            "Save" -> old.copy(saved = true)
+                            "Remove from Library" -> old.copy(saved = false)
+                            "Like" -> old.copy(liked = true)
+                            "Unlike" -> old.copy(liked = false)
+                            "Mark completed" -> old.copy(saved = true, status = "Completed")
+                            "Mark all read" -> old
+                            "Mark unread" -> old.copy(status = if (old.status == "Completed") "Reading" else old.status)
+                            else -> throw IllegalArgumentException("Unknown title action")
+                        })
+                        refresh && accepted == null
                     }
                 }
-                dao.putShelf(
-                    when (action) {
-                        "Save" -> old.copy(saved = true)
-                        "Remove from Library" -> old.copy(saved = false)
-                        "Like" -> old.copy(liked = true)
-                        "Unlike" -> old.copy(liked = false)
-                        "Mark completed" -> old.copy(saved = true, status = "Completed")
-                        "Mark all read" -> old
-                        "Mark unread" -> old.copy(status = if (old.status == "Completed") "Reading" else old.status)
-                        else -> throw IllegalArgumentException("Unknown title action")
-                    }
-                )
-                } }
                 applied++
-                if (action == "Mark all read" && fresh == null && !local) cachedOnly++
+                if (usedCached) cachedOnly++
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -938,23 +944,21 @@ class ReaderViewModel(
 
     fun batchChapters(releases: List<Release>, completed: Boolean) = task {
         mutation.withLock {
-            if (!completed) {
-                val keys = releases.map { it.key }.toSet()
-                for (old in keys.toList().chunked(400).flatMap { dao.progressForKeys(it) }) dao
-                    .putProgress(old.copy(completed = false, page = 0, scroll = 0f))
-            }
-            for (release in releases.distinctBy { it.id }) {
-                val old = dao.progress(release.id)
-                dao.putProgress(
-                    Progress(
-                        release.id,
-                        release.mangaId,
-                        release.key,
-                        if (completed) old?.page ?: 0 else 0,
-                        completed,
-                        if (completed) old?.scroll ?: 0f else 0f,
+            app.database.withTransaction {
+                if (!completed) {
+                    val keys = releases.map { it.key }.distinct()
+                    for (chunk in keys.chunked(400)) {
+                        dao.progressForKeys(chunk).filter { it.completed }.forEach {
+                            dao.putProgress(it.copy(completed = false))
+                        }
+                    }
+                } else for (release in releases.distinctBy { it.id }) {
+                    val old = dao.progress(release.id)
+                    dao.putProgress(
+                        old?.copy(completed = true)
+                            ?: Progress(release.id, release.mangaId, release.key, completed = true)
                     )
-                )
+                }
             }
         }
     }

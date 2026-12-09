@@ -98,6 +98,61 @@ class AuditDataPreservationTest {
         }
     }
 
+    @Test fun markingSelectedChaptersUnreadRetainsPositionsAcrossAlternateReleases() = runBlocking<Unit> {
+        val id = UUID.randomUUID().toString()
+        val release = Release("$id-first", id, "1", null, "", "en", emptyList(), "", 6)
+        val sameChapter = Progress("$id-alt", id, release.key, 4, completed = true, scroll = .65f)
+        val vm = withContext(Dispatchers.Main) { ReaderViewModel(app) }
+        try {
+            app.dao.putProgress(sameChapter)
+            withContext(Dispatchers.Main) { vm.batchChapters(listOf(release), false) }.join()
+            assertEquals(sameChapter.copy(completed = false), app.dao.progress(sameChapter.releaseId))
+            assertNull(app.dao.progress(release.id))
+        } finally {
+            withContext(Dispatchers.Main) { vm.viewModelScope.cancel() }
+            app.dao.resetProgress(id)
+        }
+    }
+
+    @Test fun markAllReadUsesOnlyTheCachedFeedAndReportsOtherTitleFailures() = runBlocking<Unit> {
+        val book = Manga(UUID.randomUUID().toString(), "Feed fixture", "", "")
+        val noFeed = book.copy(id = UUID.randomUUID().toString())
+        fun chapter(number: String, language: String): Chapter {
+            val id = UUID.randomUUID().toString()
+            return Chapter(id, book.id, JSONObject().put("id", id)
+                .put("attributes", JSONObject().put("chapter", number).put("pages", 4).put("translatedLanguage", language))
+                .put("relationships", JSONArray().put(JSONObject().put("type", "manga").put("id", book.id))).toString())
+        }
+        val retired = chapter("1", "en")
+        val current = chapter("2", "en")
+        val otherLanguage = chapter("3", "es")
+        val client = OkHttpClient.Builder().addInterceptor { throw java.io.IOException("Fixture is offline") }.build()
+        val vm = withContext(Dispatchers.Main) {
+            ReaderViewModel(app, null, SavedStateHandle(), Sources(client, client)) { false }
+        }
+        try {
+            app.dao.putManga(book)
+            app.dao.putTitlePreferences(TitlePreferences(book.id, language = "en"))
+            app.dao.saveFeed(book.id, "en", listOf(retired))
+            app.dao.saveFeed(book.id, "en", listOf(current))
+            app.dao.saveFeed(book.id, "es", listOf(otherLanguage))
+            withContext(Dispatchers.Main) { vm.batchTitles(listOf(noFeed, book), "Mark all read") }.join()
+            assertNull(app.dao.progress(retired.id))
+            assertNull(app.dao.progress(otherLanguage.id))
+            assertEquals(true, app.dao.progress(current.id)?.completed)
+            assertEquals("Mark all read · 1 of 2 titles · 1 cached only · 1 failed", vm.notice.value)
+        } finally {
+            withContext(Dispatchers.Main) { vm.viewModelScope.cancel() }
+            app.dao.resetProgress(book.id)
+            for (table in listOf("shelf", "chapters", "chapter_index", "chapter_feeds", "chapter_preferences")) {
+                app.database.openHelper.writableDatabase.execSQL("DELETE FROM $table WHERE mangaId = ?", arrayOf(book.id))
+            }
+            app.database.openHelper.writableDatabase.execSQL("DELETE FROM manga WHERE id = ?", arrayOf(book.id))
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+    }
+
     @Test fun completeOfflineChapterRestoresWithoutResolvingUnknownRemoteCount() = runBlocking<Unit> {
         val token = UUID.randomUUID().toString()
         val book = Manga(sourceId("demonic", "/manga/$token"), "Offline restore fixture", "", "")
