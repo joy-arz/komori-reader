@@ -56,6 +56,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -105,11 +106,15 @@ internal fun Authors(vm: ReaderViewModel) {
     val works = feed.items.filter { workFilter.matchesLibrary(shelfById[it.id]) }
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            Modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Gutter, vertical = ShelfSpacing.Tight),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("Following", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (manage) "Manage following" else "Following",
+                    Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.titleMedium,
+                )
                 if (!manage)
                     Text(
                         sort.label + if (workFilter.active) " · Filtered" else "",
@@ -129,6 +134,7 @@ internal fun Authors(vm: ReaderViewModel) {
                         AuthorSort.entries.forEach { order ->
                             DropdownMenuItem(
                                 text = { Text(order.label) },
+                                modifier = Modifier.semantics { this.selected = sort == order },
                                 onClick = {
                                     sortName = order.name
                                     sortMenu = false
@@ -161,6 +167,8 @@ internal fun Authors(vm: ReaderViewModel) {
                 KomoriIcons.PersonOutline,
                 "Follow your favorite creators",
                 "Follow an author or artist from a title. Explore their works here, including titles outside your Library.",
+                "Browse titles",
+                onAction = { vm.currentTab.value = 1 },
             )
         } else if (manage) {
             SelectionBar(

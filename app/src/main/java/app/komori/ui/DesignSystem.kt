@@ -1,10 +1,8 @@
-@file:OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
-
 package app.komori.ui
 
+import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -14,93 +12,110 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.komori.R
+import androidx.compose.ui.tooling.preview.Preview
 
-internal val Ink = Color(0xFF000000)
-internal val Panel = Color(0xFF0B100D)
-internal val Green = Color(0xFF39D353)
-internal val Lime = Color(0xFFD5FA39)
+internal object ShelfSpacing {
+    val Tight = 4.dp
+    val Small = 8.dp
+    val Medium = 12.dp
+    val Gutter = 16.dp
+    val Section = 24.dp
+    val Target = 48.dp
+    val Icon = 24.dp
+    val DenseIcon = 20.dp
+    val CoverMin = 150.dp
+    val CompactCoverMin = 100.dp
+}
+
+internal val Green = Color(0xFF39D353) // Bundled source icon border; not a theme accent.
+private val Charcoal = Color(0xFF121713)
+private val DarkText = Color(0xFFE6EEE8)
+private val DarkMuted = Color(0xFFB1C0B7)
+private val Jade = Color(0xFF1F6256)
+private val PaleJade = Color(0xFFD8ECE1)
+private val DarkJade = Color(0xFF9ED6C3)
+private val DarkSelected = Color(0xFF28483C)
+private val DarkOnSelected = Color(0xFFC5EBDE)
 internal val Night =
     darkColorScheme(
-        primary = Lime,
-        onPrimary = Ink,
-        primaryContainer = Color(0xFF17351E),
-        onPrimaryContainer = Color(0xFFB9F9C2),
-        secondary = Green,
-        onSecondary = Ink,
-        secondaryContainer = Color(0xFF183222),
-        onSecondaryContainer = Color(0xFFA8EBB9),
-        tertiary = Green,
-        background = Ink,
-        onBackground = Color(0xFFF2F6EF),
-        surface = Panel,
-        onSurface = Color(0xFFF2F6EF),
-        surfaceVariant = Color(0xFF151C17),
-        onSurfaceVariant = Color(0xFFA0AAA2),
-        surfaceContainer = Color(0xFF111813),
-        surfaceContainerLow = Color(0xFF080C09),
-        surfaceContainerHigh = Color(0xFF182019),
-        surfaceContainerHighest = Color(0xFF202A23),
-        surfaceContainerLowest = Ink,
-        outline = Color(0xFF526157),
-        outlineVariant = Color(0xFF29352D),
+        primary = DarkJade,
+        onPrimary = Color(0xFF102E25),
+        primaryContainer = DarkSelected,
+        onPrimaryContainer = DarkOnSelected,
+        secondary = DarkJade,
+        onSecondary = Color(0xFF102E25),
+        secondaryContainer = DarkSelected,
+        onSecondaryContainer = DarkOnSelected,
+        tertiary = DarkJade,
+        onTertiary = Color(0xFF102E25),
+        tertiaryContainer = DarkSelected,
+        onTertiaryContainer = DarkOnSelected,
+        background = Charcoal,
+        onBackground = DarkText,
+        surface = Color(0xFF1B241E),
+        onSurface = DarkText,
+        surfaceVariant = Color(0xFF243029),
+        onSurfaceVariant = DarkMuted,
+        surfaceContainer = Color(0xFF1C2720),
+        surfaceContainerLow = Color(0xFF161E18),
+        surfaceContainerHigh = Color(0xFF243029),
+        surfaceContainerHighest = Color(0xFF2C3A31),
+        surfaceContainerLowest = Color(0xFF0C110E),
+        outline = Color(0xFF87998D),
+        outlineVariant = Color(0xFF35453A),
+        inverseSurface = Color(0xFFE6EEE8),
+        inverseOnSurface = Charcoal,
+        inversePrimary = Jade,
         surfaceTint = Color.Transparent,
     )
 internal val Day =
     lightColorScheme(
-        primary = Color(0xFF226B32),
+        primary = Jade,
         onPrimary = Color.White,
-        primaryContainer = Color(0xFFD9F2CC),
-        onPrimaryContainer = Color(0xFF153D20),
-        secondary = Color(0xFF28743B),
-        secondaryContainer = Color(0xFFE2EDE0),
-        onSecondaryContainer = Color(0xFF23452D),
-        background = Color(0xFFF5F8F2),
-        onBackground = Color(0xFF152019),
-        surface = Color(0xFFFFFFFF),
-        onSurface = Color(0xFF152019),
-        surfaceVariant = Color(0xFFE8EEE5),
-        onSurfaceVariant = Color(0xFF556359),
-        surfaceContainer = Color(0xFFE8EEE5),
-        outline = Color(0xFF748277),
-        outlineVariant = Color(0xFFCBD6CA),
+        primaryContainer = PaleJade,
+        onPrimaryContainer = Color(0xFF17483F),
+        secondary = Jade,
+        onSecondary = Color.White,
+        secondaryContainer = PaleJade,
+        onSecondaryContainer = Color(0xFF17483F),
+        tertiary = Jade,
+        onTertiary = Color.White,
+        tertiaryContainer = PaleJade,
+        onTertiaryContainer = Color(0xFF17483F),
+        background = Color(0xFFF6F8F5),
+        onBackground = Charcoal,
+        surface = Color.White,
+        onSurface = Charcoal,
+        surfaceVariant = Color(0xFFE5EDE6),
+        onSurfaceVariant = Color(0xFF56665D),
+        surfaceContainer = Color(0xFFEDF2ED),
+        surfaceContainerLow = Color(0xFFF2F6F1),
+        surfaceContainerHigh = Color(0xFFE5EDE6),
+        surfaceContainerHighest = Color(0xFFDDE8DF),
+        surfaceContainerLowest = Color.White,
+        outline = Color(0xFF748477),
+        outlineVariant = Color(0xFFCCD8CF),
+        inverseSurface = Charcoal,
+        inverseOnSurface = DarkText,
+        inversePrimary = DarkJade,
         surfaceTint = Color.Transparent,
     )
-private val Outfit =
-    FontFamily(
-        Font(
-            R.font.outfit,
-            weight = FontWeight.Normal,
-            variationSettings = FontVariation.Settings(FontVariation.weight(400)),
-        ),
-        Font(
-            R.font.outfit,
-            weight = FontWeight.Medium,
-            variationSettings = FontVariation.Settings(FontVariation.weight(500)),
-        ),
-        Font(
-            R.font.outfit,
-            weight = FontWeight.SemiBold,
-            variationSettings = FontVariation.Settings(FontVariation.weight(600)),
-        ),
-    )
-
 private fun type(size: Int, height: Int, weight: FontWeight = FontWeight.Normal) =
-    TextStyle(fontFamily = Outfit, fontSize = size.sp, lineHeight = height.sp, fontWeight = weight)
+    TextStyle(fontFamily = FontFamily.SansSerif, fontSize = size.sp, lineHeight = height.sp, fontWeight = weight)
 
 internal val ReaderTypography =
     Typography(
@@ -122,11 +137,11 @@ internal val ReaderTypography =
     )
 internal val ReaderShapes =
     Shapes(
-        extraSmall = RoundedCornerShape(8.dp),
-        small = RoundedCornerShape(12.dp),
-        medium = RoundedCornerShape(16.dp),
-        large = RoundedCornerShape(22.dp),
-        extraLarge = RoundedCornerShape(28.dp),
+        extraSmall = RoundedCornerShape(6.dp),
+        small = RoundedCornerShape(10.dp),
+        medium = RoundedCornerShape(14.dp),
+        large = RoundedCornerShape(18.dp),
+        extraLarge = RoundedCornerShape(24.dp),
     )
 
 @Composable
@@ -140,23 +155,13 @@ internal fun ActionButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier,
-        shape = RoundedCornerShape(50),
-        color = Color.Transparent,
-        contentColor = if (enabled) Ink else MaterialTheme.colorScheme.onSurfaceVariant,
+        shape = MaterialTheme.shapes.small,
+        color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
     ) {
         Row(
-            Modifier.background(
-                    if (enabled) Brush.horizontalGradient(listOf(Green, Lime))
-                    else
-                        Brush.horizontalGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.surfaceVariant,
-                                MaterialTheme.colorScheme.surfaceVariant,
-                            )
-                        )
-                )
-                .heightIn(min = 48.dp)
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+            Modifier.heightIn(min = ShelfSpacing.Target)
+                .padding(horizontal = ShelfSpacing.Gutter, vertical = ShelfSpacing.Small),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -172,16 +177,8 @@ internal fun RoundControl(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    IconButton(onClick, modifier.size(48.dp).clip(CircleShape)) {
-        Box(
-            Modifier.size(36.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, label, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
-        }
+    IconButton(onClick, modifier.size(ShelfSpacing.Target)) {
+        Icon(icon, label, Modifier.size(ShelfSpacing.DenseIcon), tint = MaterialTheme.colorScheme.onSurface)
     }
 }
 
@@ -202,13 +199,13 @@ internal fun AppHeading(
     refresh: (@Composable () -> Unit)? = null,
 ) {
     Row(
-        Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = ShelfSpacing.Gutter, vertical = ShelfSpacing.Small),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (back != null)
             RoundControl(KomoriIcons.ArrowBack, "Back", back, Modifier.padding(end = 8.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.headlineSmall)
+            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             if (subtitle.isNotEmpty())
                 Text(
                     subtitle,
@@ -222,9 +219,9 @@ internal fun AppHeading(
 }
 
 @Composable
-internal fun FloatingNavigation(selected: Int, choose: (Int) -> Unit) {
+internal fun ShelfNavigation(selected: Int, choose: (Int) -> Unit) {
     val labels = listOf("Library", "Discover", "Authors", "Downloads", "Settings")
-    val shortLabels = listOf("Library", "Browse", "Authors", "Queue", "Settings")
+    val shortLabels = listOf("Library", "Browse", "Authors", "Downloads", "Settings")
     val icons =
         listOf(
             KomoriIcons.CollectionsBookmark,
@@ -233,51 +230,44 @@ internal fun FloatingNavigation(selected: Int, choose: (Int) -> Unit) {
             KomoriIcons.Download,
             KomoriIcons.Tune,
         )
-    Row(
-        Modifier.navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 10.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(32.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(32.dp))
-            .padding(5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(
+            Modifier.fillMaxWidth().navigationBarsPadding().selectableGroup(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
         labels.forEachIndexed { index, label ->
             val active = selected == index
-            Row(
-                Modifier.weight(if (active) 1.9f else 1f)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(
-                        if (active) MaterialTheme.colorScheme.secondaryContainer
-                        else Color.Transparent
-                    )
+            Column(
+                Modifier.weight(1f)
+                    .heightIn(min = ShelfSpacing.Target)
                     .selectable(active, role = Role.Tab, onClick = { choose(index) })
                     .semantics { contentDescription = label }
-                    .padding(horizontal = 6.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(vertical = ShelfSpacing.Tight),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(
-                    icons[index],
-                    null,
-                    Modifier.size(20.dp),
-                    tint =
-                        if (active) MaterialTheme.colorScheme.secondary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (active) {
-                    Spacer(Modifier.width(5.dp))
+                Box(
+                    Modifier.width(ShelfSpacing.Target).height(ShelfSpacing.Section)
+                        .clip(MaterialTheme.shapes.small)
+                        .background(if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icons[index], null, Modifier.size(ShelfSpacing.DenseIcon),
+                        tint = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (LocalDensity.current.fontScale <= 1.3f || active) {
                     Text(
-                        shortLabels[index],
+                        if (index == 3 && LocalDensity.current.fontScale > 1.3f) "Files" else shortLabels[index],
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
+        }
         }
     }
 }
@@ -289,14 +279,41 @@ internal fun OutlinePanel(
 ) {
     Surface(
         modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(
-            Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier.padding(ShelfSpacing.Gutter),
+            verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
             content = content,
         )
+    }
+}
+
+@Preview(name = "Light", widthDp = 360, uiMode = Configuration.UI_MODE_NIGHT_NO)
+@Preview(name = "Dark", widthDp = 411, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Preview(name = "Light · 200%", widthDp = 360, uiMode = Configuration.UI_MODE_NIGHT_NO, fontScale = 2f)
+@Preview(name = "Dark · 200%", widthDp = 360, uiMode = Configuration.UI_MODE_NIGHT_YES, fontScale = 2f)
+internal annotation class ShelfPreview
+
+@Composable
+internal fun ShelfPreviewTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = if (androidx.compose.foundation.isSystemInDarkTheme()) Night else Day,
+        typography = ReaderTypography,
+        shapes = ReaderShapes,
+    ) {
+        Surface(color = MaterialTheme.colorScheme.background, content = content)
+    }
+}
+
+@ShelfPreview
+@Composable
+private fun ShelfControlsPreview() = ShelfPreviewTheme {
+    Column {
+        AppHeading("An unusually long library title", "From your offline collection")
+        OutlinePanel { ActionButton({}) { Text("Continue from the last saved chapter") } }
+        ShelfNavigation(3) {}
     }
 }
