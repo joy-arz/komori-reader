@@ -118,12 +118,6 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
     LaunchedEffect(initialized, route) {
         if (initialized) vm.libraryView(route)
     }
-    LaunchedEffect(initialized, librarySection, persistedLibrarySelection, categoryNames) {
-        if (initialized && librarySection) {
-            val index = categoryNames.indexOfFirst { it.id == persistedLibrarySelection }
-            if (index >= 0) libraryTabs.scrollToItem(index)
-        }
-    }
     var query by rememberSaveable { mutableStateOf("") }
     var dismissedResume by rememberSaveable { mutableStateOf<String?>(null) }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
@@ -231,6 +225,12 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
             Modifier.fillMaxWidth().padding(start = ShelfSpacing.Gutter, end = ShelfSpacing.Small, bottom = ShelfSpacing.Tight),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val selectedIndex = categoryNames.indexOfFirst { it.id == persistedLibrarySelection }
+            LaunchedEffect(persistedLibrarySelection, selectedIndex) {
+                // This row is subcomposed by LibraryFrame. Request the restored position
+                // here, against the row's current items rather than its previous layout.
+                if (selectedIndex >= 0) libraryTabs.requestScrollToItem(selectedIndex)
+            }
             LazyRow(
                 Modifier.weight(1f).selectableGroup(),
                 state = libraryTabs,

@@ -37,6 +37,9 @@ class LibraryQueueUxTest {
         app.dao.putCategory(first); app.dao.putCategory(second)
         app.dao.putManga(book); app.dao.putShelf(Shelf(book.id, saved = false))
         app.dao.putMembership(CategoryMembership(book.id, second.id))
+        // Drain the activity's original Library composition before seeding a start route.
+        compose.runOnUiThread { compose.activity.setContent {} }
+        compose.waitForIdle()
         app.settings.libraryView("last", true); app.settings.libraryView("collection:Saved")
         lateinit var vm: ReaderViewModel
         var screen by mutableIntStateOf(0)
@@ -103,8 +106,11 @@ class LibraryQueueUxTest {
             compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
             waitView("library:${second.id}")
             compose.runOnUiThread { screen++ }
-            compose.waitUntil(5000) { compose.onAllNodes(hasText(second.name) and isSelected()).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNode(hasText(second.name) and isSelected()).assertIsSelected()
+            compose.waitUntil(5000) {
+                compose.onAllNodes(hasText(second.name) and isSelected()).fetchSemanticsNodes().isNotEmpty() &&
+                    compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNode(hasText(second.name) and isSelected()).assertIsDisplayed()
             compose.onNodeWithText("Collection").performClick()
             compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
             waitView("collection:Saved")
