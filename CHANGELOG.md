@@ -1,5 +1,28 @@
 # Komori changelog
 
+## 0.8.28
+
+- Open Settings in a four-tile grid for Reading, Sources, App and Support.
+- Group Downloads by manga, with cover thumbnails and overall progress. Tap a title to see individual chapters and their download controls; the flat queue-order view is still available.
+- Reopen Discover search with the cursor at the end of the existing query. Make search icon-only, compact the custom Library chips and floating navigation, and round the edges of the main scrolling areas.
+- Shorten the navigation animation and reduce repeated title matching during Discover scrolling.
+- Give Title Details a compact layout with a subtle, blurred backdrop from the manga’s own cover. Chapter lists and reader pages keep their solid backgrounds.
+
+## 0.8.27
+
+- Give Library, Discover and Authors a cover-first layout, with three columns at typical phone widths in Compact mode, tighter filters, and a clearer Continue reading card.
+- Darken the forest theme while keeping emerald accents and the light theme. The familiar floating navigation bar now has a glass-like finish and a sliding active pill.
+- Make title details easier to scan, keep cover language labels accessible, and show download covers, status and offline actions together in compact cards. Open **About this title** to browse source metadata.
+- Keep author filters and their reset action reachable on narrow screens with large text, and group Settings into Reading, Sources, App and Support.
+- Refresh dark reader controls without changing how pages are drawn or reading positions are stored. Existing libraries, settings, progress and downloads stay in place.
+
+## 0.8.26
+
+- Give Library, Discover and Authors a cover-first layout, with three columns at typical phone widths in Compact mode, tighter filters, and a clearer Continue reading card.
+- Darken the forest theme while keeping emerald accents and the light theme. The familiar floating navigation bar now has a glass-like finish and a sliding active pill.
+- Make title details easier to scan, explain Smart Chapters alongside chapter filters, and show download covers, status and offline actions together in compact cards.
+- Organize Settings into Reading, Sources, App and Support. Refresh the dark reader controls without changing how pages are drawn or reading positions are stored. Existing libraries, settings, progress and downloads stay in place.
+
 ## 0.8.25
 
 - Recover older HentaiZap galleries whose page manifest advertises PNG files that are actually JPEG. Retry the JPEG sibling only after the published page is missing or cannot be decoded, and preserve resume identity across the extension or image-host repair.

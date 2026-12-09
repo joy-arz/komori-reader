@@ -154,8 +154,8 @@ class BacklogIntegrationTest {
                 ViewModelProvider(activity)[UpdateViewModel::class.java].dismiss()
                 vm.currentTab.value = 4
             }
-            assertTrue(device.wait(Until.hasObject(By.text("Support")), 8000))
-            device.findObject(By.text("Support")).click()
+            assertTrue(device.wait(Until.hasObject(By.desc("Open Support settings")), 8000))
+            device.findObject(By.desc("Open Support settings")).click()
             repeat(4) {
                 if (!device.hasObject(By.text("Support joyarz on Ko-fi"))) {
                     device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,

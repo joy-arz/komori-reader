@@ -173,14 +173,20 @@ class LibraryQueueUxTest {
             MaterialTheme(colorScheme = Night, typography = ReaderTypography) { Surface(Modifier.fillMaxSize().background(Night.background).systemBarsPadding()) { Downloads(vm) } }
         } }
         try {
-            compose.waitUntil(5000) { compose.onAllNodesWithText("Chapter 2").fetchSemanticsNodes().isNotEmpty() }
+            val titleCard = compose.onNodeWithText(title.title)
+            compose.waitUntil(5000) { compose.onAllNodesWithText(title.title).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Queue", useUnmergedTree = true).performClick()
+            titleCard.assertTextContains("1 of 2 chapters downloaded")
+            compose.onNodeWithText("Chapter 2").assertDoesNotExist()
+            titleCard.performClick()
             compose.onNodeWithText("Chapter 2").assertExists()
             compose.onAllNodesWithText("Chapter 1").assertCountEquals(0)
             compose.onNodeWithText("Chapter 2").performTouchInput { longClick() }
             compose.onNodeWithContentDescription("Select download Chapter 2").assertIsOn()
             compose.onNodeWithContentDescription("End selection").performClick()
+            compose.onNodeWithContentDescription("Back to download titles").performClick()
             compose.onNodeWithText("Offline", useUnmergedTree = true).performClick()
+            titleCard.performClick()
             compose.onNodeWithText("Chapter 1").assertExists()
             compose.onAllNodesWithText("Chapter 2").assertCountEquals(0)
             screenshot("komori-queue-offline")

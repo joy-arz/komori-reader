@@ -1,6 +1,7 @@
 @file:OptIn(
     androidx.compose.material3.ExperimentalMaterial3Api::class,
     androidx.compose.foundation.ExperimentalFoundationApi::class,
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
 )
 
 package app.komori.ui
@@ -56,6 +57,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -104,18 +106,27 @@ internal fun Authors(vm: ReaderViewModel) {
     val shelfById = remember(shelf) { shelf.associateBy { it.mangaId } }
     val works = feed.items.filter { workFilter.matchesLibrary(shelfById[it.id]) }
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("Following", style = MaterialTheme.typography.titleMedium)
-                if (!manage)
+        AuthorsToolbar { stacked ->
+            Column(if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f)) {
+                Text(
+                    if (manage) "Manage following" else "Authors",
+                    Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                if (!manage) Row(horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
                     Text(
-                        sort.label + if (workFilter.active) " · Filtered" else "",
+                        "Following",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Text(
+                        "· " + sort.label + if (workFilter.active) " · Filtered" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             if (!manage && creators.isNotEmpty()) RoundControl(KomoriIcons.Tune, "Filter author works", { filterOpen = true }, Modifier.semantics {
                 this.selected = workFilter.active
@@ -129,6 +140,7 @@ internal fun Authors(vm: ReaderViewModel) {
                         AuthorSort.entries.forEach { order ->
                             DropdownMenuItem(
                                 text = { Text(order.label) },
+                                modifier = Modifier.semantics { this.selected = sort == order },
                                 onClick = {
                                     sortName = order.name
                                     sortMenu = false
@@ -161,6 +173,8 @@ internal fun Authors(vm: ReaderViewModel) {
                 KomoriIcons.PersonOutline,
                 "Follow your favorite creators",
                 "Follow an author or artist from a title. Explore their works here, including titles outside your Library.",
+                "Browse titles",
+                onAction = { vm.currentTab.value = 1 },
             )
         } else if (manage) {
             SelectionBar(
@@ -175,8 +189,9 @@ internal fun Authors(vm: ReaderViewModel) {
                 placeholder = { Text("Find a creator") },
                 singleLine = true,
                 shape = RoundedCornerShape(24.dp),
+                colors = ShelfSearchColors(),
             )
-            LazyColumn {
+            LazyColumn(Modifier.roundedScrollViewport()) {
                 items(visible, key = { it.id }) { creator ->
                     AuthorManagementRow(creator, selecting, creator.id in selectedCreators,
                         toggle = { creatorSelection.toggle(creator.id) },
@@ -191,17 +206,17 @@ internal fun Authors(vm: ReaderViewModel) {
             }
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                item { FilterChip(selected == null, { selectedId = null }, { Text("All") }) }
+                item { ShelfPillTab(selected == null, { selectedId = null }) { Text("All") } }
                 items(catalogCreators, key = { it.id }) { creator ->
-                    FilterChip(
-                        selected?.id == creator.id,
-                        { selectedId = creator.id },
-                        { Text(creator.name) },
-                    )
+                    ShelfPillTab(selected?.id == creator.id, { selectedId = creator.id }, Modifier.widthIn(max = 210.dp)) {
+                        Icon(KomoriIcons.PersonOutline, null, Modifier.size(14.dp))
+                        Text(creator.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
+            if (works.isNotEmpty()) ShelfSection("Works & manga")
             key(context, sort, workFilter) {
                 val grid = rememberLazyGridState()
                 val nearEnd by remember {
@@ -254,6 +269,16 @@ internal fun Authors(vm: ReaderViewModel) {
                     },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AuthorsToolbar(content: @Composable FlowRowScope.(stacked: Boolean) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Gutter, vertical = ShelfSpacing.Tight)) {
+        val stacked = maxWidth < 304.dp || LocalDensity.current.fontScale > 1.3f
+        FlowRow(Modifier.fillMaxWidth(), itemVerticalAlignment = Alignment.CenterVertically) {
+            content(stacked)
         }
     }
 }

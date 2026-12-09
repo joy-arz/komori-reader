@@ -31,6 +31,9 @@ class SourceFacetInteractionTest {
             vm.selected.value = book
         }
         try {
+            val about = device.wait(Until.findObject(By.textContains("About this title")), 8000)
+                ?: throw AssertionError("Missing title metadata disclosure")
+            about.click()
             assertTrue(device.wait(Until.hasObject(By.text("Parodies")), 8000))
             assertTrue(device.hasObject(By.text("Languages")))
             assertTrue(device.hasObject(By.text("Categories")))

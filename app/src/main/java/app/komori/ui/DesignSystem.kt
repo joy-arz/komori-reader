@@ -1,7 +1,8 @@
-@file:OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
-
 package app.komori.ui
 
+import android.content.res.Configuration
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,96 +12,116 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.komori.R
+import androidx.compose.ui.tooling.preview.Preview
 
-internal val Ink = Color(0xFF000000)
-internal val Panel = Color(0xFF0B100D)
-internal val Green = Color(0xFF39D353)
-internal val Lime = Color(0xFFD5FA39)
+internal object ShelfSpacing {
+    val Tight = 4.dp
+    val Small = 8.dp
+    val Medium = 12.dp
+    val Gutter = 16.dp
+    val Section = 24.dp
+    val Target = 48.dp
+    val Icon = 24.dp
+    val DenseIcon = 20.dp
+    val CoverMin = 150.dp
+    val CompactCoverMin = 100.dp
+}
+
+private const val PillFeedbackMillis = 140
+
+internal val Green = Color(0xFF39D353) // Bundled source icon border; not a theme accent.
+private val Charcoal = Color(0xFF040906)
+private val DayInk = Color(0xFF151817)
+private val DarkText = Color(0xFFF5F7F6)
+private val DarkMuted = Color(0xFFB4C6BA)
+private val Jade = Color(0xFF126747)
+private val PaleJade = Color(0xFFD6F1E5)
+private val DarkJade = Color(0xFF52D998)
+private val DarkSelected = Color(0xFF123626)
+private val DarkOnSelected = Color(0xFFCCF9DF)
 internal val Night =
     darkColorScheme(
-        primary = Lime,
-        onPrimary = Ink,
-        primaryContainer = Color(0xFF17351E),
-        onPrimaryContainer = Color(0xFFB9F9C2),
-        secondary = Green,
-        onSecondary = Ink,
-        secondaryContainer = Color(0xFF183222),
-        onSecondaryContainer = Color(0xFFA8EBB9),
-        tertiary = Green,
-        background = Ink,
-        onBackground = Color(0xFFF2F6EF),
-        surface = Panel,
-        onSurface = Color(0xFFF2F6EF),
-        surfaceVariant = Color(0xFF151C17),
-        onSurfaceVariant = Color(0xFFA0AAA2),
-        surfaceContainer = Color(0xFF111813),
-        surfaceContainerLow = Color(0xFF080C09),
-        surfaceContainerHigh = Color(0xFF182019),
-        surfaceContainerHighest = Color(0xFF202A23),
-        surfaceContainerLowest = Ink,
-        outline = Color(0xFF526157),
-        outlineVariant = Color(0xFF29352D),
+        primary = DarkJade,
+        onPrimary = Color(0xFF0C241A),
+        primaryContainer = DarkSelected,
+        onPrimaryContainer = DarkOnSelected,
+        secondary = Color(0xFF93DDB2),
+        onSecondary = Color(0xFF102E25),
+        secondaryContainer = DarkSelected,
+        onSecondaryContainer = DarkOnSelected,
+        tertiary = DarkJade,
+        onTertiary = Color(0xFF102E25),
+        tertiaryContainer = DarkSelected,
+        onTertiaryContainer = DarkOnSelected,
+        background = Charcoal,
+        onBackground = DarkText,
+        surface = Color(0xFF0A140E),
+        onSurface = DarkText,
+        surfaceVariant = Color(0xFF122017),
+        onSurfaceVariant = DarkMuted,
+        surfaceContainer = Color(0xFF0D1A12),
+        surfaceContainerLow = Color(0xFF08110B),
+        surfaceContainerHigh = Color(0xFF14241A),
+        surfaceContainerHighest = Color(0xFF1B2C21),
+        surfaceContainerLowest = Color(0xFF030704),
+        outline = Color(0xFF82988A),
+        outlineVariant = Color(0xFF23392B),
+        inverseSurface = DarkText,
+        inverseOnSurface = Charcoal,
+        inversePrimary = Jade,
         surfaceTint = Color.Transparent,
     )
 internal val Day =
     lightColorScheme(
-        primary = Color(0xFF226B32),
+        primary = Jade,
         onPrimary = Color.White,
-        primaryContainer = Color(0xFFD9F2CC),
-        onPrimaryContainer = Color(0xFF153D20),
-        secondary = Color(0xFF28743B),
-        secondaryContainer = Color(0xFFE2EDE0),
-        onSecondaryContainer = Color(0xFF23452D),
-        background = Color(0xFFF5F8F2),
-        onBackground = Color(0xFF152019),
+        primaryContainer = PaleJade,
+        onPrimaryContainer = Color(0xFF17483F),
+        secondary = Jade,
+        onSecondary = Color.White,
+        secondaryContainer = PaleJade,
+        onSecondaryContainer = Color(0xFF17483F),
+        tertiary = Jade,
+        onTertiary = Color.White,
+        tertiaryContainer = PaleJade,
+        onTertiaryContainer = Color(0xFF17483F),
+        background = Color(0xFFF8F9F8),
+        onBackground = DayInk,
         surface = Color(0xFFFFFFFF),
-        onSurface = Color(0xFF152019),
-        surfaceVariant = Color(0xFFE8EEE5),
-        onSurfaceVariant = Color(0xFF556359),
-        surfaceContainer = Color(0xFFE8EEE5),
-        outline = Color(0xFF748277),
-        outlineVariant = Color(0xFFCBD6CA),
+        onSurface = DayInk,
+        surfaceVariant = Color(0xFFEDF0EE),
+        onSurfaceVariant = Color(0xFF4B5650),
+        surfaceContainer = Color(0xFFF0F2F1),
+        surfaceContainerLow = Color(0xFFF5F7F6),
+        surfaceContainerHigh = Color(0xFFE7EFEB),
+        surfaceContainerHighest = Color(0xFFDDE7E2),
+        surfaceContainerLowest = Color.White,
+        outline = Color(0xFF6D7A73),
+        outlineVariant = Color(0xFFD3DAD6),
+        inverseSurface = Charcoal,
+        inverseOnSurface = DarkText,
+        inversePrimary = DarkJade,
         surfaceTint = Color.Transparent,
     )
-private val Outfit =
-    FontFamily(
-        Font(
-            R.font.outfit,
-            weight = FontWeight.Normal,
-            variationSettings = FontVariation.Settings(FontVariation.weight(400)),
-        ),
-        Font(
-            R.font.outfit,
-            weight = FontWeight.Medium,
-            variationSettings = FontVariation.Settings(FontVariation.weight(500)),
-        ),
-        Font(
-            R.font.outfit,
-            weight = FontWeight.SemiBold,
-            variationSettings = FontVariation.Settings(FontVariation.weight(600)),
-        ),
-    )
-
 private fun type(size: Int, height: Int, weight: FontWeight = FontWeight.Normal) =
-    TextStyle(fontFamily = Outfit, fontSize = size.sp, lineHeight = height.sp, fontWeight = weight)
+    TextStyle(fontFamily = FontFamily.SansSerif, fontSize = size.sp, lineHeight = height.sp, fontWeight = weight)
 
 internal val ReaderTypography =
     Typography(
@@ -109,7 +130,7 @@ internal val ReaderTypography =
         displaySmall = type(32, 40),
         headlineLarge = type(30, 38, FontWeight.Medium),
         headlineMedium = type(26, 34, FontWeight.Medium),
-        headlineSmall = type(23, 30, FontWeight.Medium),
+        headlineSmall = type(24, 29, FontWeight.SemiBold).copy(letterSpacing = (-0.45).sp),
         titleLarge = type(20, 27, FontWeight.Medium),
         titleMedium = type(16, 22, FontWeight.Medium),
         titleSmall = type(14, 20, FontWeight.Medium),
@@ -122,11 +143,11 @@ internal val ReaderTypography =
     )
 internal val ReaderShapes =
     Shapes(
-        extraSmall = RoundedCornerShape(8.dp),
-        small = RoundedCornerShape(12.dp),
-        medium = RoundedCornerShape(16.dp),
-        large = RoundedCornerShape(22.dp),
-        extraLarge = RoundedCornerShape(28.dp),
+        extraSmall = RoundedCornerShape(6.dp),
+        small = RoundedCornerShape(10.dp),
+        medium = RoundedCornerShape(14.dp),
+        large = RoundedCornerShape(18.dp),
+        extraLarge = RoundedCornerShape(24.dp),
     )
 
 @Composable
@@ -140,23 +161,13 @@ internal fun ActionButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier,
-        shape = RoundedCornerShape(50),
-        color = Color.Transparent,
-        contentColor = if (enabled) Ink else MaterialTheme.colorScheme.onSurfaceVariant,
+        shape = CircleShape,
+        color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
     ) {
         Row(
-            Modifier.background(
-                    if (enabled) Brush.horizontalGradient(listOf(Green, Lime))
-                    else
-                        Brush.horizontalGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.surfaceVariant,
-                                MaterialTheme.colorScheme.surfaceVariant,
-                            )
-                        )
-                )
-                .heightIn(min = 48.dp)
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+            Modifier.heightIn(min = ShelfSpacing.Target)
+                .padding(horizontal = ShelfSpacing.Gutter, vertical = ShelfSpacing.Small),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -172,16 +183,8 @@ internal fun RoundControl(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    IconButton(onClick, modifier.size(48.dp).clip(CircleShape)) {
-        Box(
-            Modifier.size(36.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, label, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
-        }
+    IconButton(onClick, modifier.size(ShelfSpacing.Target)) {
+        Icon(icon, label, Modifier.size(ShelfSpacing.DenseIcon), tint = MaterialTheme.colorScheme.onSurface)
     }
 }
 
@@ -198,17 +201,17 @@ internal fun AppHeading(
     title: String,
     subtitle: String,
     back: (() -> Unit)? = null,
-    browse: () -> Unit = {},
+    browse: (() -> Unit)? = null,
     refresh: (@Composable () -> Unit)? = null,
 ) {
     Row(
-        Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = ShelfSpacing.Gutter, vertical = ShelfSpacing.Tight),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (back != null)
             RoundControl(KomoriIcons.ArrowBack, "Back", back, Modifier.padding(end = 8.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.headlineSmall)
+            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             if (subtitle.isNotEmpty())
                 Text(
                     subtitle,
@@ -217,69 +220,85 @@ internal fun AppHeading(
                 )
         }
         refresh?.invoke()
-        if (back == null) RoundControl(KomoriIcons.Explore, "Browse sources", browse)
+        if (back == null && browse != null) RoundControl(KomoriIcons.Explore, "Browse sources", browse)
     }
 }
 
 @Composable
-internal fun FloatingNavigation(selected: Int, choose: (Int) -> Unit) {
-    val labels = listOf("Library", "Discover", "Authors", "Downloads", "Settings")
-    val shortLabels = listOf("Library", "Browse", "Authors", "Queue", "Settings")
-    val icons =
-        listOf(
-            KomoriIcons.CollectionsBookmark,
-            KomoriIcons.Explore,
-            KomoriIcons.PersonOutline,
-            KomoriIcons.Download,
-            KomoriIcons.Tune,
-        )
-    Row(
-        Modifier.navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 10.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(32.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(32.dp))
-            .padding(5.dp),
-        verticalAlignment = Alignment.CenterVertically,
+internal fun ShelfSearchColors(): TextFieldColors {
+    val colors = MaterialTheme.colorScheme
+    return OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = colors.surface,
+        unfocusedContainerColor = colors.surface,
+        focusedBorderColor = colors.primary,
+        unfocusedBorderColor = colors.outline,
+    )
+}
+
+/** The visible pill stays compact; selection and the 48dp target belong to its outer tab. */
+@Composable
+internal fun ShelfPillTab(
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val fill by animateColorAsState(
+        if (selected) colors.primaryContainer else colors.primaryContainer.copy(alpha = 0f),
+        animationSpec = tween(PillFeedbackMillis),
+        label = "Tab pill",
+    )
+    Box(
+        modifier.heightIn(min = ShelfSpacing.Target).widthIn(min = ShelfSpacing.Target).clip(CircleShape)
+            .selectable(selected, role = Role.Tab, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        labels.forEachIndexed { index, label ->
-            val active = selected == index
-            Row(
-                Modifier.weight(if (active) 1.9f else 1f)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(
-                        if (active) MaterialTheme.colorScheme.secondaryContainer
-                        else Color.Transparent
-                    )
-                    .selectable(active, role = Role.Tab, onClick = { choose(index) })
-                    .semantics { contentDescription = label }
-                    .padding(horizontal = 6.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    icons[index],
-                    null,
-                    Modifier.size(20.dp),
-                    tint =
-                        if (active) MaterialTheme.colorScheme.secondary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+        CompositionLocalProvider(LocalContentColor provides if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant) {
+            ProvideTextStyle(MaterialTheme.typography.labelMedium) {
+                Row(
+                    Modifier.clip(CircleShape)
+                        .background(colors.surfaceContainer)
+                        .background(fill)
+                        .border(1.dp, if (selected) colors.primary.copy(alpha = .42f) else colors.outlineVariant, CircleShape)
+                        .heightIn(min = if (compact) 28.dp else 32.dp)
+                        .padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Tight),
+                    horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = content,
                 )
-                if (active) {
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        shortLabels[index],
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
         }
     }
+}
+
+internal fun Modifier.roundedScrollViewport(): Modifier = clip(RoundedCornerShape(12.dp))
+
+@Composable
+internal fun ShelfCard(
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.small,
+        color = if (selected) colors.secondaryContainer else colors.surfaceContainerLow,
+        border = BorderStroke(1.dp, colors.outlineVariant),
+        content = content,
+    )
+}
+
+@Composable
+internal fun ShelfSection(title: String, modifier: Modifier = Modifier) {
+    Text(
+        title,
+        modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Tight)
+            .semantics { heading() },
+        style = MaterialTheme.typography.titleSmall,
+    )
 }
 
 @Composable
@@ -289,14 +308,41 @@ internal fun OutlinePanel(
 ) {
     Surface(
         modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(
-            Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier.padding(ShelfSpacing.Gutter),
+            verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
             content = content,
         )
+    }
+}
+
+@Preview(name = "Light", widthDp = 360, uiMode = Configuration.UI_MODE_NIGHT_NO)
+@Preview(name = "Dark", widthDp = 411, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Preview(name = "Light · 200%", widthDp = 360, uiMode = Configuration.UI_MODE_NIGHT_NO, fontScale = 2f)
+@Preview(name = "Dark · 200%", widthDp = 360, uiMode = Configuration.UI_MODE_NIGHT_YES, fontScale = 2f)
+internal annotation class ShelfPreview
+
+@Composable
+internal fun ShelfPreviewTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = if (androidx.compose.foundation.isSystemInDarkTheme()) Night else Day,
+        typography = ReaderTypography,
+        shapes = ReaderShapes,
+    ) {
+        Surface(color = MaterialTheme.colorScheme.background, content = content)
+    }
+}
+
+@ShelfPreview
+@Composable
+private fun ShelfControlsPreview() = ShelfPreviewTheme {
+    Column {
+        AppHeading("An unusually long library title", "From your offline collection")
+        OutlinePanel { ActionButton({}) { Text("Continue from the last saved chapter") } }
+        ShelfNavigation(3) {}
     }
 }

@@ -197,11 +197,9 @@ class BatchSelectionTest {
                 java.io.File(app.getExternalFilesDir(null), "downloads-compact.png")
             )
             assertTrue(waitForNative(Until.hasObject(By.text(titles[0].title)), 8000))
-            val groupHeader = SemanticsMatcher.expectValue(
-                androidx.compose.ui.semantics.SemanticsProperties.Text,
-                listOf(androidx.compose.ui.text.AnnotatedString(titles[0].title)),
-            ) and SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.OnLongClick)
-            compose.onNode(groupHeader).performTouchInput { longClick() }
+            val downloadCard = hasText(titles[0].title) and
+                SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.OnLongClick)
+            compose.onNode(downloadCard).assertIsDisplayed().performTouchInput { longClick() }
             compose.waitForIdle()
             tapText(titles[1].title)
             tapText("Actions")

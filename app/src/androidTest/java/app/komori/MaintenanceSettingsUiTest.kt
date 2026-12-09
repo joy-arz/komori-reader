@@ -30,6 +30,8 @@ class MaintenanceSettingsUiTest {
         }
         fun clickText(text: String) = (device.wait(Until.findObject(By.text(text)), 8000)
             ?: throw AssertionError("Missing $text")).click()
+        fun openSettings(section: String) = (device.wait(Until.findObject(By.desc("Open $section settings")), 8000)
+            ?: throw AssertionError("Missing $section settings")).click()
         try {
             (device.wait(Until.findObject(By.desc("Queue options")), 8000) ?: throw AssertionError("Missing queue menu")).click()
             clickText("Storage & integrity")
@@ -43,12 +45,14 @@ class MaintenanceSettingsUiTest {
             device.executeShellCommand("screencap -p /data/local/tmp/komori-download-maintenance.png")
             clickText("Close")
             instrumentation.runOnMainSync { vm.currentTab.value = 4 }
+            openSettings("Reading")
             val cacheControl = device.wait(Until.findObject(By.text("Clear cached pages")), 8000)
                 ?: throw AssertionError("Cache clearing must be reachable in Settings → Reading")
             assertTrue("Cache clearing must be enabled outside the reader", cacheControl.isEnabled)
             cacheControl.click()
             withTimeout(5000) { while (vm.clearingCache.value) delay(25) }
-            clickText("App")
+            clickText("All settings")
+            openSettings("App")
             assertTrue(device.wait(Until.hasObject(By.text("Export backup")), 8000))
             repeat(5) {
                 if (!device.hasObject(By.text("Keep recent backups"))) {

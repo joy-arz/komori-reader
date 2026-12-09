@@ -6,72 +6,40 @@
 
 package app.komori.ui
 
-import android.app.Activity
-import android.content.Intent
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.komori.BuildConfig
-import app.komori.SourceVerificationActivity
 import app.komori.data.*
-import app.komori.domain.DownloadChoice
-import app.komori.domain.DownloadPolicy
-import coil.compose.AsyncImage
-import org.json.JSONArray
 import kotlinx.coroutines.flow.first
 
 @Composable
@@ -156,7 +124,9 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
     }
     BackHandler(imagesSection) { imagesSection = false }
     BackHandler(searchExpanded && !imagesSection) { closeSearch() }
-    LaunchedEffect(searchExpanded) { if (searchExpanded) focus.requestFocus() }
+    LaunchedEffect(searchExpanded, initialized, updatesVisible) {
+        if (searchExpanded && initialized && !updatesVisible) focus.requestFocus()
+    }
     if (!initialized) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         return
@@ -165,53 +135,38 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
         LibraryUpdatesScreen(vm) { vm.updatesVisible.value = false }
         return
     }
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    LibraryFrame(header = header@{
+        val checking by vm.libraryRefreshing.collectAsStateWithLifecycle()
+        FlowRow(
+            Modifier.fillMaxWidth().padding(start = ShelfSpacing.Gutter, end = ShelfSpacing.Small, top = ShelfSpacing.Small),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("Your library", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            val checking by vm.libraryRefreshing.collectAsStateWithLifecycle()
-            RefreshControl("Refresh library", checking, vm::checkLibraryNow)
-            RoundControl(KomoriIcons.CheckCircle, "Library updates", { vm.updatesVisible.value = true })
-            if (!imagesSection) {
-                RoundControl(KomoriIcons.Tune, "Filter library", { showLibraryFilters = true })
-                if (!searchExpanded)
-                    RoundControl(KomoriIcons.Search, "Search library", { searchExpanded = true })
-            }
-        }
-        if (!imagesSection) {
-            val activeFilters = buildList {
-                if (!librarySection && filter != "Saved")
-                    add(filter to { filter = "Saved" })
-                if (filters.download != LibraryDownloadFilter.ALL)
-                    add(filters.download.label to { filters = filters.copy(download = LibraryDownloadFilter.ALL) })
-                if (filters.read != LibraryReadFilter.ALL)
-                    add(filters.read.label to { filters = filters.copy(read = LibraryReadFilter.ALL) })
-                filters.statuses.forEach { status -> add(status to { filters = filters.copy(statuses = filters.statuses - status) }) }
-                filters.sources.forEach { key ->
-                    add(librarySourceLabel(key) to { filters = filters.copy(sources = filters.sources - key) })
-                }
-                if (filters.favoritesOnly) add("Favorites" to { filters = filters.copy(favoritesOnly = false) })
-            }
-            if (activeFilters.isNotEmpty()) {
-                FlowRow(
-                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    activeFilters.forEach { (label, remove) ->
-                        InputChip(
-                            selected = true,
-                            onClick = remove,
-                            label = { Text(label) },
-                            trailingIcon = { Icon(KomoriIcons.Close, "Remove $label", Modifier.size(16.dp)) },
-                        )
+            Text(
+                "Your library",
+                Modifier.align(Alignment.CenterVertically).semantics { heading() },
+                style = MaterialTheme.typography.headlineSmall,
+            )
+            Row(Modifier.align(Alignment.CenterVertically)) {
+                if (!imagesSection) {
+                    if (!searchExpanded) IconButton(
+                        onClick = { searchExpanded = true },
+                        modifier = Modifier.size(ShelfSpacing.Target),
+                    ) {
+                        Icon(KomoriIcons.Search, "Search library")
                     }
-                    TextButton(onClick = {
-                        filters = LibraryFilters()
-                        if (!librarySection) filter = "Saved"
-                    }) { Text("Clear all") }
+                    IconButton(
+                        onClick = { showLibraryFilters = true },
+                        modifier = Modifier.size(ShelfSpacing.Target),
+                    ) {
+                        Icon(KomoriIcons.Tune, "Filter library")
+                    }
+                }
+                RefreshControl("Refresh library", checking, vm::checkLibraryNow)
+                IconButton(
+                    onClick = { vm.updatesVisible.value = true },
+                    modifier = Modifier.size(ShelfSpacing.Target),
+                ) {
+                    Icon(KomoriIcons.CheckCircle, "Library updates")
                 }
             }
         }
@@ -219,96 +174,126 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
             OutlinedTextField(
                 query,
                 { query = it },
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(focus),
-                placeholder = { Text("Find something on your shelf") },
+                Modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Gutter).focusRequester(focus),
+                label = { Text("Search titles") },
                 leadingIcon = {
-                    IconButton(onClick = { closeSearch() }) {
+                    IconButton(onClick = { closeSearch() }, modifier = Modifier.size(ShelfSpacing.Target)) {
                         Icon(KomoriIcons.ArrowBack, "Close library search")
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(18.dp),
+                shape = MaterialTheme.shapes.small,
+                colors = ShelfSearchColors(),
             )
-        PrimaryTabRow(selectedTabIndex = if (imagesSection) 2 else if (librarySection) 1 else 0) {
-            Tab(!librarySection && !imagesSection, { librarySection = false; imagesSection = false }, text = { Text("Collection") })
-            Tab(librarySection && !imagesSection, { librarySection = true; imagesSection = false }, text = { Text("Libraries") })
-            Tab(imagesSection, {
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Medium)
+                .clip(MaterialTheme.shapes.small)
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .padding(horizontal = ShelfSpacing.Tight).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
+        ) {
+            LibraryTab("Collection", !librarySection && !imagesSection) { librarySection = false; imagesSection = false }
+            LibraryTab("Libraries", librarySection && !imagesSection) { librarySection = true; imagesSection = false }
+            LibraryTab("Images", imagesSection) {
                 imagesSection = true
                 librarySection = false
                 closeSearch()
-            }, text = { Text("Images") })
-        }
-        if (imagesSection) {
-            SavedImagesSection(vm, Modifier.weight(1f))
-            return
-        }
-        if (!librarySection) Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            listOf("Saved", "Liked", "History").forEach { label ->
-                val count = shelf.count {
-                    when (label) { "Saved" -> it.saved; "Liked" -> it.liked; else -> it.lastRelease != null }
-                }
-                Column(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
-                    .background(if (filter == label) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                    .selectable(filter == label, role = Role.Tab, onClick = { filter = label })
-                    .semantics { stateDescription = "$count titles" }.padding(vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(label, style = MaterialTheme.typography.labelSmall)
-                    Text(count.toString(), Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
             }
-        } else Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            LazyRow(Modifier.weight(1f), state = libraryTabs, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        }
+        if (imagesSection) return@header
+        if (!librarySection) FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Gutter).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
+        ) {
+            val counts = remember(shelf) {
+                var saved = 0
+                var liked = 0
+                var history = 0
+                for (entry in shelf) {
+                    if (entry.saved) saved++
+                    if (entry.liked) liked++
+                    if (entry.lastRelease != null) history++
+                }
+                listOf("Saved" to saved, "Liked" to liked, "History" to history)
+            }
+            counts.forEach { (label, count) ->
+                LibraryTab(label, filter == label, count) { filter = label }
+            }
+        } else Row(
+            Modifier.fillMaxWidth().padding(start = ShelfSpacing.Gutter, end = ShelfSpacing.Small, bottom = ShelfSpacing.Tight),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LazyRow(
+                Modifier.weight(1f),
+                state = libraryTabs,
+                horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
+            ) {
                 items(categoryNames, key = { it.id }) { library ->
-                    FilterChip(
+                    ShelfPillTab(
                         selected = filters.category == library.id,
                         onClick = {
                             filters = filters.copy(category = nextLibrarySelection(filters.category, library.id))
                         },
-                        label = { Text(library.name) },
-                    )
+                        modifier = Modifier.widthIn(max = 200.dp),
+                        compact = true,
+                    ) { Text(library.name, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                 }
             }
-            RoundControl(KomoriIcons.CollectionsBookmark, "Manage libraries", { manageLibraries = true })
+            IconButton(
+                onClick = { manageLibraries = true },
+                modifier = Modifier.size(ShelfSpacing.Target),
+            ) {
+                Icon(KomoriIcons.CollectionsBookmark, "Manage libraries")
+            }
+        }
+        val activeFilters = buildList {
+            if (filters.download != LibraryDownloadFilter.ALL)
+                add(filters.download.label to { filters = filters.copy(download = LibraryDownloadFilter.ALL) })
+            if (filters.read != LibraryReadFilter.ALL)
+                add(filters.read.label to { filters = filters.copy(read = LibraryReadFilter.ALL) })
+            filters.statuses.forEach { status -> add(status to { filters = filters.copy(statuses = filters.statuses - status) }) }
+            filters.sources.forEach { key ->
+                add(librarySourceLabel(key) to { filters = filters.copy(sources = filters.sources - key) })
+            }
+            if (filters.favoritesOnly) add("Favorites" to { filters = filters.copy(favoritesOnly = false) })
+        }
+        if (activeFilters.isNotEmpty()) {
+            FlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Gutter),
+                horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
+            ) {
+                activeFilters.forEach { (label, remove) ->
+                    InputChip(
+                        selected = true,
+                        onClick = remove,
+                        label = { Text(label) },
+                        trailingIcon = { Icon(KomoriIcons.Close, "Remove $label", Modifier.size(ShelfSpacing.Medium)) },
+                        modifier = Modifier.heightIn(min = ShelfSpacing.Target),
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        filters = LibraryFilters()
+                        if (!librarySection) filter = "Saved"
+                    },
+                    modifier = Modifier.heightIn(min = ShelfSpacing.Target),
+                ) { Text("Clear all") }
+            }
         }
         val recent = shelf.firstOrNull { it.lastRelease != null }
-        val book = manga.find { it.id == recent?.mangaId }
+        val book = recent?.let { mangaById[it.mangaId] }
         if (book != null && settings.showContinue && query.isEmpty() && !librarySection && filter == "Saved" && filters.copy(category = null).isEmpty) {
-            Card(
-                onClick = { vm.open(book, true) },
-                modifier = Modifier.fillMaxWidth().padding(20.dp, 0.dp, 20.dp, 16.dp),
-                colors =
-                    CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(18.dp),
-            ) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    MangaCover(
-                        book,
-                        null,
-                        Modifier.size(52.dp, 76.dp).clip(RoundedCornerShape(8.dp)),
-                        contentScale = ContentScale.Crop,
-                    )
-                    Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
-                        Text(
-                            "Continue reading",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            book.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text("Continue your chapter", style = MaterialTheme.typography.bodySmall)
-                    }
-                    TextButton(onClick = { vm.setting("showContinue", false) }) { Text("Dismiss") }
-                }
-            }
+            LibraryResume(
+                book = book,
+                onRead = { vm.open(book, true) },
+                onDismiss = { vm.setting("showContinue", false) },
+                modifier = Modifier.padding(horizontal = ShelfSpacing.Gutter, vertical = ShelfSpacing.Tight),
+            )
+        }
+    }, body = body@{
+        if (imagesSection) {
+            SavedImagesSection(vm, Modifier.fillMaxSize().roundedScrollViewport())
+            return@body
         }
         run {
             val entries =
@@ -342,8 +327,7 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                 }
             if (titles.isEmpty()) {
                 val filtered = query.isNotEmpty() || !appliedFilters.isEmpty
-                EmptyState(
-                    KomoriIcons.MenuBook,
+                LibraryEmptyShelf(
                     if (filtered) "No matching titles" else "Your next story starts here",
                     if (filtered) "Try another library or clear your filters." else "Browse a source or download chapters to read offline.",
                     if (filtered) "Clear all filters" else "Explore sources",
@@ -352,6 +336,7 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                         filters = LibraryFilters()
                         if (!librarySection) filter = "Saved"
                     }) else discover,
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
             else
@@ -361,9 +346,144 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                     onOpen = { title -> openLibraryTitle(title, settings.direct) },
                     onRead = { title -> openLibraryTitle(title, true) },
                     unreadCounts = countById.mapValues { it.value.unread },
-                    subtitle = { title -> shelf.find { it.mangaId == title.id }?.status ?: "" },
+                    subtitle = { title -> shelfById[title.id]?.status.orEmpty() },
                     gridState = libraryGrid,
                 )
+        }
+    })
+}
+
+@Composable
+private fun LibraryFrame(header: @Composable () -> Unit, body: @Composable () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Keep the shelf reachable on short windows and while the search keyboard is open.
+        val mastheadLimit = maxHeight * 0.65f
+        Column(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxWidth().heightIn(max = mastheadLimit).verticalScroll(rememberScrollState())) {
+                header()
+            }
+            Box(Modifier.fillMaxWidth().weight(1f)) { body() }
+        }
+    }
+}
+
+@Composable
+private fun LibraryTab(label: String, selected: Boolean, count: Int? = null, onClick: () -> Unit) {
+    ShelfPillTab(
+        selected, onClick,
+        Modifier.semantics { if (count != null) stateDescription = "$count titles" },
+    ) {
+        val icon = when (label) {
+            "Collection" -> KomoriIcons.CollectionsBookmark
+            "Libraries" -> KomoriIcons.MenuBook
+            "Images" -> KomoriIcons.Image
+            else -> null
+        }
+        if (icon != null) Icon(icon, null, Modifier.size(14.dp))
+        Text(label)
+        if (count != null && selected) Text(
+            count.toString(),
+            Modifier.clearAndSetSemantics {},
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+    }
+}
+
+@Composable
+private fun LibraryResume(book: Manga, onRead: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            Modifier.background(
+                Brush.horizontalGradient(
+                    listOf(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.surfaceContainerLow),
+                ),
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                Modifier.weight(1f).clickable(role = Role.Button, onClick = onRead)
+                    .padding(horizontal = ShelfSpacing.Small, vertical = ShelfSpacing.Tight),
+                horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MangaCover(
+                    book,
+                    null,
+                    Modifier.size(30.dp, 42.dp)
+                        .clip(MaterialTheme.shapes.extraSmall)
+                        .background(MaterialTheme.colorScheme.surface),
+                    contentScale = ContentScale.Crop,
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
+                    Text("Continue reading", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                Box(
+                    Modifier.size(32.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(KomoriIcons.PlayArrow, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                }
+            }
+            IconButton(onDismiss, Modifier.size(ShelfSpacing.Target)) { Icon(KomoriIcons.Close, "Dismiss") }
+        }
+    }
+}
+
+@Composable
+private fun LibraryEmptyShelf(title: String, subtitle: String, action: String, onAction: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(ShelfSpacing.Gutter),
+        verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
+    ) {
+        Icon(KomoriIcons.MenuBook, null, Modifier.size(ShelfSpacing.Icon), tint = MaterialTheme.colorScheme.primary)
+        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Button(
+            onClick = onAction,
+            modifier = Modifier.heightIn(min = ShelfSpacing.Target),
+            shape = MaterialTheme.shapes.extraSmall,
+        ) { Text(action) }
+    }
+}
+
+@ShelfPreview
+@Composable
+private fun LibraryShelfPreview() {
+    ShelfPreviewTheme {
+        Surface {
+            Column(Modifier.fillMaxWidth().padding(vertical = ShelfSpacing.Small)) {
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Gutter),
+                    horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
+                ) {
+                    LibraryTab("Collection", true) {}
+                    LibraryTab("Libraries", false) {}
+                    LibraryTab("Images", false) {}
+                }
+                HorizontalDivider()
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Gutter),
+                    horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
+                ) {
+                    LibraryTab("Saved", true, 6) {}
+                    LibraryTab("Liked", false, 2) {}
+                    LibraryTab("History", false, 14) {}
+                }
+                LibraryResume(
+                    Manga("local:preview", "Letters from the Winter Garden", "", ""),
+                    onRead = {},
+                    onDismiss = {},
+                    modifier = Modifier.padding(horizontal = ShelfSpacing.Gutter),
+                )
+            }
         }
     }
 }
