@@ -1,7 +1,15 @@
 package app.komori
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Shader
+import android.graphics.Typeface
 import androidx.activity.compose.setContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -48,6 +56,13 @@ class OverhaulScreensTest {
             check(colors.primary, colors.surfaceContainerLow, 4.5f)
             check(colors.onErrorContainer, colors.errorContainer, 4.5f)
             check(colors.outline, colors.background, 3f)
+            // The shared dock indicator can pass under either active or muted ink.
+            val pillHighlight = Color.White.copy(alpha = .10f).compositeOver(colors.secondaryContainer)
+            for (stop in listOf(colors.surfaceContainerHighest, colors.secondaryContainer, pillHighlight)) {
+                check(colors.onSurfaceVariant, stop, 4.5f)
+                check(colors.primary, stop, 3f)
+                check(colors.onSurface, stop, 4.5f)
+            }
         }
         check(Night.onSurfaceVariant, Night.surfaceContainerHigh, 4.5f)
         check(Night.onSurfaceVariant, Night.surfaceContainer, 4.5f)
@@ -78,9 +93,16 @@ class OverhaulScreensTest {
         val image = Base64.getDecoder().decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAMCAIAAADQ/GvKAAAAEklEQVR4nGOQi7LBihhGJdARAIU1Q4GWkBX+AAAAAElFTkSuQmCC"
         )
-        for (title in rows) {
+        for ((index, title) in rows.withIndex()) {
             app.dao.putManga(title)
             app.dao.putShelf(Shelf(title.id, saved = true, lastRelease = id.takeIf { title == book }))
+            OfflineTitleAssets.cover(app, title.id).apply {
+                parentFile?.mkdirs()
+                outputStream().use { output ->
+                    val cover = fixtureCover(index)
+                    try { cover.compress(Bitmap.CompressFormat.PNG, 100, output) } finally { cover.recycle() }
+                }
+            }
         }
         app.dao.putChapters(listOf(Chapter(id, book.id, JSONObject()
             .put("id", id)
@@ -90,7 +112,6 @@ class OverhaulScreensTest {
             .toString())))
         app.dao.putProgress(Progress(id, book.id, chapter.key, 0))
         repeat(2) { index -> pageFile(app, id, index).apply { parentFile?.mkdirs(); writeBytes(image) } }
-        OfflineTitleAssets.cover(app, book.id).apply { parentFile?.mkdirs(); writeBytes(image) }
         app.dao.putDownload(Download(id, book.id, chapter.label, 2, 2, "Complete"))
         app.dao.putCreator(Creator("e4d54171-f15b-42bf-a2a1-2717ea99ad91", "A very long creator name for testing wraps", "author"))
         app.settings.choice("theme", if ("dark" in stamp) "dark" else "light")
@@ -110,8 +131,9 @@ class OverhaulScreensTest {
             compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
         }
         fun tab(label: String) {
-            compose.onAllNodesWithContentDescription(label).filter(hasClickAction()).onFirst()
-                .assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp).performClick()
+            val target = compose.onAllNodesWithContentDescription(label).filter(hasClickAction()).onFirst()
+            target.assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp).performClick()
+            target.assertIsSelected().assertWidthIsAtLeast(48.dp)
         }
         try {
             waitText(book.title)
@@ -172,5 +194,45 @@ class OverhaulScreensTest {
             app.settings.libraryView(previous.libraryStart, default = true)
             app.settings.libraryView(previous.lastLibraryView)
         }
+    }
+
+    /** Original test-only artwork: no live sources, stock images or bundled production assets. */
+    private fun fixtureCover(index: Int): Bitmap {
+        val palettes = listOf(
+            intArrayOf(0xff283752.toInt(), 0xff101827.toInt(), 0xfff5cc8f.toInt()),
+            intArrayOf(0xff914330.toInt(), 0xff361d28.toInt(), 0xfffae2b9.toInt()),
+            intArrayOf(0xff285b58.toInt(), 0xff122e36.toInt(), 0xffd4e7be.toInt()),
+        )
+        val (top, bottom, ink) = palettes[index]
+        val bitmap = Bitmap.createBitmap(280, 400, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.shader = LinearGradient(0f, 0f, 280f, 400f, top, bottom, Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, 280f, 400f, paint)
+        paint.shader = null
+        paint.color = ink
+        canvas.drawCircle(165f - index * 30, 195f, 47f, paint)
+        paint.color = bottom
+        val ridge = Path().apply {
+            moveTo(0f, 272f)
+            lineTo(64f, 216f + 9 * index)
+            lineTo(111f, 244f)
+            lineTo(164f, 221f - 9 * index)
+            lineTo(280f, 281f)
+            lineTo(280f, 400f)
+            lineTo(0f, 400f)
+            close()
+        }
+        canvas.drawPath(ridge, paint)
+        paint.color = ink
+        paint.strokeWidth = 2f
+        canvas.drawLine(24f, 328f, 256f, 328f, paint)
+        paint.typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+        paint.textSize = 30f
+        val titles = listOf(listOf("THE LAST", "TICKET"), listOf("A MAP OF", "ORDINARY THINGS"), listOf("BIRDSONG ON", "PLATFORM FIVE"))
+        titles[index].forEachIndexed { row, word -> canvas.drawText(word, 24f, 72f + 36 * row, paint) }
+        paint.textSize = 15f
+        canvas.drawText("KOMORI   /   NO. 0${index + 1}", 24f, 354f, paint)
+        return bitmap
     }
 }

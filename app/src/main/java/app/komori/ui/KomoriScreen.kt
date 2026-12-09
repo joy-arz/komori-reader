@@ -410,7 +410,7 @@ internal fun Discover(vm: ReaderViewModel) {
                 IconButton(onClick = { closeSearch() }) {
                     Icon(KomoriIcons.ArrowBack, "Close search")
                 }
-                TextField(
+                OutlinedTextField(
                     query,
                     { query = it },
                     Modifier.weight(1f).focusRequester(focusRequester),
@@ -418,13 +418,7 @@ internal fun Discover(vm: ReaderViewModel) {
                     placeholder = { Text("Search by ${filter.searchType.lowercase()}") },
                     singleLine = true,
                     shape = MaterialTheme.shapes.small,
-                    colors =
-                        TextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent,
-                        ),
+                    colors = ShelfSearchColors(),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
                 )

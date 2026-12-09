@@ -2,7 +2,7 @@
 
 ## Komori native Android override — authoritative
 
-Compact, high-contrast bookshelf: cool paper `#F4F8F2`, ink `#101E17`, and deep jade `#096143` for main actions. Night uses forest charcoal `#101814` with leaf green `#BAF578`. Use system sans, 4/8/12/16/24dp spacing, 48dp targets, 7:10 covers, and a floating dark navigation shell with a bright active pill. The active destination is wider and carries the label when it fits; inactive destinations remain named icon targets. Keep gradients shallow and limited to the navigation shell and Continue row; use short selection feedback, no entrance motion, blur, or web fonts. Reader chrome always dark; reader engine and persistence are out of scope. See [navigation rationale and contrast](../../docs/ui-overhaul/05-contrast-and-pills.md).
+Compact, cover-led bookshelf: cool white `#F8F9F8` and charcoal `#121413`, with emerald reserved for actions, important state, and focus. Use system sans, 4/8/12/16/24dp spacing, 48dp targets, and 7:10 covers. Start from Komori’s released floating dock: theme-matched material, 32dp rim, expanded active slot, original icons, and icon-only inactive slots. Use one 240ms shared selection indicator and a shallow glass-like gradient on the dock, no live refraction or page-wide blur. Keep motion local to controls and honor Android animator duration settings. Reader chrome stays dark; reader engine and persistence are out of scope. See [component references and implementation](../../docs/ui-overhaul/06-modern-glass-dock.md).
 
 The sections below are the raw generator result for provenance, not native implementation requirements.
 

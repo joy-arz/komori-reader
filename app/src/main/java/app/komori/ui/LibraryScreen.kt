@@ -7,6 +7,7 @@
 package app.komori.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -16,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -181,6 +183,7 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                 },
                 singleLine = true,
                 shape = MaterialTheme.shapes.small,
+                colors = ShelfSearchColors(),
             )
         FlowRow(
             Modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Gutter).selectableGroup(),
@@ -383,7 +386,8 @@ private fun LibraryResume(book: Manga, onRead: () -> Unit, onDismiss: () -> Unit
         modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = MaterialTheme.shapes.extraSmall,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(
             Modifier.background(
@@ -411,7 +415,12 @@ private fun LibraryResume(book: Manga, onRead: () -> Unit, onDismiss: () -> Unit
                     Text("Continue reading", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                Icon(KomoriIcons.PlayArrow, null, Modifier.size(ShelfSpacing.DenseIcon))
+                Box(
+                    Modifier.size(32.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(KomoriIcons.PlayArrow, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                }
             }
             IconButton(onDismiss, Modifier.size(ShelfSpacing.Target)) { Icon(KomoriIcons.Close, "Dismiss") }
         }

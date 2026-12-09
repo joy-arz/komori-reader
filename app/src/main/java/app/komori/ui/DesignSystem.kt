@@ -3,7 +3,6 @@ package app.komori.ui
 import android.content.res.Configuration
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -18,15 +17,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -51,19 +46,19 @@ internal object ShelfSpacing {
 private const val PillFeedbackMillis = 140
 
 internal val Green = Color(0xFF39D353) // Bundled source icon border; not a theme accent.
-private val Charcoal = Color(0xFF101814)
-private val DayInk = Color(0xFF101E17)
-private val DarkText = Color(0xFFF2FBF4)
-private val DarkMuted = Color(0xFFABC4B4)
-private val Jade = Color(0xFF096143)
-private val PaleJade = Color(0xFFC6F0D6)
-private val DarkJade = Color(0xFFBAF578)
-private val DarkSelected = Color(0xFF263E2B)
-private val DarkOnSelected = Color(0xFFD3FCC0)
+private val Charcoal = Color(0xFF121413)
+private val DayInk = Color(0xFF151817)
+private val DarkText = Color(0xFFF5F7F6)
+private val DarkMuted = Color(0xFFB5BFBB)
+private val Jade = Color(0xFF126747)
+private val PaleJade = Color(0xFFD6F1E5)
+private val DarkJade = Color(0xFF62DFA8)
+private val DarkSelected = Color(0xFF203C31)
+private val DarkOnSelected = Color(0xFFC2F3DC)
 internal val Night =
     darkColorScheme(
         primary = DarkJade,
-        onPrimary = Color(0xFF152909),
+        onPrimary = Color(0xFF0C241A),
         primaryContainer = DarkSelected,
         onPrimaryContainer = DarkOnSelected,
         secondary = Color(0xFF93DDB2),
@@ -76,17 +71,17 @@ internal val Night =
         onTertiaryContainer = DarkOnSelected,
         background = Charcoal,
         onBackground = DarkText,
-        surface = Color(0xFF17271E),
+        surface = Color(0xFF191C1B),
         onSurface = DarkText,
-        surfaceVariant = Color(0xFF22362B),
+        surfaceVariant = Color(0xFF282E2B),
         onSurfaceVariant = DarkMuted,
-        surfaceContainer = Color(0xFF1B2D23),
-        surfaceContainerLow = Color(0xFF15241C),
-        surfaceContainerHigh = Color(0xFF253B2E),
-        surfaceContainerHighest = Color(0xFF304A39),
-        surfaceContainerLowest = Color(0xFF0C140F),
-        outline = Color(0xFF7FA48D),
-        outlineVariant = Color(0xFF375343),
+        surfaceContainer = Color(0xFF1E2220),
+        surfaceContainerLow = Color(0xFF171A19),
+        surfaceContainerHigh = Color(0xFF272D2A),
+        surfaceContainerHighest = Color(0xFF333C37),
+        surfaceContainerLowest = Color(0xFF0F1110),
+        outline = Color(0xFF82908A),
+        outlineVariant = Color(0xFF39413D),
         inverseSurface = DarkText,
         inverseOnSurface = Charcoal,
         inversePrimary = Jade,
@@ -106,19 +101,19 @@ internal val Day =
         onTertiary = Color.White,
         tertiaryContainer = PaleJade,
         onTertiaryContainer = Color(0xFF17483F),
-        background = Color(0xFFF4F8F2),
+        background = Color(0xFFF8F9F8),
         onBackground = DayInk,
         surface = Color(0xFFFFFFFF),
         onSurface = DayInk,
-        surfaceVariant = Color(0xFFE4F0E7),
-        onSurfaceVariant = Color(0xFF44594C),
-        surfaceContainer = Color(0xFFE7F2E9),
-        surfaceContainerLow = Color(0xFFF0F7F0),
-        surfaceContainerHigh = Color(0xFFDCEFE1),
-        surfaceContainerHighest = Color(0xFFD1E7D8),
+        surfaceVariant = Color(0xFFEDF0EE),
+        onSurfaceVariant = Color(0xFF4B5650),
+        surfaceContainer = Color(0xFFF0F2F1),
+        surfaceContainerLow = Color(0xFFF5F7F6),
+        surfaceContainerHigh = Color(0xFFE7EFEB),
+        surfaceContainerHighest = Color(0xFFDDE7E2),
         surfaceContainerLowest = Color.White,
-        outline = Color(0xFF638271),
-        outlineVariant = Color(0xFFBDD6C5),
+        outline = Color(0xFF6D7A73),
+        outlineVariant = Color(0xFFD3DAD6),
         inverseSurface = Charcoal,
         inverseOnSurface = DarkText,
         inversePrimary = DarkJade,
@@ -134,7 +129,7 @@ internal val ReaderTypography =
         displaySmall = type(32, 40),
         headlineLarge = type(30, 38, FontWeight.Medium),
         headlineMedium = type(26, 34, FontWeight.Medium),
-        headlineSmall = type(23, 28, FontWeight.SemiBold),
+        headlineSmall = type(24, 29, FontWeight.SemiBold).copy(letterSpacing = (-0.45).sp),
         titleLarge = type(20, 27, FontWeight.Medium),
         titleMedium = type(16, 22, FontWeight.Medium),
         titleSmall = type(14, 20, FontWeight.Medium),
@@ -229,77 +224,14 @@ internal fun AppHeading(
 }
 
 @Composable
-internal fun ShelfNavigation(selected: Int, choose: (Int) -> Unit) {
-    val labels = listOf("Library", "Discover", "Authors", "Downloads", "Settings")
-    val shortLabels = listOf("Library", "Browse", "Authors", "Queue", "Settings")
-    val icons =
-        listOf(
-            KomoriIcons.CollectionsBookmark,
-            KomoriIcons.Explore,
-            KomoriIcons.PersonOutline,
-            KomoriIcons.Download,
-            KomoriIcons.Tune,
-        )
-    val fontScale = LocalDensity.current.fontScale
-    BoxWithConstraints(
-        Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = ShelfSpacing.Small),
-        contentAlignment = Alignment.Center,
-    ) {
-        val sideInset = if (maxWidth >= 280.dp) ShelfSpacing.Medium else ShelfSpacing.Tight
-        val showActiveLabel = maxWidth >= 328.dp && fontScale <= 1.3f
-        Surface(
-            modifier = Modifier.padding(horizontal = sideInset).widthIn(max = 440.dp).fillMaxWidth(),
-            shape = CircleShape,
-            color = Night.surfaceContainer,
-            contentColor = Night.onSurface,
-            border = BorderStroke(1.dp, Night.outlineVariant),
-            shadowElevation = 3.dp,
-        ) {
-            Row(
-                Modifier.background(Brush.verticalGradient(listOf(Night.surfaceContainerHigh, Night.surfaceContainer)))
-                    .padding(ShelfSpacing.Tight).selectableGroup(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                labels.forEachIndexed { index, label ->
-                    val active = selected == index
-                    val expanded = active && showActiveLabel
-                    val ink = if (active) Night.onPrimary else Night.onSurfaceVariant
-                    val scale by animateFloatAsState(
-                        if (active) 1f else .94f,
-                        animationSpec = tween(PillFeedbackMillis),
-                        label = "Navigation pill",
-                    )
-                    Box(
-                        Modifier.weight(if (expanded) 1.9f else 1f)
-                            .heightIn(min = ShelfSpacing.Target)
-                            .clip(CircleShape)
-                            .selectable(active, role = Role.Tab, onClick = { choose(index) })
-                            .semantics { contentDescription = label },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            Modifier.graphicsLayer { scaleX = scale; scaleY = scale }
-                                .clip(CircleShape)
-                                .background(if (active) Night.primary else Color.Transparent)
-                                .heightIn(min = 36.dp)
-                                .padding(horizontal = ShelfSpacing.Small),
-                            horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(icons[index], null, Modifier.size(ShelfSpacing.DenseIcon), tint = ink)
-                            if (expanded) Text(
-                                shortLabels[index],
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
+internal fun ShelfSearchColors(): TextFieldColors {
+    val colors = MaterialTheme.colorScheme
+    return OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = colors.surface,
+        unfocusedContainerColor = colors.surface,
+        focusedBorderColor = colors.primary,
+        unfocusedBorderColor = colors.outline,
+    )
 }
 
 /** The visible pill stays compact; selection and the 48dp target belong to its outer tab. */
