@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -24,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.ContentScale
@@ -194,10 +194,9 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                 closeSearch()
             }
         }
-        HorizontalDivider()
         if (imagesSection) return@header
         if (!librarySection) FlowRow(
-            Modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Gutter, vertical = ShelfSpacing.Tight).selectableGroup(),
+            Modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Gutter).selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
         ) {
             val counts = remember(shelf) {
@@ -364,7 +363,7 @@ private fun LibraryFrame(header: @Composable () -> Unit, body: @Composable () ->
 
 @Composable
 private fun LibraryTab(label: String, selected: Boolean, count: Int? = null, onClick: () -> Unit) {
-    ShelfTextTab(
+    ShelfPillTab(
         selected, onClick,
         Modifier.semantics { if (count != null) stateDescription = "$count titles" },
     ) {
@@ -373,7 +372,7 @@ private fun LibraryTab(label: String, selected: Boolean, count: Int? = null, onC
             count.toString(),
             Modifier.clearAndSetSemantics {},
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
         )
     }
 }
@@ -382,13 +381,21 @@ private fun LibraryTab(label: String, selected: Boolean, count: Int? = null, onC
 private fun LibraryResume(book: Manga, onRead: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
         shape = MaterialTheme.shapes.extraSmall,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.background(
+                Brush.horizontalGradient(
+                    listOf(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.surfaceContainerLow),
+                ),
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Row(
-                Modifier.weight(1f).clickable(role = Role.Button, onClick = onRead).padding(ShelfSpacing.Small),
+                Modifier.weight(1f).clickable(role = Role.Button, onClick = onRead)
+                    .padding(horizontal = ShelfSpacing.Small, vertical = ShelfSpacing.Tight),
                 horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

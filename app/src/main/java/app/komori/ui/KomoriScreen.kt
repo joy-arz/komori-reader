@@ -500,7 +500,7 @@ internal fun Discover(vm: ReaderViewModel) {
             horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
         ) {
             items(sources, key = { it }) { key ->
-                ShelfTextTab(activeSource == key, { vm.chooseSource(key) }) {
+                ShelfPillTab(activeSource == key, { vm.chooseSource(key) }) {
                     SourceIcon(key, 18.dp)
                     Text(sourceNames.getValue(key))
                 }
@@ -686,9 +686,9 @@ internal fun MangaGrid(
                 ShelfSpacing.CompactCoverMin else ShelfSpacing.CoverMin),
             state = gridState,
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(ShelfSpacing.Gutter, ShelfSpacing.Medium, ShelfSpacing.Gutter, ShelfSpacing.Section),
+            contentPadding = PaddingValues(ShelfSpacing.Gutter, ShelfSpacing.Small, ShelfSpacing.Gutter, ShelfSpacing.Section),
             horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
-            verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Gutter),
+            verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
         ) {
             items(manga, key = { it.id }, contentType = { "manga" }) { title ->
                 val detail = subtitle(title)

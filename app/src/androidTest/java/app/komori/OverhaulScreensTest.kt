@@ -43,9 +43,14 @@ class OverhaulScreensTest {
             check(colors.onSurfaceVariant, colors.surfaceContainer, 4.5f)
             check(colors.onPrimary, colors.primary, 4.5f)
             check(colors.onSecondaryContainer, colors.secondaryContainer, 4.5f)
+            check(colors.onPrimaryContainer, colors.primaryContainer, 4.5f)
+            check(colors.primary, colors.surfaceContainerHigh, 4.5f)
+            check(colors.primary, colors.surfaceContainerLow, 4.5f)
             check(colors.onErrorContainer, colors.errorContainer, 4.5f)
             check(colors.outline, colors.background, 3f)
         }
+        check(Night.onSurfaceVariant, Night.surfaceContainerHigh, 4.5f)
+        check(Night.onSurfaceVariant, Night.surfaceContainer, 4.5f)
     }
 
     @Test fun capturesNativeScreens() = runBlocking<Unit> {

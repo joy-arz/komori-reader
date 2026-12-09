@@ -1,6 +1,9 @@
 package app.komori.ui
 
 import android.content.res.Configuration
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -10,10 +13,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -42,23 +48,25 @@ internal object ShelfSpacing {
     val CompactCoverMin = 104.dp
 }
 
+private const val PillFeedbackMillis = 140
+
 internal val Green = Color(0xFF39D353) // Bundled source icon border; not a theme accent.
-private val Charcoal = Color(0xFF191917)
-private val DayInk = Color(0xFF26251E)
-private val DarkText = Color(0xFFECEBE5)
-private val DarkMuted = Color(0xFFB9B7AE)
-private val Jade = Color(0xFF1F6256)
-private val PaleJade = Color(0xFFDFEBE3)
-private val DarkJade = Color(0xFF9ED6C3)
-private val DarkSelected = Color(0xFF28342E)
-private val DarkOnSelected = Color(0xFFC6E7DA)
+private val Charcoal = Color(0xFF101814)
+private val DayInk = Color(0xFF101E17)
+private val DarkText = Color(0xFFF2FBF4)
+private val DarkMuted = Color(0xFFABC4B4)
+private val Jade = Color(0xFF096143)
+private val PaleJade = Color(0xFFC6F0D6)
+private val DarkJade = Color(0xFFBAF578)
+private val DarkSelected = Color(0xFF263E2B)
+private val DarkOnSelected = Color(0xFFD3FCC0)
 internal val Night =
     darkColorScheme(
         primary = DarkJade,
-        onPrimary = Color(0xFF102E25),
+        onPrimary = Color(0xFF152909),
         primaryContainer = DarkSelected,
         onPrimaryContainer = DarkOnSelected,
-        secondary = DarkJade,
+        secondary = Color(0xFF93DDB2),
         onSecondary = Color(0xFF102E25),
         secondaryContainer = DarkSelected,
         onSecondaryContainer = DarkOnSelected,
@@ -68,17 +76,17 @@ internal val Night =
         onTertiaryContainer = DarkOnSelected,
         background = Charcoal,
         onBackground = DarkText,
-        surface = Color(0xFF1E1E1B),
+        surface = Color(0xFF17271E),
         onSurface = DarkText,
-        surfaceVariant = Color(0xFF292925),
+        surfaceVariant = Color(0xFF22362B),
         onSurfaceVariant = DarkMuted,
-        surfaceContainer = Color(0xFF242420),
-        surfaceContainerLow = Color(0xFF1C1C19),
-        surfaceContainerHigh = Color(0xFF292925),
-        surfaceContainerHighest = Color(0xFF343430),
-        surfaceContainerLowest = Color(0xFF151513),
-        outline = Color(0xFF929087),
-        outlineVariant = Color(0xFF393833),
+        surfaceContainer = Color(0xFF1B2D23),
+        surfaceContainerLow = Color(0xFF15241C),
+        surfaceContainerHigh = Color(0xFF253B2E),
+        surfaceContainerHighest = Color(0xFF304A39),
+        surfaceContainerLowest = Color(0xFF0C140F),
+        outline = Color(0xFF7FA48D),
+        outlineVariant = Color(0xFF375343),
         inverseSurface = DarkText,
         inverseOnSurface = Charcoal,
         inversePrimary = Jade,
@@ -98,19 +106,19 @@ internal val Day =
         onTertiary = Color.White,
         tertiaryContainer = PaleJade,
         onTertiaryContainer = Color(0xFF17483F),
-        background = Color(0xFFF7F7F4),
+        background = Color(0xFFF4F8F2),
         onBackground = DayInk,
-        surface = Color(0xFFFCFCF9),
+        surface = Color(0xFFFFFFFF),
         onSurface = DayInk,
-        surfaceVariant = Color(0xFFECEBE5),
-        onSurfaceVariant = Color(0xFF666458),
-        surfaceContainer = Color(0xFFF1F0EB),
-        surfaceContainerLow = Color(0xFFF4F3EF),
-        surfaceContainerHigh = Color(0xFFECEBE5),
-        surfaceContainerHighest = Color(0xFFE3E2DA),
+        surfaceVariant = Color(0xFFE4F0E7),
+        onSurfaceVariant = Color(0xFF44594C),
+        surfaceContainer = Color(0xFFE7F2E9),
+        surfaceContainerLow = Color(0xFFF0F7F0),
+        surfaceContainerHigh = Color(0xFFDCEFE1),
+        surfaceContainerHighest = Color(0xFFD1E7D8),
         surfaceContainerLowest = Color.White,
-        outline = Color(0xFF827E73),
-        outlineVariant = Color(0xFFDEDDD6),
+        outline = Color(0xFF638271),
+        outlineVariant = Color(0xFFBDD6C5),
         inverseSurface = Charcoal,
         inverseOnSurface = DarkText,
         inversePrimary = DarkJade,
@@ -126,7 +134,7 @@ internal val ReaderTypography =
         displaySmall = type(32, 40),
         headlineLarge = type(30, 38, FontWeight.Medium),
         headlineMedium = type(26, 34, FontWeight.Medium),
-        headlineSmall = type(24, 30).copy(fontFamily = FontFamily.Serif),
+        headlineSmall = type(23, 28, FontWeight.SemiBold),
         titleLarge = type(20, 27, FontWeight.Medium),
         titleMedium = type(16, 22, FontWeight.Medium),
         titleSmall = type(14, 20, FontWeight.Medium),
@@ -157,7 +165,7 @@ internal fun ActionButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier,
-        shape = MaterialTheme.shapes.small,
+        shape = CircleShape,
         color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
         contentColor = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
     ) {
@@ -201,7 +209,7 @@ internal fun AppHeading(
     refresh: (@Composable () -> Unit)? = null,
 ) {
     Row(
-        Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = ShelfSpacing.Gutter, vertical = ShelfSpacing.Small),
+        Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = ShelfSpacing.Gutter, vertical = ShelfSpacing.Tight),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (back != null)
@@ -223,7 +231,7 @@ internal fun AppHeading(
 @Composable
 internal fun ShelfNavigation(selected: Int, choose: (Int) -> Unit) {
     val labels = listOf("Library", "Discover", "Authors", "Downloads", "Settings")
-    val shortLabels = listOf("Library", "Discover", "Authors", "Downloads", "Settings")
+    val shortLabels = listOf("Library", "Browse", "Authors", "Queue", "Settings")
     val icons =
         listOf(
             KomoriIcons.CollectionsBookmark,
@@ -232,40 +240,61 @@ internal fun ShelfNavigation(selected: Int, choose: (Int) -> Unit) {
             KomoriIcons.Download,
             KomoriIcons.Tune,
         )
-    val colors = MaterialTheme.colorScheme
-    val showLabels = LocalDensity.current.fontScale <= 1.3f
-    Column(Modifier.background(colors.background)) {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        Row(
-            Modifier.fillMaxWidth().navigationBarsPadding().selectableGroup(),
-            verticalAlignment = Alignment.CenterVertically,
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = ShelfSpacing.Small),
+        contentAlignment = Alignment.Center,
+    ) {
+        val sideInset = if (maxWidth >= 280.dp) ShelfSpacing.Medium else ShelfSpacing.Tight
+        val showActiveLabel = maxWidth >= 328.dp && fontScale <= 1.3f
+        Surface(
+            modifier = Modifier.padding(horizontal = sideInset).widthIn(max = 440.dp).fillMaxWidth(),
+            shape = CircleShape,
+            color = Night.surfaceContainer,
+            contentColor = Night.onSurface,
+            border = BorderStroke(1.dp, Night.outlineVariant),
+            shadowElevation = 3.dp,
         ) {
-            labels.forEachIndexed { index, label ->
-                val active = selected == index
-                val ink = if (active) colors.primary else colors.onSurfaceVariant
-                Box(
-                    Modifier.weight(1f).heightIn(min = ShelfSpacing.Target)
-                        .selectable(active, role = Role.Tab, onClick = { choose(index) })
-                        .semantics { contentDescription = label },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (active) Box(
-                        Modifier.align(Alignment.TopCenter).size(14.dp, 2.dp)
-                            .background(colors.primary, CircleShape),
+            Row(
+                Modifier.background(Brush.verticalGradient(listOf(Night.surfaceContainerHigh, Night.surfaceContainer)))
+                    .padding(ShelfSpacing.Tight).selectableGroup(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                labels.forEachIndexed { index, label ->
+                    val active = selected == index
+                    val expanded = active && showActiveLabel
+                    val ink = if (active) Night.onPrimary else Night.onSurfaceVariant
+                    val scale by animateFloatAsState(
+                        if (active) 1f else .94f,
+                        animationSpec = tween(PillFeedbackMillis),
+                        label = "Navigation pill",
                     )
-                    Column(
-                        Modifier.padding(vertical = ShelfSpacing.Small),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    Box(
+                        Modifier.weight(if (expanded) 1.9f else 1f)
+                            .heightIn(min = ShelfSpacing.Target)
+                            .clip(CircleShape)
+                            .selectable(active, role = Role.Tab, onClick = { choose(index) })
+                            .semantics { contentDescription = label },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(icons[index], null, Modifier.size(ShelfSpacing.DenseIcon), tint = ink)
-                        if (showLabels) Text(
-                            shortLabels[index],
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            Modifier.graphicsLayer { scaleX = scale; scaleY = scale }
+                                .clip(CircleShape)
+                                .background(if (active) Night.primary else Color.Transparent)
+                                .heightIn(min = 36.dp)
+                                .padding(horizontal = ShelfSpacing.Small),
+                            horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(icons[index], null, Modifier.size(ShelfSpacing.DenseIcon), tint = ink)
+                            if (expanded) Text(
+                                shortLabels[index],
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -273,34 +302,38 @@ internal fun ShelfNavigation(selected: Int, choose: (Int) -> Unit) {
     }
 }
 
-/** A text tab, not a filter chip: the small rule marks selection without a colored tile. */
+/** The visible pill stays compact; selection and the 48dp target belong to its outer tab. */
 @Composable
-internal fun ShelfTextTab(
+internal fun ShelfPillTab(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable RowScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val fill by animateColorAsState(
+        if (selected) colors.primaryContainer else colors.primaryContainer.copy(alpha = 0f),
+        animationSpec = tween(PillFeedbackMillis),
+        label = "Tab pill",
+    )
     Box(
-        modifier.heightIn(min = ShelfSpacing.Target).widthIn(min = ShelfSpacing.Target)
+        modifier.heightIn(min = ShelfSpacing.Target).widthIn(min = ShelfSpacing.Target).clip(CircleShape)
             .selectable(selected, role = Role.Tab, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        CompositionLocalProvider(LocalContentColor provides if (selected) colors.onSurface else colors.onSurfaceVariant) {
-            ProvideTextStyle(MaterialTheme.typography.labelLarge) {
+        CompositionLocalProvider(LocalContentColor provides if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant) {
+            ProvideTextStyle(MaterialTheme.typography.labelMedium) {
                 Row(
-                    Modifier.padding(horizontal = ShelfSpacing.Small, vertical = ShelfSpacing.Small),
+                    Modifier.clip(CircleShape)
+                        .background(fill)
+                        .heightIn(min = 32.dp)
+                        .padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Tight),
                     horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
                     verticalAlignment = Alignment.CenterVertically,
                     content = content,
                 )
             }
         }
-        if (selected) Box(
-            Modifier.align(Alignment.BottomCenter).size(18.dp, 2.dp)
-                .background(colors.primary, CircleShape),
-        )
     }
 }
 

@@ -354,9 +354,10 @@ internal fun DownloadFilters(
         horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
     ) {
         listOf("All" to total, "Queue" to total - complete, "Offline" to complete).forEach { (label, count) ->
-            ShelfTextTab(view == label, { choose(label) }) {
+            ShelfPillTab(view == label, { choose(label) }) {
                 Text(label)
-                Text(count.toString(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(count.toString(), style = MaterialTheme.typography.labelSmall,
+                    color = if (view == label) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

@@ -86,7 +86,7 @@ internal fun SettingsNavigation(section: String, choose: (String) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
         ) {
             listOf("Reading", "Sources", "App", "Support").forEach { label ->
-                ShelfTextTab(section == label, { choose(label) }) { Text(label) }
+                ShelfPillTab(section == label, { choose(label) }) { Text(label) }
             }
         }
         HorizontalDivider()
