@@ -111,16 +111,22 @@ internal fun Authors(vm: ReaderViewModel) {
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    if (manage) "Manage following" else "Following",
+                    if (manage) "Manage following" else "Authors",
                     Modifier.semantics { heading() },
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.headlineSmall,
                 )
-                if (!manage)
+                if (!manage) Row(horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
                     Text(
-                        sort.label + if (workFilter.active) " · Filtered" else "",
+                        "Following",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Text(
+                        "· " + sort.label + if (workFilter.active) " · Filtered" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             if (!manage && creators.isNotEmpty()) RoundControl(KomoriIcons.Tune, "Filter author works", { filterOpen = true }, Modifier.semantics {
                 this.selected = workFilter.active
@@ -183,6 +189,7 @@ internal fun Authors(vm: ReaderViewModel) {
                 placeholder = { Text("Find a creator") },
                 singleLine = true,
                 shape = RoundedCornerShape(24.dp),
+                colors = ShelfSearchColors(),
             )
             LazyColumn {
                 items(visible, key = { it.id }) { creator ->
@@ -199,17 +206,17 @@ internal fun Authors(vm: ReaderViewModel) {
             }
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                item { FilterChip(selected == null, { selectedId = null }, { Text("All") }) }
+                item { ShelfPillTab(selected == null, { selectedId = null }) { Text("All") } }
                 items(catalogCreators, key = { it.id }) { creator ->
-                    FilterChip(
-                        selected?.id == creator.id,
-                        { selectedId = creator.id },
-                        { Text(creator.name) },
-                    )
+                    ShelfPillTab(selected?.id == creator.id, { selectedId = creator.id }, Modifier.widthIn(max = 210.dp)) {
+                        Icon(KomoriIcons.PersonOutline, null, Modifier.size(14.dp))
+                        Text(creator.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
+            if (works.isNotEmpty()) ShelfSection("Works & manga")
             key(context, sort, workFilter) {
                 val grid = rememberLazyGridState()
                 val nearEnd by remember {

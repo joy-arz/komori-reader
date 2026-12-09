@@ -62,7 +62,7 @@ private fun SettingsOperationsPreview() = ShelfPreviewTheme {
         verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
     ) {
         Text("Settings", style = MaterialTheme.typography.headlineMedium)
-        SettingsNavigation("Reading") {}
+        SettingsNavigation {}
         Text("Reading", style = MaterialTheme.typography.titleLarge)
         SettingsToggle("Continue reading banner", "Show the most recently read title in Library", true) {}
         SettingsToggle("Continuous chapters", "Scroll into the next webtoon chapter automatically", false) {}

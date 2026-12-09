@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -380,6 +381,8 @@ internal fun Discover(vm: ReaderViewModel) {
         }
     }
     val sourceTabs = rememberLazyListState()
+    val searchColors = MaterialTheme.colorScheme
+    val showSearchLabel = LocalConfiguration.current.screenWidthDp >= 356 && LocalDensity.current.fontScale <= 1.3f
     val swipeThreshold = with(LocalDensity.current) { 72.dp.toPx() }
     val reverseSwipe = LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     LaunchedEffect(activeSource, sources) {
@@ -458,8 +461,25 @@ internal fun Discover(vm: ReaderViewModel) {
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Box(
+                    Modifier.size(if (showSearchLabel) 88.dp else ShelfSpacing.Target, ShelfSpacing.Target)
+                        .clickable(role = Role.Button) { searchExpanded = true }
+                        .semantics { contentDescription = "Open search" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(shape = MaterialTheme.shapes.small, color = searchColors.surfaceContainer,
+                        border = BorderStroke(1.dp, searchColors.outlineVariant)) {
+                        Row(
+                            Modifier.height(34.dp).width(if (showSearchLabel) 84.dp else 34.dp),
+                            horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(KomoriIcons.Search, null, Modifier.size(16.dp), tint = searchColors.primary)
+                            if (showSearchLabel) Text("Search", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
                 RefreshControl("Refresh discover", loading, vm::refreshDiscover, activeSource.isNotEmpty())
-                RoundControl(KomoriIcons.Search, "Open search", { searchExpanded = true })
                 RoundControl(
                     KomoriIcons.FilterList,
                     "Filters and sorting",
@@ -491,7 +511,7 @@ internal fun Discover(vm: ReaderViewModel) {
             state = sourceTabs,
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = ShelfSpacing.Gutter),
-            horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
+            horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
         ) {
             items(sources, key = { it }) { key ->
                 ShelfPillTab(activeSource == key, { vm.chooseSource(key) }) {
@@ -499,6 +519,10 @@ internal fun Discover(vm: ReaderViewModel) {
                     Text(sourceNames.getValue(key))
                 }
             }
+        }
+        if (results.isNotEmpty()) {
+            HorizontalDivider(Modifier.padding(horizontal = ShelfSpacing.Medium))
+            ShelfSection(if (submittedQuery.isEmpty()) "Browse titles" else "Search results")
         }
         if (searchExpanded && activeSource in listOf("zap", "nhentai", "imhentai")) {
             Row(
@@ -673,15 +697,16 @@ internal fun MangaGrid(
                 },
             )
     categorySelection?.let { ids -> CategoryAssignmentDialog(vm, ids, manga.filter { it.id in ids }) { categorySelection = null } }
+    val tightGrid = settings.compact && LocalDensity.current.fontScale <= 1.3f
+    val gridEdge = if (tightGrid) ShelfSpacing.Medium else ShelfSpacing.Gutter
     Column(Modifier.fillMaxSize()) {
         SelectionBar(selection, available, actions)
         LazyVerticalGrid(
-            GridCells.Adaptive(if (settings.compact && LocalDensity.current.fontScale <= 1.3f)
-                ShelfSpacing.CompactCoverMin else ShelfSpacing.CoverMin),
+            GridCells.Adaptive(if (tightGrid) ShelfSpacing.CompactCoverMin else ShelfSpacing.CoverMin),
             state = gridState,
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(ShelfSpacing.Gutter, ShelfSpacing.Small, ShelfSpacing.Gutter, ShelfSpacing.Section),
-            horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
+            contentPadding = PaddingValues(gridEdge, ShelfSpacing.Tight, gridEdge, ShelfSpacing.Section),
+            horizontalArrangement = Arrangement.spacedBy(if (tightGrid) ShelfSpacing.Small else ShelfSpacing.Medium),
             verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
         ) {
             items(manga, key = { it.id }, contentType = { "manga" }) { title ->
@@ -726,37 +751,39 @@ internal fun MangaGrid(
                                     Modifier.align(Alignment.BottomEnd).size(ShelfSpacing.Target),
                             ) {
                                 Surface(shape = androidx.compose.foundation.shape.CircleShape,
-                                    color = MaterialTheme.colorScheme.surface,
-                                    contentColor = MaterialTheme.colorScheme.onSurface) {
-                                    Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
-                                        Icon(KomoriIcons.PlayArrow, "Read ${title.title}", Modifier.size(18.dp))
+                                    color = Color(0xE60B1A12),
+                                    contentColor = Color(0xFFF0F9F2)) {
+                                    Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
+                                        Icon(KomoriIcons.PlayArrow, "Read ${title.title}", Modifier.size(16.dp))
                                     }
                                 }
                             }
                     }
-                    Text(
-                        title.title,
-                        Modifier.padding(top = ShelfSpacing.Small).combinedClickable(
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(min = ShelfSpacing.Target).combinedClickable(
                             onClickLabel = if (selection.active) "Toggle selection" else "Open title details",
                             onLongClickLabel = "Select title",
                             onLongClick = { selection.toggle(title.id) },
                             onClick = { if (selection.active) selection.toggle(title.id) else onOpen(title) },
-                        ),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    if (unread > 0) Text(
-                        "$unread unread",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    if (detail.isNotEmpty())
+                        ).padding(top = ShelfSpacing.Tight),
+                    ) {
                         Text(
+                            title.title,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            style = if (tightGrid) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
+                        )
+                        if (unread > 0) Text(
+                            "$unread unread",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (detail.isNotEmpty()) Text(
                             detail,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
                 }
             }
             item(span = { GridItemSpan(maxLineSpan) }) { footer() }

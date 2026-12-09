@@ -186,7 +186,10 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                 colors = ShelfSearchColors(),
             )
         FlowRow(
-            Modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Gutter).selectableGroup(),
+            Modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Medium)
+                .clip(MaterialTheme.shapes.small)
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .padding(horizontal = ShelfSpacing.Tight).selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
         ) {
             LibraryTab("Collection", !librarySection && !imagesSection) { librarySection = false; imagesSection = false }
@@ -370,6 +373,13 @@ private fun LibraryTab(label: String, selected: Boolean, count: Int? = null, onC
         selected, onClick,
         Modifier.semantics { if (count != null) stateDescription = "$count titles" },
     ) {
+        val icon = when (label) {
+            "Collection" -> KomoriIcons.CollectionsBookmark
+            "Libraries" -> KomoriIcons.MenuBook
+            "Images" -> KomoriIcons.Image
+            else -> null
+        }
+        if (icon != null) Icon(icon, null, Modifier.size(14.dp))
         Text(label)
         if (count != null && selected) Text(
             count.toString(),
@@ -406,7 +416,7 @@ private fun LibraryResume(book: Manga, onRead: () -> Unit, onDismiss: () -> Unit
                 MangaCover(
                     book,
                     null,
-                    Modifier.size(34.dp, 50.dp)
+                    Modifier.size(30.dp, 42.dp)
                         .clip(MaterialTheme.shapes.extraSmall)
                         .background(MaterialTheme.colorScheme.surface),
                     contentScale = ContentScale.Crop,

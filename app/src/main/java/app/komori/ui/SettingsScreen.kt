@@ -5,12 +5,13 @@
 
 package app.komori.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -21,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -55,12 +57,12 @@ internal fun Toggle(title: String, detail: String, checked: Boolean, change: (Bo
 
 @Composable
 internal fun SettingsToggle(title: String, detail: String, checked: Boolean, change: (Boolean) -> Unit) {
-    Column(Modifier.fillMaxWidth()) {
+    ShelfCard {
         Row(
             Modifier.fillMaxWidth()
                 .heightIn(min = ShelfSpacing.Target)
                 .toggleable(value = checked, role = Role.Switch, onValueChange = change)
-                .padding(vertical = ShelfSpacing.Medium),
+                .padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Small),
             horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -71,25 +73,46 @@ internal fun SettingsToggle(title: String, detail: String, checked: Boolean, cha
             }
             Switch(checked, onCheckedChange = null)
         }
-        HorizontalDivider()
     }
 }
 
 @Composable
-internal fun SettingsNavigation(section: String, choose: (String) -> Unit) {
+internal fun SettingsNavigation(choose: (String) -> Unit) {
     Column(
-        Modifier.fillMaxWidth().padding(top = ShelfSpacing.Tight),
-        verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
+        Modifier.fillMaxWidth().padding(vertical = ShelfSpacing.Small),
+        verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
     ) {
-        FlowRow(
-            Modifier.fillMaxWidth().selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
+        SettingsDestination("Reading", "Reader mode, chapter behavior and Library", KomoriIcons.MenuBook) { choose("Reading") }
+        SettingsDestination("Sources", "Enabled catalogs, order and diagnostics", KomoriIcons.Explore) { choose("Sources") }
+        SettingsDestination("App", "Appearance, downloads, storage and backups", KomoriIcons.Tune) { choose("App") }
+        SettingsDestination("Support", "Help and project information", KomoriIcons.PersonOutline) { choose("Support") }
+    }
+}
+
+@Composable
+private fun SettingsDestination(title: String, detail: String, icon: ImageVector, open: () -> Unit) {
+    ShelfCard {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 62.dp)
+                .clickable(role = Role.Button, onClick = open)
+                .semantics { contentDescription = "Open $title settings" }
+                .padding(ShelfSpacing.Medium),
+            horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            listOf("Reading", "Sources", "App", "Support").forEach { label ->
-                ShelfPillTab(section == label, { choose(label) }) { Text(label) }
+            Box(
+                Modifier.size(36.dp).clip(MaterialTheme.shapes.extraSmall)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
             }
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(KomoriIcons.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        HorizontalDivider()
     }
 }
 
@@ -100,7 +123,8 @@ private fun SettingsHeading(title: String) {
 
 @Composable
 internal fun SettingsScreen(vm: ReaderViewModel, settings: Settings) {
-    var section by rememberSaveable { mutableStateOf("Reading") }
+    var section by rememberSaveable { mutableStateOf("") }
+    BackHandler(section.isNotEmpty()) { section = "" }
     val pendingAdultSource by vm.pendingAdultSource.collectAsStateWithLifecycle()
     if (pendingAdultSource != null) AlertDialog(
         onDismissRequest = vm::dismissAdultSource,
@@ -115,8 +139,19 @@ internal fun SettingsScreen(vm: ReaderViewModel, settings: Settings) {
         dismissButton = { TextButton(onClick = vm::dismissAdultSource) { Text("No, keep disabled") } },
     )
     Column(Modifier.fillMaxSize()) {
-        Box(Modifier.padding(horizontal = ShelfSpacing.Gutter)) {
-            SettingsNavigation(section) { section = it }
+        if (section.isEmpty()) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = ShelfSpacing.Gutter)) {
+                SettingsNavigation { section = it }
+            }
+            return@Column
+        }
+        TextButton(
+            onClick = { section = "" },
+            modifier = Modifier.padding(horizontal = ShelfSpacing.Small).heightIn(min = ShelfSpacing.Target),
+        ) {
+            Icon(KomoriIcons.ArrowBack, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(ShelfSpacing.Tight))
+            Text("All settings")
         }
         key(section) {
             if (section == "Support") SupportPage()

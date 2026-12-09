@@ -113,7 +113,9 @@ class OverhaulScreensTest {
         app.dao.putProgress(Progress(id, book.id, chapter.key, 0))
         repeat(2) { index -> pageFile(app, id, index).apply { parentFile?.mkdirs(); writeBytes(image) } }
         app.dao.putDownload(Download(id, book.id, chapter.label, 2, 2, "Complete"))
-        app.dao.putCreator(Creator("e4d54171-f15b-42bf-a2a1-2717ea99ad91", "A very long creator name for testing wraps", "author"))
+        app.dao.putDownload(Download("capture-forest-paused", rows[1].id, "Chapter 2", 3, 0, "Paused"))
+        app.dao.putCreator(Creator("e4d54171-f15b-42bf-a2a1-2717ea99ad91", "Lea Santos", "author"))
+        app.dao.putCreator(Creator("e4d54171-f15b-42bf-a2a1-2717ea99ad92", "Akira Moss", "author"))
         app.settings.choice("theme", if ("dark" in stamp) "dark" else "light")
         app.settings.libraryView("collection:Saved", default = true)
         lateinit var vm: ReaderViewModel
@@ -137,6 +139,12 @@ class OverhaulScreensTest {
         }
         try {
             waitText(book.title)
+            if (stamp.startsWith("360x640") && !stamp.endsWith("-large") && previous.compact) {
+                val coverColumns = rows.map { title ->
+                    compose.onNodeWithContentDescription(title.title).fetchSemanticsNode().boundsInRoot.left
+                }
+                assertTrue("Compact Library should fit three cover columns: $coverColumns", coverColumns.distinct().size == 3)
+            }
             shot("library")
             compose.onNodeWithText("Liked").performScrollTo().performClick()
             waitText("Your next story starts here")
@@ -161,6 +169,8 @@ class OverhaulScreensTest {
             compose.runOnUiThread { vm.error.value = null }
             tab("Authors")
             compose.waitUntil(8_000) { vm.authorFeed.value.context.isNotEmpty() && !vm.authorFeed.value.loading }
+            compose.runOnUiThread { vm.authorFeed.value = vm.authorFeed.value.copy(items = rows, errors = emptyList()) }
+            waitText("Works & manga")
             shot("authors")
             tab("Downloads")
             waitText(chapter.label)

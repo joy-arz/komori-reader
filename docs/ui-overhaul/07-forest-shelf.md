@@ -1,0 +1,10 @@
+# Forest shelf
+
+The user's five-screen concept is the overall visual reference. Komori takes its near-black forest palette, narrow gutters, cover density, tinted chips, compact download cards, and settings directory. Komori's existing floating dock and shared selection animation are retained instead of copying the reference's static bar. The light theme remains available; the current theme and compact-layout preferences are not reset.
+
+- **Library:** Fit three cover columns at 360dp in compact mode at normal text scale; adapt to larger type and narrower windows. Give the shelf scopes icon chips, keep the saved/liked/history controls, and reduce the height of the real Continue card.
+- **Discover and Authors:** Share the compact cover grid. Add a catalog section heading; use the actual enabled sources and followed creators, without importing the reference's catalog, portraits, or follower counts.
+- **Downloads:** Keep All, Queue and Offline, download grouping and selection, and all actions. Use existing local covers when available, with the existing status, page counts and transfer information in a bordered card. No fabricated rates or progress.
+- **Settings:** Start at a card directory for Reading, Sources, App and Support. The same controls remain in these sections; use the visible All settings action or Android Back to return to the directory. No accounts, avatars, promotional or premium cards.
+
+No images from the concept ship with the app. Verification art is synthetic, generated only by the test fixture. No data schema, settings keys, download contracts, signing, deep links, or reader position calculations changed.

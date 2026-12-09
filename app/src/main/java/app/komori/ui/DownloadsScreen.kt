@@ -18,12 +18,14 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.komori.data.*
 import app.komori.domain.DownloadPolicy
@@ -107,6 +109,7 @@ internal fun Downloads(vm: ReaderViewModel) {
             top = ShelfSpacing.Medium,
             bottom = ShelfSpacing.Section,
         ),
+        verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
     ) {
         item {
             DownloadHeading(active, complete) {
@@ -162,7 +165,6 @@ internal fun Downloads(vm: ReaderViewModel) {
                     if (canResume) DownloadAction("Resume / retry", vm::resumeAll)
                 }
             }
-            HorizontalDivider(Modifier.padding(top = ShelfSpacing.Small))
         }
         if (visibleDownloads.isEmpty()) {
             item { DownloadEmptyState(queueView == "Queue") }
@@ -237,6 +239,7 @@ internal fun Downloads(vm: ReaderViewModel) {
                         statusLabel = if (groupByTitle) displayState else "${download.label} · $displayState",
                         detail = detail,
                         error = download.error,
+                        cover = mangaById[download.mangaId],
                         checked = checked,
                         modifier = Modifier.combinedClickable(
                             onLongClickLabel = "Select download",
@@ -331,10 +334,10 @@ internal fun Downloads(vm: ReaderViewModel) {
 internal fun DownloadHeading(active: Int, complete: Int, options: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
-            Text("Downloads", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
+            Text("Downloads", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             Text(
                 "$active in queue · $complete ready offline",
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -349,15 +352,17 @@ internal fun DownloadFilters(
     complete: Int,
     choose: (String) -> Unit,
 ) {
-    FlowRow(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
-    ) {
-        listOf("All" to total, "Queue" to total - complete, "Offline" to complete).forEach { (label, count) ->
-            ShelfPillTab(view == label, { choose(label) }) {
-                Text(label)
-                Text(count.toString(), style = MaterialTheme.typography.labelSmall,
-                    color = if (view == label) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+    ShelfCard {
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Tight),
+            horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
+        ) {
+            listOf("All" to total, "Queue" to total - complete, "Offline" to complete).forEach { (label, count) ->
+                ShelfPillTab(view == label, { choose(label) }) {
+                    Text(label)
+                    Text(count.toString(), style = MaterialTheme.typography.labelSmall,
+                        color = if (view == label) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }
@@ -434,6 +439,7 @@ internal fun DownloadListRow(
     statusLabel: String,
     detail: String,
     error: String = "",
+    cover: Manga? = null,
     checked: Boolean = false,
     modifier: Modifier = Modifier,
     checkbox: (@Composable () -> Unit)? = null,
@@ -442,40 +448,38 @@ internal fun DownloadListRow(
 ) {
     val colors = MaterialTheme.colorScheme
     val textColor = if (checked) colors.onSecondaryContainer else colors.onSurface
-    Column(
-        Modifier.fillMaxWidth()
-            .then(if (checked) Modifier.background(colors.secondaryContainer) else Modifier)
-            .then(modifier)
-            .padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Small),
-        verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            checkbox?.invoke()
-            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = textColor)
+    ShelfCard(selected = checked) {
+        Column(modifier.fillMaxWidth().padding(ShelfSpacing.Small)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                checkbox?.invoke()
+                if (cover != null && checkbox == null) MangaCover(
+                    cover, null, Modifier.size(40.dp, 57.dp).clip(MaterialTheme.shapes.extraSmall),
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, color = textColor)
+                    Text(
+                        statusLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = when {
+                            checked -> colors.onSecondaryContainer
+                            state in listOf("Failed", "Needs repair", "Verification required") -> colors.error
+                            state == "Complete" || state == "Downloading" -> colors.primary
+                            else -> colors.onSurfaceVariant
+                        },
+                    )
+                    if (progress != null) Box(Modifier.padding(vertical = 2.dp)) { progress() }
+                    if (detail != statusLabel) Text(detail, style = MaterialTheme.typography.bodySmall,
+                        color = if (checked) colors.onSecondaryContainer else colors.onSurfaceVariant)
+                    if (error.isNotEmpty()) Text(error, style = MaterialTheme.typography.bodySmall,
+                        color = if (checked) textColor else colors.error)
+                }
+            }
+            DownloadActions(actions)
         }
-        Text(
-            statusLabel,
-            style = MaterialTheme.typography.labelLarge,
-            color = when {
-                checked -> colors.onSecondaryContainer
-                state in listOf("Failed", "Needs repair", "Verification required") -> colors.error
-                state == "Complete" || state == "Downloading" -> colors.primary
-                else -> colors.onSurfaceVariant
-            },
-        )
-        if (detail != statusLabel) {
-            Text(detail, style = MaterialTheme.typography.bodySmall,
-                color = if (checked) colors.onSecondaryContainer else colors.onSurfaceVariant)
-        }
-        if (progress != null) {
-            Box(Modifier.padding(vertical = ShelfSpacing.Tight)) { progress() }
-        }
-        if (error.isNotEmpty()) {
-            Text(error, style = MaterialTheme.typography.bodySmall, color = if (checked) textColor else colors.error)
-        }
-        DownloadActions(actions)
     }
-    HorizontalDivider()
 }
 
 @Composable

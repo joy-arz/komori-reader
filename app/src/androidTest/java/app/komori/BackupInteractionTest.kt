@@ -59,8 +59,8 @@ class BackupInteractionTest {
             assertTrue(device.wait(Until.hasObject(By.pkg(app.packageName).text("Restore backup")), 8000))
         }
         try {
-            assertTrue(device.wait(Until.hasObject(By.text("App")), 8000))
-            device.findObject(By.text("App")).click()
+            assertTrue(device.wait(Until.hasObject(By.desc("Open App settings")), 8000))
+            device.findObject(By.desc("Open App settings")).click()
             assertTrue(device.wait(Until.hasObject(By.text("Export backup")), 5000))
             device.findObject(By.text("Export backup")).click()
             assertTrue(device.wait(Until.hasObject(By.pkg(java.util.regex.Pattern.compile("com\\.(google\\.android|android)\\.documentsui"))), 5000))

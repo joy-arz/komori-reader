@@ -5,6 +5,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -40,21 +41,21 @@ internal object ShelfSpacing {
     val Icon = 24.dp
     val DenseIcon = 20.dp
     val CoverMin = 150.dp
-    val CompactCoverMin = 104.dp
+    val CompactCoverMin = 100.dp
 }
 
 private const val PillFeedbackMillis = 140
 
 internal val Green = Color(0xFF39D353) // Bundled source icon border; not a theme accent.
-private val Charcoal = Color(0xFF121413)
+private val Charcoal = Color(0xFF08120D)
 private val DayInk = Color(0xFF151817)
 private val DarkText = Color(0xFFF5F7F6)
-private val DarkMuted = Color(0xFFB5BFBB)
+private val DarkMuted = Color(0xFFB4C6BA)
 private val Jade = Color(0xFF126747)
 private val PaleJade = Color(0xFFD6F1E5)
-private val DarkJade = Color(0xFF62DFA8)
-private val DarkSelected = Color(0xFF203C31)
-private val DarkOnSelected = Color(0xFFC2F3DC)
+private val DarkJade = Color(0xFF52D998)
+private val DarkSelected = Color(0xFF16412F)
+private val DarkOnSelected = Color(0xFFCCF9DF)
 internal val Night =
     darkColorScheme(
         primary = DarkJade,
@@ -71,17 +72,17 @@ internal val Night =
         onTertiaryContainer = DarkOnSelected,
         background = Charcoal,
         onBackground = DarkText,
-        surface = Color(0xFF191C1B),
+        surface = Color(0xFF101E16),
         onSurface = DarkText,
-        surfaceVariant = Color(0xFF282E2B),
+        surfaceVariant = Color(0xFF1B2E22),
         onSurfaceVariant = DarkMuted,
-        surfaceContainer = Color(0xFF1E2220),
-        surfaceContainerLow = Color(0xFF171A19),
-        surfaceContainerHigh = Color(0xFF272D2A),
-        surfaceContainerHighest = Color(0xFF333C37),
-        surfaceContainerLowest = Color(0xFF0F1110),
-        outline = Color(0xFF82908A),
-        outlineVariant = Color(0xFF39413D),
+        surfaceContainer = Color(0xFF13231A),
+        surfaceContainerLow = Color(0xFF0E1B13),
+        surfaceContainerHigh = Color(0xFF1A2D21),
+        surfaceContainerHighest = Color(0xFF26392D),
+        surfaceContainerLowest = Color(0xFF060E09),
+        outline = Color(0xFF82988A),
+        outlineVariant = Color(0xFF2B4032),
         inverseSurface = DarkText,
         inverseOnSurface = Charcoal,
         inversePrimary = Jade,
@@ -257,7 +258,9 @@ internal fun ShelfPillTab(
             ProvideTextStyle(MaterialTheme.typography.labelMedium) {
                 Row(
                     Modifier.clip(CircleShape)
+                        .background(colors.surfaceContainer)
                         .background(fill)
+                        .border(1.dp, if (selected) colors.primary.copy(alpha = .42f) else colors.outlineVariant, CircleShape)
                         .heightIn(min = 32.dp)
                         .padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Tight),
                     horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
@@ -267,6 +270,32 @@ internal fun ShelfPillTab(
             }
         }
     }
+}
+
+@Composable
+internal fun ShelfCard(
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.small,
+        color = if (selected) colors.secondaryContainer else colors.surfaceContainerLow,
+        border = BorderStroke(1.dp, colors.outlineVariant),
+        content = content,
+    )
+}
+
+@Composable
+internal fun ShelfSection(title: String, modifier: Modifier = Modifier) {
+    Text(
+        title,
+        modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Tight)
+            .semantics { heading() },
+        style = MaterialTheme.typography.titleSmall,
+    )
 }
 
 @Composable
