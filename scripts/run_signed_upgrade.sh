@@ -4,9 +4,11 @@ set -euo pipefail
 mkdir -p device-diagnostics
 status=0
 if [[ -n "${CANDIDATE_APK:-}" ]]; then
-  # These hashes come from the signing job, not from the downloaded artifact.
-  python3 scripts/release_apk.py hash --candidate "$BASELINE_APK" --expected "$BASELINE_SHA256"
-  python3 scripts/release_apk.py hash --candidate "$CANDIDATE_APK" --expected "$CANDIDATE_SHA256"
+  # Both upgrade jobs and publication download the same immutable signing artifact by ID.
+  baseline_sha256="$(python3 -c 'import json; print(json.load(open("baseline/stable.json"))["sha256"])')"
+  candidate_sha256="$(python3 -c 'import json, pathlib, sys; print(json.load(open("signed-digests.json"))[pathlib.Path(sys.argv[1]).name])' "$CANDIDATE_APK")"
+  python3 scripts/release_apk.py hash --candidate "$BASELINE_APK" --expected "$baseline_sha256"
+  python3 scripts/release_apk.py hash --candidate "$CANDIDATE_APK" --expected "$candidate_sha256"
   baseline=("$BASELINE_APK")
   candidate=("$CANDIDATE_APK")
   fixture=(--stable-fixture --metrics device-diagnostics/signed-release-smoke.json)

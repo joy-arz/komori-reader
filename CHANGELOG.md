@@ -1,6 +1,6 @@
 # Komori changelog
 
-## 0.8.29
+## 0.8.30
 
 - Keep saved pages intact when a replacement download fails. A chapter waiting to retry no longer blocks eligible downloads from other sources, and changing Wi-Fi-only settings preserves queue order and retry state.
 - Restore complete offline chapters without asking the source for a page count. Mark chapters complete after the final page renders, and preserve page positions and History when marking titles unread.

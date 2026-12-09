@@ -101,8 +101,6 @@ jobs:
       VERSION_CODE: ${{ needs.provenance.outputs.code }}
     outputs:
       bundle: ${{ steps.upload.outputs.artifact-id }}
-      digests: ${{ steps.package.outputs.digests }}
-      stable: ${{ steps.baseline.outputs.stable }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -123,12 +121,9 @@ jobs:
           path: ${{ runner.temp }}/unsigned
           merge-multiple: true
       - name: Resolve and verify the current stable APK
-        id: baseline
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 scripts/release_apk.py download --baseline baseline
-          echo "stable=$(cat baseline/stable.json)" >> "$GITHUB_OUTPUT"
+        run: python3 scripts/release_apk.py download --baseline baseline
       - name: Recheck ancestry before exposing the signing key
         env:
           TAG: ${{ github.ref_name }}
@@ -164,15 +159,13 @@ jobs:
             --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false \
             --v4-signing-enabled false --out "dist/komori-${VERSION_NAME}.apk" "$RUNNER_TEMP/aligned.apk"
       - name: Require signer, package and version before packaging
-        id: package
         run: |
           set -euo pipefail
           python3 scripts/release_apk.py verify --baseline baseline/app.apk --candidate "dist/komori-${VERSION_NAME}.apk" \
             --version "$VERSION_NAME" --code "$VERSION_CODE"
           python3 scripts/update_manifest.py
           (cd dist && sha256sum *.apk > SHA256SUMS.txt)
-          digests="$(python3 scripts/release_apk.py digests --version "$VERSION_NAME" --candidate dist)"
-          echo "digests=$digests" >> "$GITHUB_OUTPUT"
+          python3 scripts/release_apk.py digests --version "$VERSION_NAME" --candidate dist > signed-digests.json
       - name: Upload exact signed candidate and baseline
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -180,7 +173,9 @@ jobs:
           name: komori-signed-candidate-${{ github.run_attempt }}
           path: |
             baseline/app.apk
+            baseline/stable.json
             dist/*
+            signed-digests.json
           if-no-files-found: error
           retention-days: 7
 
@@ -195,8 +190,6 @@ jobs:
     env:
       BASELINE_APK: baseline/app.apk
       CANDIDATE_APK: dist/komori-${{ needs.provenance.outputs.version }}.apk
-      BASELINE_SHA256: ${{ fromJSON(needs.sign.outputs.stable).sha256 }}
-      CANDIDATE_SHA256: ${{ fromJSON(needs.sign.outputs.digests)[format('komori-{0}.apk', needs.provenance.outputs.version)] }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -260,13 +253,11 @@ jobs:
       - name: Publish exact tested assets
         env:
           GH_TOKEN: ${{ github.token }}
-          STABLE: ${{ needs.sign.outputs.stable }}
-          DIGESTS: ${{ needs.sign.outputs.digests }}
         run: |
           set -euo pipefail
-          python3 scripts/release_apk.py verify-dist --candidate dist --version "$VERSION_NAME" --expected "$DIGESTS"
+          python3 scripts/release_apk.py verify-dist --candidate dist --version "$VERSION_NAME" --expected "$(cat signed-digests.json)"
           python3 scripts/release_notes.py --version "$VERSION_NAME" --output "$RUNNER_TEMP/release-notes.md"
-          python3 scripts/release_apk.py still-current --stable-metadata "$STABLE"
+          python3 scripts/release_apk.py still-current --stable-metadata "$(cat baseline/stable.json)"
           args=(--verify-tag --title "Komori ${VERSION_NAME}" --notes-file "$RUNNER_TEMP/release-notes.md")
           if [[ "$VERSION_NAME" == *-* ]]; then
             args+=(--prerelease)

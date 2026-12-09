@@ -11,8 +11,8 @@ android {
         applicationId = "app.komori.reader"
         minSdk = 26
         targetSdk = 36
-        versionCode = providers.environmentVariable("VERSION_CODE").orNull?.toInt() ?: 154
-        versionName = providers.environmentVariable("VERSION_NAME").orNull ?: "0.8.29"
+        versionCode = providers.environmentVariable("VERSION_CODE").orNull?.toInt() ?: 155
+        versionName = providers.environmentVariable("VERSION_NAME").orNull ?: "0.8.30"
         testInstrumentationRunner = "app.komori.KomoriTestRunner"
     }
     signingConfigs {
