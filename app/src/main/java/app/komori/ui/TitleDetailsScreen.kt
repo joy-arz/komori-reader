@@ -1,72 +1,39 @@
 @file:OptIn(
     androidx.compose.material3.ExperimentalMaterial3Api::class,
     androidx.compose.foundation.ExperimentalFoundationApi::class,
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
 )
 
 package app.komori.ui
 
-import android.app.Activity
-import android.content.Intent
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.komori.BuildConfig
-import app.komori.SourceVerificationActivity
 import app.komori.data.*
-import app.komori.domain.DownloadChoice
-import app.komori.domain.DownloadPolicy
-import coil.compose.AsyncImage
+import app.komori.domain.Release
 import org.json.JSONArray
 
 @Composable
@@ -142,10 +109,11 @@ internal fun Details(
     val chapterIds = visibleChapters.map { it.id }
     val chapterSelection = rememberMultiSelection(chapterIds)
     var showGroups by remember { mutableStateOf(false) }
-    var alternateFor by remember { mutableStateOf<app.komori.domain.Release?>(null) }
+    var alternateFor by remember { mutableStateOf<Release?>(null) }
     var showMigration by remember { mutableStateOf(false) }
     val migrationLinks by vm.migrationLinks.collectAsStateWithLifecycle()
     var showStatus by remember { mutableStateOf(false) }
+    var aboutExpanded by rememberSaveable(manga.id) { mutableStateOf(false) }
     val uri = LocalUriHandler.current
     val creators =
         remember(manga.creatorsJson) {
@@ -154,168 +122,217 @@ internal fun Details(
                 .map { Creator(it.getString("id"), it.getString("name"), it.getString("role")) }
                 .distinctBy { it.id }
         }
+    val metadata = remember(manga.tagsJson) { manga.metadata() }
+    val currentRelease = remember(raw, entry?.lastRelease) { raw.find { it.id == entry?.lastRelease } }
+    val completed = remember(progress) { progress.filter { it.completed }.mapTo(mutableSetOf()) { it.chapterKey } }
+    val downloadsByRelease = remember(downloads) { downloads.associateBy { it.releaseId } }
+    val releaseCountByKey = remember(raw) { raw.groupingBy { it.key }.eachCount() }
     LazyColumn(
-        contentPadding = PaddingValues(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = ShelfSpacing.Gutter,
+            top = ShelfSpacing.Medium,
+            end = ShelfSpacing.Gutter,
+            bottom = ShelfSpacing.Section,
+        ),
     ) {
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                MangaCover(
-                    manga,
-                    null,
-                    Modifier.width(112.dp)
-                        .height(160.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentScale = ContentScale.Crop,
-                )
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        manga.title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        manga.status.replaceFirstChar { it.uppercase() },
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                    Text(sourceName(manga.id), style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionButton(
+        item(key = "detail-title") {
+            EditorialTitleHeader(
+                manga = manga,
+                resumeLabel = currentRelease?.takeIf { release ->
+                    release.key !in completed && selected.any { it.id == release.id && it.readable }
+                }?.label,
+            )
+            FlowRow(
+                Modifier.fillMaxWidth().padding(top = ShelfSpacing.Medium),
+                horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
+            ) {
+                Button(
                     onClick = { vm.startReading() },
                     enabled = selected.any { it.readable } && !loading,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.heightIn(min = ShelfSpacing.Target).align(Alignment.CenterVertically),
+                    shape = MaterialTheme.shapes.extraSmall,
                 ) {
-                    Icon(KomoriIcons.PlayArrow, null)
-                    Spacer(Modifier.width(6.dp))
+                    Icon(KomoriIcons.PlayArrow, null, Modifier.size(ShelfSpacing.Icon))
+                    Spacer(Modifier.width(ShelfSpacing.Small))
                     Text(if (entry?.lastRelease != null) "Continue" else "Start reading")
                 }
-                FilledTonalIconButton(
-                    onClick = {
-                        if (entry?.saved != true && duplicates.isNotEmpty()) confirmDuplicate = true
-                        else vm.toggle(manga)
+                Row(Modifier.align(Alignment.CenterVertically)) {
+                    IconButton(
+                        onClick = {
+                            if (entry?.saved != true && duplicates.isNotEmpty()) confirmDuplicate = true
+                            else vm.toggle(manga)
+                        },
+                        modifier = Modifier.size(ShelfSpacing.Target),
+                    ) {
+                        Icon(
+                            if (entry?.saved == true) KomoriIcons.BookmarkAdded else KomoriIcons.BookmarkAdd,
+                            if (entry?.saved == true) "Remove from library" else "Add to library",
+                            tint =
+                                if (entry?.saved == true) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
+                    IconButton(
+                        onClick = { showLibraries = true },
+                        modifier = Modifier.size(ShelfSpacing.Target),
+                    ) {
+                        Icon(KomoriIcons.CollectionsBookmark, "Add to libraries")
+                    }
+                    IconButton(
+                        onClick = { vm.toggle(manga, true) },
+                        modifier = Modifier.size(ShelfSpacing.Target),
+                    ) {
+                        Icon(
+                            KomoriIcons.FavoriteBorder,
+                            if (entry?.liked == true) "Unlike" else "Like",
+                            tint =
+                                if (entry?.liked == true) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
+                DetailTextAction("Read from first chapter", onClick = { vm.startReading(true) })
+                DetailTextAction(entry?.status ?: "Set status", onClick = { showStatus = true })
+            }
+        }
+        if (manga.description.isNotBlank() || metadata.isNotEmpty() || creators.isNotEmpty()) {
+            item(key = "detail-about") {
+                HorizontalDivider()
+                TextButton(
+                    onClick = { aboutExpanded = !aboutExpanded },
+                    modifier = Modifier.heightIn(min = ShelfSpacing.Target)
+                        .semantics { stateDescription = if (aboutExpanded) "Expanded" else "Collapsed" },
+                    contentPadding = PaddingValues(end = ShelfSpacing.Medium),
                 ) {
-                    Icon(
-                        if (entry?.saved == true) KomoriIcons.BookmarkAdded
-                        else KomoriIcons.BookmarkAdd,
-                        if (entry?.saved == true) "Remove from library" else "Add to library",
-                    )
-                }
-                FilledTonalIconButton(onClick = { showLibraries = true }) {
-                    Icon(KomoriIcons.CollectionsBookmark, "Add to libraries")
-                }
-                FilledTonalIconButton(onClick = { vm.toggle(manga, true) }) {
-                    Icon(
-                        KomoriIcons.FavoriteBorder,
-                        if (entry?.liked == true) "Unlike" else "Like",
-                        tint =
-                            if (entry?.liked == true) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text("About this title")
+                    Spacer(Modifier.width(ShelfSpacing.Small))
+                    Text(if (aboutExpanded) "−" else "+", Modifier.clearAndSetSemantics {})
                 }
             }
-            Row {
-                TextButton(onClick = { vm.startReading(true) }) { Text("Read from first chapter") }
-                TextButton(onClick = { showStatus = true }) { Text(entry?.status ?: "Set status") }
-            }
-        }
-        item {
-            Text(
-                manga.description,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 8,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        item {
-            val metadata = remember(manga.tagsJson) { manga.metadata() }
-            listOf("parody" to "Parodies", "language" to "Languages", "category" to "Categories", "tag" to "Tags")
-                .forEach { (type, heading) ->
-                    val entries = metadata.filter { it.type == type }
-                    if (entries.isNotEmpty()) {
-                        Text(if (type == "tag" && sourceKey(manga.id) !in SourceConsentPolicy.adultSources) "Genres" else heading, style = MaterialTheme.typography.titleMedium)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            entries.forEach { tag ->
-                                AssistChip(onClick = { browseTag(tag) }, label = { Text(tag.name) })
+            if (aboutExpanded) {
+                if (manga.description.isNotBlank()) item(key = "detail-description") {
+                    Text(
+                        manga.description,
+                        Modifier.padding(bottom = ShelfSpacing.Medium),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                item(key = "detail-tags") {
+                    listOf("parody" to "Parodies", "language" to "Languages", "category" to "Categories", "tag" to "Tags")
+                        .forEach { (type, sectionLabel) ->
+                            val entries = metadata.filter { it.type == type }
+                            if (entries.isNotEmpty()) {
+                                Text(
+                                    if (type == "tag" && sourceKey(manga.id) !in SourceConsentPolicy.adultSources) "Genres" else sectionLabel,
+                                    Modifier.semantics { heading() },
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small)) {
+                                    entries.forEach { tag ->
+                                        AssistChip(
+                                            onClick = { browseTag(tag) },
+                                            label = { Text(tag.name) },
+                                            modifier = Modifier.heightIn(min = ShelfSpacing.Target),
+                                        )
+                                    }
+                                }
                             }
                         }
+                }
+                items(creators, key = { it.id }) { creator ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(
+                            Modifier.weight(1f).clickable(role = Role.Button) { browseCreator(creator) }
+                                .heightIn(min = ShelfSpacing.Target).padding(vertical = ShelfSpacing.Tight),
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Text(creator.name, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                creator.role.replaceFirstChar { it.uppercase() },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        DetailTextAction(
+                            if (followed.any { it.id == creator.id }) "Following" else "Follow locally",
+                            onClick = { vm.follow(creator) },
+                            modifier = Modifier.widthIn(max = 136.dp),
+                        )
                     }
-                }
-        }
-        items(creators, key = { it.id }) { creator ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).clickable { browseCreator(creator) }) {
-                    Text(creator.name, fontWeight = FontWeight.Medium)
-                    Text(
-                        creator.role.replaceFirstChar { it.uppercase() },
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-                TextButton(onClick = { vm.follow(creator) }) {
-                    Text(
-                        if (followed.any { it.id == creator.id }) "Following" else "Follow locally"
-                    )
                 }
             }
         }
-        item {
+        item(key = "detail-chapters") {
             HorizontalDivider()
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(
+                Modifier.fillMaxWidth().padding(top = ShelfSpacing.Tight),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
                 Text(
                     "Chapters",
                     style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.align(Alignment.CenterVertically).semantics { heading() },
                 )
-                TextButton(onClick = { showGroups = true }) {
+                TextButton(
+                    onClick = { showGroups = true },
+                    modifier = Modifier.heightIn(min = ShelfSpacing.Target).align(Alignment.CenterVertically),
+                ) {
                     Icon(KomoriIcons.FilterList, null)
+                    Spacer(Modifier.width(ShelfSpacing.Small))
                     Text("Filters")
                 }
             }
             Text(
-                "${visibleChapters.size} shown / ${raw.size} available · ${languageName(vm.chapterLanguage())} · ${if (settings.smart) "Smart Chapters" else "All releases"}",
+                "${visibleChapters.size} shown / ${raw.size} releases found · ${languageName(vm.chapterLanguage())}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(chapterStatus, style = MaterialTheme.typography.bodySmall)
+            ChapterModeSummary(settings.smart, chapterFilter == "Downloaded")
+            if (chapterStatus.isNotBlank()) Text(
+                chapterStatus,
+                Modifier.padding(top = ShelfSpacing.Tight),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             if (pref?.strict == true && !pref.groupId.isBlank())
                 Text(
                     "Only preferred group is enabled; other groups are hidden.",
+                    Modifier.padding(top = ShelfSpacing.Tight),
                     style = MaterialTheme.typography.bodySmall,
                 )
-            Row {
-                TextButton(onClick = { showLanguages = true }) { Text("Language") }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                Modifier.padding(top = ShelfSpacing.Small),
+                horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
+            ) {
                 listOf("All", "Unread", "Downloaded").forEach { label ->
                     FilterChip(
                         chapterFilter == label,
                         { chapterFilter = label },
                         label = { Text(label) },
+                        modifier = Modifier.heightIn(min = ShelfSpacing.Target),
                     )
                 }
             }
-            Row {
-                TextButton(onClick = { vm.setting("newestFirst", !settings.newestFirst) }) {
-                    Text(if (settings.newestFirst) "Newest first ↓" else "Oldest first ↑")
-                }
-                TextButton(
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
+                DetailTextAction("Language", onClick = { showLanguages = true })
+                DetailTextAction(
+                    if (settings.newestFirst) "Newest first ↓" else "Oldest first ↑",
+                    onClick = { vm.setting("newestFirst", !settings.newestFirst) },
+                )
+                DetailTextAction(
+                    "Download chapters",
                     onClick = { showBulkDownloads = true },
                     enabled = !loading && bulkStatus == null,
-                ) {
-                    Text("Download chapters")
-                }
+                )
             }
             bulkStatus?.let {
                 Text(it, style = MaterialTheme.typography.labelMedium)
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
+            HorizontalDivider()
         }
         if (visibleChapters.isEmpty())
             item {
@@ -325,6 +342,7 @@ internal fun Details(
                         "No chapters are available for this language. Check the refresh status above, or choose another language. Smart Chapters cannot restore source-removed chapters."
                     else
                         "Chapters are hidden by your filters. Choose All, disable Only preferred group, or show unavailable chapters in Filters.",
+                    Modifier.padding(vertical = ShelfSpacing.Medium),
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
@@ -348,91 +366,55 @@ internal fun Details(
                 ),
             )
         }
-        items(visibleChapters, key = { it.id }) { chapter ->
-            val downloaded = downloads.find { it.releaseId == chapter.id }
-            val read = progress.any { it.chapterKey == chapter.key && it.completed }
-            Row(
-                Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-                    .border(
-                        1.dp,
-                        MaterialTheme.colorScheme.outlineVariant,
-                        RoundedCornerShape(12.dp),
+        items(visibleChapters, key = { it.id }, contentType = { "chapter" }) { chapter ->
+            val downloaded = downloadsByRelease[chapter.id]
+            val alternatives = (releaseCountByKey[chapter.key] ?: 0) > 1
+            EditorialChapterRow(
+                chapter = chapter,
+                download = downloaded,
+                read = chapter.key in completed,
+                selected = chapter.id in chapterSelection.ids,
+                hasWideActions = !chapterSelection.active &&
+                    (alternatives || downloaded?.state in listOf("Paused", "Verification required", "Needs repair", "Failed")),
+                onLongPress = { chapterSelection.toggle(chapter.id) },
+                onOpen = {
+                    if (chapterSelection.active) chapterSelection.toggle(chapter.id)
+                    else if (
+                        !chapter.local &&
+                            !chapter.unavailable &&
+                            chapter.externalUrl?.startsWith("https://") == true
                     )
-                    .combinedClickable(
-                        onLongClick = { chapterSelection.toggle(chapter.id) },
-                        onClick = {
-                            if (chapterSelection.active) chapterSelection.toggle(chapter.id)
-                            else if (
-                                !chapter.local &&
-                                    !chapter.unavailable &&
-                                    chapter.externalUrl?.startsWith("https://") == true
-                            )
-                                uri.openUri(chapter.externalUrl)
-                            else vm.read(chapter)
-                        },
-                    )
-                    .padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    if (read) KomoriIcons.CheckCircle else KomoriIcons.MenuBook,
-                    null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text(chapter.label, style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "${chapter.language.uppercase()} · ${chapter.groupNames}",
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (chapter.local)
-                        Text(
-                            "Downloaded · Read offline",
-                            style = MaterialTheme.typography.labelSmall,
+                        uri.openUri(chapter.externalUrl)
+                    else vm.read(chapter)
+                },
+                actions = {
+                    if (chapterSelection.active) {
+                        Checkbox(
+                            chapter.id in chapterSelection.ids,
+                            { chapterSelection.toggle(chapter.id) },
+                            Modifier.size(ShelfSpacing.Target).semantics { contentDescription = "Select ${chapter.label}" },
                         )
-                    else if (chapter.unavailable)
-                        Text("Unavailable on ${sourceName(chapter.id)}", style = MaterialTheme.typography.labelSmall)
-                    else if (chapter.externalUrl != null)
-                        Text("Open external source", style = MaterialTheme.typography.labelSmall)
-                    if (downloaded != null && downloaded.state != "Complete")
-                        Text(
-                            if (downloaded.total > 0)
-                                "${downloaded.state} · ${downloaded.done}/${downloaded.total} pages"
-                            else downloaded.state,
-                            style = MaterialTheme.typography.labelSmall,
-                            color =
-                                if (downloaded.state == "Failed") MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.primary,
-                        )
-                }
-                if (chapterSelection.active)
-                    Checkbox(
-                        chapter.id in chapterSelection.ids,
-                        { chapterSelection.toggle(chapter.id) },
-                        Modifier.semantics { contentDescription = "Select ${chapter.label}" },
-                    )
-                else {
-                    if (raw.count { it.key == chapter.key } > 1)
-                        TextButton(onClick = { alternateFor = chapter }) { Text("Releases") }
-                    ChapterDownloadControl(vm, chapter, downloaded)
-                }
-            }
+                    } else {
+                        if (alternatives) DetailTextAction("Releases", onClick = { alternateFor = chapter })
+                        Box(Modifier.defaultMinSize(minWidth = ShelfSpacing.Target, minHeight = ShelfSpacing.Target), contentAlignment = Alignment.Center) {
+                            ChapterDownloadControl(vm, chapter, downloaded)
+                        }
+                    }
+                },
+            )
         }
-        item {
-            TextButton(onClick = { showMigration = true }) { Text("Find another edition / source") }
+        item(key = "detail-other-editions") {
+            DetailTextAction("Find another edition / source", onClick = { showMigration = true })
             migrationLinks.filter { it.fromId == manga.id || it.toId == manga.id }.forEach { link ->
                 val other = if (link.fromId == manga.id) link.toId else link.fromId
                 library.find { it.id == other }?.let { linked ->
-                    TextButton(onClick = { vm.open(linked) }) { Text("Linked: ${sourceName(other)} · ${linked.title}") }
+                    DetailTextAction("Linked: ${sourceName(other)} · ${linked.title}", onClick = { vm.open(linked) })
                 }
             }
-            if (sourceKey(manga.id) != "local") TextButton(onClick = { uri.openUri(sourcePageUrl(manga.id)) }) {
-                Text("View on ${sourceName(manga.id)}")
-            }
+            if (sourceKey(manga.id) != "local") DetailTextAction(
+                "View on ${sourceName(manga.id)}",
+                onClick = { uri.openUri(sourcePageUrl(manga.id)) },
+            )
             Text(
                 "Chapters credited to the scanlation groups shown above.",
                 style = MaterialTheme.typography.bodySmall,
@@ -444,17 +426,16 @@ internal fun Details(
             onDismissRequest = { showStatus = false },
             title = { Text("Reading status") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     listOf("Plan to read", "Reading", "On hold", "Completed", "Dropped").forEach {
                         value ->
-                        TextButton(
+                        DetailTextAction(
+                            value,
                             onClick = {
                                 vm.status(manga, value)
                                 showStatus = false
-                            }
-                        ) {
-                            Text(value)
-                        }
+                            },
+                        )
                     }
                 }
             },
@@ -465,19 +446,23 @@ internal fun Details(
         val alternatives = raw.filter { it.key == chosen.key }
         AlertDialog(onDismissRequest = { alternateFor = null }, title = { Text("${chosen.label} releases") },
             text = { Column {
-                Text(if (!settings.smart) "All releases are shown."
-                    else if (shelf.any { it.mangaId == manga.id && it.lastRelease == chosen.id }) "The current release stays selected."
-                    else if (preferences.find { it.mangaId == manga.id }?.groupId in chosen.groups) "Your preferred scanlation group is available."
-                    else "Smart Chapters picks a readable release, then scanlation continuity and a stable fallback.", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    if (!settings.smart) "Choose a readable release below."
+                    else "Smart Chapters shows one release per numbered chapter. Choose a different readable release below.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 LazyColumn(Modifier.heightIn(max = 340.dp)) {
                     items(alternatives, key = { it.id }) { release ->
                         ListItem(headlineContent = { Text(release.groupNames) },
                             supportingContent = { Text("${release.language.uppercase()} · ${if (release.readable) if (release.local) "Downloaded" else "Readable" else "Unavailable"}") },
                             leadingContent = { RadioButton(release.id == chosen.id, null) },
-                            modifier = Modifier.clickable(enabled = release.readable) { alternateFor = null; vm.read(release) })
+                             modifier = Modifier.heightIn(min = ShelfSpacing.Target).clickable(enabled = release.readable) {
+                                 alternateFor = null
+                                 vm.read(release)
+                             })
                     }
                 }
-            } }, confirmButton = { TextButton(onClick = { alternateFor = null }) { Text("Close") } })
+            } }, confirmButton = { DetailTextAction("Close", onClick = { alternateFor = null }) })
     }
     if (showLanguages)
         LanguagePicker(vm.chapterLanguage(), sourceLanguages, { showLanguages = false }, titleOnly = true) {
@@ -486,26 +471,26 @@ internal fun Details(
         }
     if (showGroups)
         ModalBottomSheet(onDismissRequest = { showGroups = false }) {
-            LazyColumn(Modifier.padding(20.dp)) {
+            LazyColumn(contentPadding = PaddingValues(horizontal = ShelfSpacing.Gutter, vertical = ShelfSpacing.Small)) {
                 item {
-                    Text("Chapter filters", style = MaterialTheme.typography.headlineSmall)
+                    Text("Chapter filters", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
                     Text(
-                        "Your current release stays selected while you read. Group preferences apply to other chapters.",
-                        Modifier.padding(vertical = 12.dp),
+                        "These controls change what you see in the chapter list. They don't remove chapters or downloads.",
+                        Modifier.padding(vertical = ShelfSpacing.Medium),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
                 item {
-                    Toggle(
+                    DetailFilterToggle(
                         "Smart Chapters",
-                        "Show one release per numbered chapter",
+                        "Shows one release per numbered chapter in each language. It favors readable releases, then your current release and preferred group.",
                         settings.smart,
                     ) {
                         vm.setting("smart", it)
                     }
                 }
                 item {
-                    Toggle(
+                    DetailFilterToggle(
                         "Show unavailable chapters",
                         "Display source-unavailable entries with an explanation",
                         settings.showUnavailable,
@@ -514,38 +499,218 @@ internal fun Details(
                     }
                 }
                 item {
-                    TextButton(
+                    Text(
+                        "Scanlation group",
+                        Modifier.padding(top = ShelfSpacing.Medium).semantics { heading() },
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    DetailTextAction(
+                        "Automatic selection",
                         onClick = {
                             vm.group("")
                             showGroups = false
                         }
-                    ) {
-                        Text("Automatic selection")
-                    }
+                    )
                 }
                 items(
                     raw.flatMap { r -> r.groups.map { it to r.groupNames } }.distinctBy { it.first }
                 ) { (id, name) ->
-                    TextButton(
+                    DetailTextAction(
+                        if (pref?.groupId == id) "✓ $name" else name,
                         onClick = {
                             vm.group(id, pref?.strict ?: false)
                             showGroups = false
                         }
-                    ) {
-                        Text(if (pref?.groupId == id) "✓ $name" else name)
-                    }
+                    )
                 }
                 item {
-                    Toggle(
+                    DetailFilterToggle(
                         "Only preferred group",
                         "Leave gaps instead of using another scanlation",
                         pref?.strict ?: false,
                     ) {
                         vm.group(pref?.groupId ?: "", it)
                     }
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(ShelfSpacing.Section))
                 }
             }
         }
+}
+
+@Composable
+private fun EditorialTitleHeader(manga: Manga, resumeLabel: String?) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Gutter)) {
+        MangaCover(
+            manga,
+            null,
+            Modifier.size(92.dp, 132.dp)
+                .clip(MaterialTheme.shapes.extraSmall)
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .clearAndSetSemantics {},
+            contentScale = ContentScale.Crop,
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
+            Text(
+                manga.title,
+                Modifier.semantics { heading() },
+                style = MaterialTheme.typography.headlineSmall,
+            )
+            Text(sourceName(manga.id), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (manga.status.isNotBlank()) Text(
+                manga.status.replaceFirstChar { it.uppercase() },
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelLarge,
+            )
+            if (resumeLabel != null) Text(
+                "Resume · $resumeLabel",
+                Modifier.padding(top = ShelfSpacing.Tight),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailTextAction(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.heightIn(min = ShelfSpacing.Target),
+        contentPadding = PaddingValues(horizontal = ShelfSpacing.Small, vertical = ShelfSpacing.Tight),
+    ) { Text(label) }
+}
+
+@Composable
+private fun ChapterModeSummary(smart: Boolean, downloadedOnly: Boolean) {
+    val title = when {
+        downloadedOnly -> "Downloaded releases"
+        smart -> "Smart Chapters"
+        else -> "All releases"
+    }
+    val description = when {
+        downloadedOnly -> "Shows your downloads, including alternate releases."
+        smart -> "One release per numbered chapter and language. Use Releases to pick an alternate."
+        else -> "Shows eligible releases, including alternate versions of the same chapter."
+    }
+    Column(Modifier.padding(top = ShelfSpacing.Small), verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
+        Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun EditorialChapterRow(
+    chapter: Release,
+    download: Download?,
+    read: Boolean,
+    selected: Boolean,
+    hasWideActions: Boolean,
+    onOpen: () -> Unit,
+    onLongPress: () -> Unit,
+    actions: @Composable () -> Unit,
+) {
+    val stackActions = hasWideActions && LocalDensity.current.fontScale >= 1.5f
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier.fillMaxWidth().background(if (selected) colors.secondaryContainer else colors.surface)
+            .combinedClickable(role = Role.Button, onClick = onOpen, onLongClick = onLongPress, onLongClickLabel = "Select chapter")
+            .semantics { stateDescription = if (read) "Read" else "Unread" },
+    ) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = ShelfSpacing.Target),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (read) KomoriIcons.CheckCircle else KomoriIcons.MenuBook,
+                null,
+                Modifier.size(ShelfSpacing.Icon),
+                tint = if (read) colors.primary else colors.onSurfaceVariant,
+            )
+            Column(
+                Modifier.weight(1f).padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Small),
+                verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
+            ) {
+                Text(chapter.label, style = MaterialTheme.typography.titleSmall)
+                if (chapter.title.isNotBlank() && chapter.title != chapter.label) Text(
+                    chapter.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                val credit = listOf(chapter.language.uppercase(), chapter.groupNames).filter { it.isNotBlank() }.joinToString(" · ")
+                if (credit.isNotEmpty()) Text(credit, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                val availability = when {
+                    chapter.local -> "Downloaded · Read offline"
+                    chapter.unavailable -> "Unavailable on ${sourceName(chapter.id)}"
+                    chapter.externalUrl != null -> "Open external source"
+                    else -> null
+                }
+                if (availability != null) Text(availability, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                if (download != null && download.state != "Complete") Text(
+                    if (download.total > 0) "${download.state} · ${download.done}/${download.total} pages" else download.state,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (download.state == "Failed") colors.error else colors.primary,
+                )
+            }
+            if (!stackActions) actions()
+        }
+        if (stackActions) {
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) { actions() }
+        }
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun DetailFilterToggle(title: String, detail: String, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = ShelfSpacing.Target)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = change)
+            .padding(vertical = ShelfSpacing.Small),
+        horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked, null)
+    }
+    HorizontalDivider()
+}
+
+@ShelfPreview
+@Composable
+private fun EditorialTitlePreview() {
+    ShelfPreviewTheme {
+        Surface {
+            Column(Modifier.fillMaxWidth().padding(ShelfSpacing.Gutter), verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Small)) {
+                EditorialTitleHeader(
+                    Manga("local:preview", "Letters from the Winter Garden", "", "", status = "Ongoing"),
+                    resumeLabel = "Ch. 4",
+                )
+                HorizontalDivider()
+                Text("Chapters", style = MaterialTheme.typography.titleLarge)
+                ChapterModeSummary(smart = true, downloadedOnly = false)
+                EditorialChapterRow(
+                    chapter = Release("ch4", "local:preview", "4", null, "", "en", emptyList(), "Winter Garden Group", 29),
+                    download = null,
+                    read = false,
+                    selected = false,
+                    hasWideActions = true,
+                    onOpen = {},
+                    onLongPress = {},
+                ) {
+                    DetailTextAction("Releases", onClick = {})
+                    IconButton(onClick = {}, modifier = Modifier.size(ShelfSpacing.Target)) {
+                        Icon(KomoriIcons.Download, "Download Ch. 4")
+                    }
+                }
+            }
+        }
+    }
 }
 
