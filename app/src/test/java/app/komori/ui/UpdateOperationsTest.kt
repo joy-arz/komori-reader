@@ -153,4 +153,27 @@ class UpdateOperationsTest {
             assertNull(operations.state.value.file); assertEquals(0, operations.state.value.percent)
         } finally { complete.complete(File("50.apk")); scope.cancel() }
     }
+
+    @Test fun evictedReadyFileReturnsToAvailableAndCanDownloadAgain() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val update = update(70)
+        val file = File.createTempFile("update-eviction", ".apk")
+        val backend = Backend(update).apply {
+            transfer = { value, _, _ -> file.apply { writeBytes(ByteArray(value.size.toInt())) } }
+        }
+        val operations = owner(scope, backend)
+        try {
+            operations.download()
+            assertEquals(file to update, operations.readyArtifact())
+            assertTrue(file.delete())
+            assertNull(operations.readyArtifact())
+            assertNull(operations.state.value.file)
+            assertEquals(UpdatePhase.AVAILABLE, operations.state.value.phase)
+            assertEquals(update, operations.state.value.update)
+            assertEquals(0, operations.state.value.percent)
+            operations.download()
+            assertEquals(2, backend.downloads)
+            assertEquals(file to update, operations.readyArtifact())
+        } finally { file.delete(); scope.cancel() }
+    }
 }

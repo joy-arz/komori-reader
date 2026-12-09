@@ -26,6 +26,13 @@ object ChapterFiles {
         if (readers.values.any { id in it.chapters }) throw ContentFailure("Close this chapter in the reader before deleting or replacing its downloaded pages.")
     }
 
+    /** Caller holds the chapter lock; reader registration cannot race the pointer switch. */
+    @Synchronized internal fun publishReplacement(id: String, publish: () -> Unit) {
+        requireNotReading(id)
+        publish()
+        invalidate(id)
+    }
+
     private val entries = ConcurrentHashMap<String, Entry>()
 
     private fun entry(id: String) = entries.getOrPut(id) { Entry() }
@@ -53,12 +60,8 @@ fun repairMarker(app: KomoriApp, id: String, page: Int) =
 suspend fun markPageForRepair(app: KomoriApp, id: String, page: Int) {
     val record = app.dao.download(id) ?: return
     if (page !in 0 until record.total) return
-    app.dao.putDownload(
-        record.copy(
-            state = "Needs repair",
-            done = (record.done - 1).coerceAtLeast(0),
-            error = "Page ${page + 1} needs repair.",
-        )
+    app.dao.updateDownloadTransfer(
+        id, "Needs repair", record.total, (record.done - 1).coerceAtLeast(0), "Page ${page + 1} needs repair.",
     )
     val file = pageFile(app, id, page)
     val marker = repairMarker(app, id, page)
@@ -77,13 +80,8 @@ suspend fun reconcileDownload(app: KomoriApp, id: String) {
             !repairMarker(app, id, it).exists() && validImage(pageFile(app, id, it))
         }
     val complete = record.total > 0 && valid == record.total
-    app.dao.putDownload(
-        record.copy(
-            done = valid,
-            state = if (complete) "Complete" else "Needs repair",
-            error =
-                if (complete) ""
-                else "${record.total - valid} pages need repair. Other saved pages are retained.",
-        )
+    app.dao.updateDownloadTransfer(
+        id, if (complete) "Complete" else "Needs repair", record.total, valid,
+        if (complete) "" else "${record.total - valid} pages need repair. Other saved pages are retained.",
     )
 }

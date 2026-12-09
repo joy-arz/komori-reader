@@ -49,6 +49,10 @@ class BacklogPoliciesTest {
         assertFalse(allowsVerificationNavigation("nhentai", "https://challenges.cloudflare.com/", true))
         assertTrue(allowsVerificationNavigation("nhentai", "https://challenges.cloudflare.com/", false))
         assertFalse(allowsVerificationNavigation("unknown", "https://nhentai.net/", true))
+        assertFalse(allowsVerificationNavigation("nhentai", "https://nhentai.net:444/", true))
+        assertFalse(allowsVerificationNavigation("nhentai", "https://challenges.cloudflare.com:444/", false))
+        assertFalse(allowsVerificationNavigation("unknown", "https://challenges.cloudflare.com/", false))
+        assertTrue(allowsVerificationNavigation("nhentai", "https://nhentai.net:443/", true))
     }
 
     @Test fun downloadRangesUseReadingOrderAndDoNotShiftPastExistingChapters() {

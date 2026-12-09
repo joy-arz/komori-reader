@@ -164,7 +164,7 @@ class ReliabilityAuditTest {
             try { method.invoke(real, *(args ?: emptyArray())) } catch (e: java.lang.reflect.InvocationTargetException) { throw e.targetException }
         } as LibraryDao
         try {
-            val store = ReaderProgressStore(proxy, Mutex()); val chapter = release("audit-progress")
+            val store = ReaderProgressStore(db, Mutex(), proxy); val chapter = release("audit-progress")
             val started = System.nanoTime()
             repeat(100) { store.save(chapter, 0, false, it / 1000f, true, false) }
             store.save(chapter, 0, false, 0.099f, true, true)
@@ -180,7 +180,7 @@ class ReliabilityAuditTest {
             val chapter = release("old-chapter", "book")
             db.dao().putProgress(Progress(chapter.id, chapter.mangaId, chapter.key, 2, false, 0.25f))
             db.dao().putShelf(Shelf(chapter.mangaId, saved = true, lastRelease = "new-chapter"))
-            ReaderProgressStore(db.dao(), Mutex()).save(chapter, 2, false, 0.25f, true, true)
+            ReaderProgressStore(db, Mutex()).save(chapter, 2, false, 0.25f, true, true)
             assertEquals(chapter.id, db.dao().shelf(chapter.mangaId)!!.lastRelease)
             assertTrue(db.dao().shelf(chapter.mangaId)!!.saved)
         } finally { db.close() }

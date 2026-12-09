@@ -95,12 +95,12 @@ data class TitlePreferences(
     @ColumnInfo(defaultValue = "''") val language: String = "",
 )
 
-data class BackupChapterOwner(val id: String, val mangaId: String)
+data class BackupChapterOwner(val id: String, val mangaId: String, val isChapter: Boolean)
 
 @Dao
 interface LibraryDao {
     @Query("""SELECT
-        (SELECT COUNT(*) FROM manga WHERE id IN (SELECT mangaId FROM shelf UNION SELECT mangaId FROM progress UNION SELECT mangaId FROM chapter_preferences)) <= 10000 AND
+        (SELECT COUNT(*) FROM manga WHERE id IN (SELECT mangaId FROM shelf UNION SELECT mangaId FROM progress UNION SELECT mangaId FROM chapter_preferences UNION SELECT mangaId FROM category_memberships)) <= 10000 AND
         (SELECT COUNT(*) FROM shelf) <= 10000 AND
         (SELECT COUNT(*) FROM chapters WHERE id IN (SELECT releaseId FROM progress UNION SELECT lastRelease FROM shelf)) <= 50000 AND
         (SELECT COUNT(*) FROM progress) <= 50000 AND
@@ -132,8 +132,18 @@ interface LibraryDao {
     @Query("SELECT * FROM chapter_preferences ORDER BY mangaId") suspend fun backupPreferences(): List<TitlePreferences>
     @Query("SELECT * FROM chapters WHERE id IN (SELECT releaseId FROM progress UNION SELECT lastRelease FROM shelf) ORDER BY id")
     suspend fun backupChapters(): List<Chapter>
-    @Query("SELECT id, mangaId FROM chapters") suspend fun chapterOwners(): List<BackupChapterOwner>
-    @Query("SELECT releaseId AS id, mangaId FROM downloads") suspend fun downloadOwners(): List<BackupChapterOwner>
+    @Query("""SELECT id, mangaId, 1 AS isChapter FROM chapters WHERE id IN (:ids)
+        UNION ALL SELECT releaseId, mangaId, 0 FROM downloads WHERE releaseId IN (:ids)
+        UNION ALL SELECT releaseId, mangaId, 0 FROM progress WHERE releaseId IN (:ids)
+        UNION ALL SELECT lastRelease, mangaId, 0 FROM shelf WHERE lastRelease IN (:ids)""")
+    suspend fun backupReleaseOwners(ids: List<String>): List<BackupChapterOwner>
+    @Query("SELECT id FROM manga WHERE id IN (:ids)") suspend fun matchingMangaIds(ids: List<String>): List<String>
+    @Query("SELECT mangaId FROM shelf WHERE mangaId IN (:ids)") suspend fun matchingShelfIds(ids: List<String>): List<String>
+    @Query("SELECT releaseId FROM progress WHERE releaseId IN (:ids)") suspend fun matchingProgressIds(ids: List<String>): List<String>
+    @Query("SELECT id FROM creators WHERE id IN (:ids)") suspend fun matchingCreatorIds(ids: List<String>): List<String>
+    @Query("SELECT mangaId FROM chapter_preferences WHERE mangaId IN (:ids)") suspend fun matchingPreferenceIds(ids: List<String>): List<String>
+    @Query("SELECT id FROM library_categories WHERE id IN (:ids)") suspend fun matchingCategoryIds(ids: List<String>): List<String>
+    @Query("SELECT * FROM migration_links WHERE fromId IN (:ids)") suspend fun matchingLinks(ids: List<String>): List<MigrationLink>
 
     @Query("SELECT * FROM manga WHERE id IN (SELECT mangaId FROM shelf UNION SELECT mangaId FROM downloads UNION SELECT mangaId FROM progress UNION SELECT mangaId FROM category_memberships) ORDER BY title") fun observeManga(): Flow<List<Manga>>
 
@@ -153,9 +163,14 @@ interface LibraryDao {
     suspend fun orderedQueue(): List<Download>
     @Query("SELECT * FROM downloads WHERE state IN ('Queued','Downloading','Retrying','Waiting for storage') ORDER BY CASE WHEN state = 'Downloading' THEN 0 ELSE 1 END, queuePosition, releaseId LIMIT 1")
     suspend fun queueHead(): Download?
+    @Query("SELECT * FROM downloads WHERE state IN ('Queued','Downloading','Retrying','Waiting for storage') ORDER BY CASE WHEN state = 'Downloading' THEN 0 ELSE 1 END, queuePosition, releaseId")
+    suspend fun dispatchOrder(): List<Download>
     @Query("SELECT COALESCE(MAX(queuePosition), -1) FROM downloads WHERE state IN ('Queued','Downloading','Retrying','Waiting for storage')")
     suspend fun lastQueuePosition(): Long
     @Query("UPDATE downloads SET queuePosition = :position WHERE releaseId = :id") suspend fun queuePosition(id: String, position: Long)
+    @Query("""UPDATE downloads SET state = :state, total = :total, done = :done, error = :error
+        WHERE releaseId = :id AND (state != :state OR total != :total OR done != :done OR error != :error)""")
+    suspend fun updateDownloadTransfer(id: String, state: String, total: Int, done: Int, error: String)
 
     @Query("SELECT * FROM progress") fun observeProgress(): Flow<List<Progress>>
     @Query("SELECT * FROM progress WHERE mangaId = :id") fun observeProgressForManga(id: String): Flow<List<Progress>>
@@ -230,28 +245,39 @@ interface LibraryDao {
 
     @Upsert suspend fun putChapterRows(chapters: List<Chapter>)
     @Upsert suspend fun putChapterIndex(rows: List<ChapterIndex>)
+    /** Historical metadata is not evidence that a previously fetched feed still lists a chapter. */
     @Transaction suspend fun putChapters(chapters: List<Chapter>) {
         putChapterRows(chapters)
-        putChapterIndex(chapters.map { row -> row.release().let { ChapterIndex(row.id, row.mangaId, it.key, it.language, it.readable) } })
+        putChapterIndex(chapters.groupBy { it.mangaId }.flatMap { (id, rows) ->
+            val snapshots = feedSnapshots(feeds(id))
+            rows.map { row -> row.release().let { release ->
+                ChapterIndex(row.id, row.mangaId, release.key, release.language, snapshots.active(row.id, release))
+            } }
+        })
     }
     @Query("UPDATE chapter_index SET active = 0 WHERE mangaId = :id AND (:language = '*' OR language = :language)")
     suspend fun retireChapterIndex(id: String, language: String)
 
     @Query("SELECT * FROM chapter_feeds WHERE mangaId = :id AND language = :language")
     suspend fun feed(id: String, language: String): ChapterFeed?
+    @Query("SELECT * FROM chapter_feeds WHERE mangaId = :id ORDER BY fetchedAt DESC, language DESC")
+    suspend fun feeds(id: String): List<ChapterFeed>
+    @Query("SELECT MAX(fetchedAt) FROM chapter_feeds WHERE mangaId = :id")
+    suspend fun latestFeedTime(id: String): Long?
 
     @Upsert suspend fun putFeed(feed: ChapterFeed)
 
     @Transaction
     suspend fun saveFeed(id: String, language: String, chapters: List<Chapter>) {
         retireChapterIndex(id, language)
-        putChapters(chapters)
+        putChapterRows(chapters)
+        putChapterIndex(chapters.map { row -> row.release().let { ChapterIndex(row.id, row.mangaId, it.key, it.language, it.readable) } })
         putFeed(
             ChapterFeed(
                 id,
                 language,
                 JSONArray(chapters.map { it.id }).toString(),
-                System.currentTimeMillis(),
+                maxOf(System.currentTimeMillis(), (latestFeedTime(id) ?: 0).coerceAtMost(Long.MAX_VALUE - 1) + 1),
             )
         )
     }
@@ -272,6 +298,19 @@ interface LibraryDao {
 
     @Query("DELETE FROM progress WHERE mangaId = :id") suspend fun resetProgress(id: String)
 }
+
+private data class FeedSnapshot(val language: String, val ids: Set<String>)
+
+private fun feedSnapshots(feeds: List<ChapterFeed>) = feeds.map { feed ->
+    val ids = try {
+        val json = JSONArray(feed.releaseIds)
+        (0 until json.length()).mapTo(HashSet()) { json.getString(it) }
+    } catch (_: org.json.JSONException) { emptySet() }
+    FeedSnapshot(feed.language, ids)
+}
+
+private fun List<FeedSnapshot>.active(id: String, release: Release): Boolean =
+    release.readable && (firstOrNull { it.language == "*" || it.language == release.language }?.let { id in it.ids } ?: true)
 
 @Database(
     entities =
@@ -380,13 +419,25 @@ val ORGANIZATION_MIGRATION = object : androidx.room.migration.Migration(5, 6) {
         db.execSQL("CREATE INDEX IF NOT EXISTS index_library_updates_detectedAt ON library_updates(detectedAt)")
         db.execSQL("CREATE TABLE IF NOT EXISTS creator_snapshots (id TEXT NOT NULL PRIMARY KEY, titleIds TEXT NOT NULL, checkedAt INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS migration_links (fromId TEXT NOT NULL, toId TEXT NOT NULL, createdAt INTEGER NOT NULL, PRIMARY KEY(fromId, toId))")
-        db.query("SELECT id, mangaId, json FROM chapters").use { rows ->
+        db.query("SELECT id, mangaId, json FROM chapters ORDER BY mangaId").use { rows ->
+            var mangaId: String? = null
+            var snapshots: List<FeedSnapshot> = emptyList()
             while (rows.moveToNext()) {
+                val owner = rows.getString(1)
+                if (owner != mangaId) {
+                    mangaId = owner
+                    snapshots = db.query("SELECT language, releaseIds, fetchedAt FROM chapter_feeds WHERE mangaId = ? ORDER BY fetchedAt DESC, language DESC",
+                        arrayOf(owner)).use { feeds ->
+                        feedSnapshots(buildList {
+                            while (feeds.moveToNext()) add(ChapterFeed(owner, feeds.getString(0), feeds.getString(1), feeds.getLong(2)))
+                        })
+                    }
+                }
                 val release = try { releaseFromJson(JSONObject(rows.getString(2))) }
                     catch (_: org.json.JSONException) { continue }
                     catch (_: NoSuchElementException) { continue }
                 db.execSQL("INSERT OR REPLACE INTO chapter_index(releaseId,mangaId,chapterKey,language,active) VALUES(?,?,?,?,?)",
-                    arrayOf(rows.getString(0), rows.getString(1), release.key, release.language, if (release.readable) 1 else 0))
+                    arrayOf(rows.getString(0), owner, release.key, release.language, if (snapshots.active(rows.getString(0), release)) 1 else 0))
             }
         }
     }

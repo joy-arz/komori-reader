@@ -98,27 +98,41 @@ class LibraryFiltersTest {
     }
 
     @Test
-    fun titlesWithoutChapterCountsAreNotReportedAsUnread() {
+    fun onlyKnownPositiveTotalsCanBeReadOrUnread() {
         val unknown = Manga("weeb:unknown", "Unknown", "", "")
-        val result = filterLibraryTitles(
-            listOf(unknown),
-            emptyMap(),
-            emptyMap(),
-            emptySet(),
-            emptyMap(),
-            LibraryFilters(read = LibraryReadFilter.READ),
+        val zero = Manga("weeb:no-eligible", "No eligible chapters", "", "")
+        val fixtures = listOf(unknown, zero, first, second)
+        val fixtureCounts = counts + (zero.id to LibraryCount(zero.id, 0, 0))
+        fun matching(read: LibraryReadFilter) = filterLibraryTitles(
+            fixtures, shelf, fixtureCounts, emptySet(), emptyMap(), LibraryFilters(read = read),
         )
-        assertEquals(listOf(unknown.id), result.map { it.id })
-        assertTrue(
-            filterLibraryTitles(
-                listOf(unknown),
-                emptyMap(),
-                emptyMap(),
-                emptySet(),
-                emptyMap(),
-                LibraryFilters(read = LibraryReadFilter.UNREAD),
-            ).isEmpty(),
+        assertEquals(listOf(second), matching(LibraryReadFilter.READ))
+        assertEquals(listOf(first), matching(LibraryReadFilter.UNREAD))
+        assertEquals(fixtures, matching(LibraryReadFilter.ALL))
+    }
+
+    @Test
+    fun legacyDownloadedRouteIncludesOwnedDownloadsWithOrWithoutShelfRows() {
+        val collection = LibraryCollection.fromRoute("collection:Downloaded")
+        assertEquals(LibraryCollection.DOWNLOADED, collection)
+        val unsavedShelf = listOf(Shelf(first.id, saved = true), Shelf(second.id, saved = false))
+        assertEquals(
+            titles,
+            collectionTitles(collection, titles, unsavedShelf, titles.map { it.id }.toSet(), titles.associateBy { it.id }),
         )
+        assertEquals(
+            listOf(first),
+            collectionTitles(LibraryCollection.SAVED, titles, unsavedShelf, titles.map { it.id }.toSet(), titles.associateBy { it.id }),
+        )
+    }
+
+    @Test
+    fun activityOrderDoesNotChangeOwnedTitleOrder() {
+        val byId = titles.associateBy { it.id }
+        val activityByNewest = listOf(Shelf(third.id, saved = true), Shelf(first.id, saved = true))
+        val ownedInTitleOrder = listOf(first, third)
+        assertEquals(listOf(third, first), collectionTitles(LibraryCollection.SAVED, ownedInTitleOrder, activityByNewest, emptySet(), byId))
+        assertEquals(ownedInTitleOrder, collectionTitles(LibraryCollection.DOWNLOADED, ownedInTitleOrder, activityByNewest, byId.keys, byId))
     }
 
     @Test

@@ -4,6 +4,7 @@ import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import app.komori.data.*
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -74,6 +75,23 @@ class BackupRepositoryTest {
             source.close()
             target.close()
         }
+    }
+
+    @Test
+    fun restoringRetiredMetadataDoesNotReactivateItInUnreadCounts() = runBlocking {
+        val db = database()
+        try {
+            seed(db)
+            val snapshot = BackupCodec.decode(BackupRepository(db).export("0.8.28"))
+            val dao = db.dao()
+            dao.saveFeed("backup-title", "*", snapshot.chapters)
+            dao.saveFeed("backup-title", "en", emptyList())
+            BackupRepository(db).restore(snapshot, useBackupValues = true)
+            assertTrue(dao.observeActiveChapterKeys().first().isEmpty())
+            assertNotNull(dao.chapter("backup-chapter"))
+            assertEquals("Complete", dao.download("backup-chapter")!!.state)
+            assertEquals(3, dao.progress("backup-chapter")!!.page)
+        } finally { db.close() }
     }
 
     @Test

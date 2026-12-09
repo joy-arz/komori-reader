@@ -8,19 +8,30 @@ import time
 
 WORKFLOWS = ("android.yml", "device-checks.yml")
 POLL_SECONDS = 30
-DEADLINE_SECONDS = 1200
+DEADLINE_SECONDS = 2700
 RERUN_GRACE_SECONDS = 300
+
+
+def trusted_run(payload, repo, workflow, commit):
+    """Only a canonical workflow triggered by a push to main is eligible."""
+    for run in payload["workflow_runs"]:
+        if (run.get("head_sha") == commit
+                and run.get("head_branch") == "main"
+                and run.get("event") == "push"
+                and (run.get("head_repository") or {}).get("full_name") == repo
+                and (run.get("repository") or {}).get("full_name") == repo
+                and run.get("path") == f".github/workflows/{workflow}"):
+            return {**run, "url": run["html_url"], "attempt": run["run_attempt"]}
+    return None
 
 
 def latest_run(repo, workflow, commit):
     result = subprocess.run(
-        ["gh", "run", "list", "--repo", repo, "--workflow", workflow,
-         "--commit", commit, "--limit", "1",
-         "--json", "status,conclusion,url,attempt"],
+        ["gh", "api", f"repos/{repo}/actions/workflows/{workflow}/runs"
+         f"?branch=main&event=push&head_sha={commit}&per_page=20"],
         capture_output=True, text=True, check=True, timeout=45,
     )
-    runs = json.loads(result.stdout)
-    return runs[0] if runs else None
+    return trusted_run(json.loads(result.stdout), repo, workflow, commit)
 
 
 def evaluate_run(workflow, run, now, failures_since):
@@ -31,7 +42,7 @@ def evaluate_run(workflow, run, now, failures_since):
     longer completed.
     """
     if run is None:
-        return "wait", f"Waiting for {workflow} on the release commit"
+        return "wait", f"Waiting for {workflow} on the exact main push commit"
     attempt = run.get("attempt", 1)
     if run["status"] != "completed":
         failures_since.pop(workflow, None)
@@ -76,7 +87,7 @@ def main():
         if ready:
             return
         time.sleep(POLL_SECONDS)
-    raise SystemExit("Publication blocked: exact-commit checks did not finish within 20 minutes")
+    raise SystemExit("Release blocked: exact-commit main push checks did not finish within 45 minutes")
 
 
 if __name__ == "__main__":

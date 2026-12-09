@@ -27,4 +27,11 @@ class AuthorWorkFilterTest {
         catalog.loadNext(); assertTrue(catalog.items.isEmpty()); assertTrue(catalog.hasMore)
         catalog.loadNext(); assertEquals(listOf("A match"), catalog.items.map { it.title }); assertFalse(catalog.hasMore)
     }
+
+    @Test fun openingExcludedManagedCreatorClearsOnlySourceConstraint() {
+        val filter = AuthorWorkFilter(sources = setOf("mangadex"), query = "Forest", library = "Saved")
+        assertFalse(filter.includesSource(creator.id))
+        assertEquals(filter.copy(sources = emptySet()), filter.forCreator(creator.id))
+        assertEquals(filter, filter.forCreator("mangadex:author:test"))
+    }
 }

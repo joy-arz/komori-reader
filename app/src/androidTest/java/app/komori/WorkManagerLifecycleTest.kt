@@ -4,7 +4,9 @@ import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.*
+import androidx.work.testing.TestListenableWorkerBuilder
 import app.komori.data.*
+import app.komori.domain.Release
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.util.UUID
@@ -14,6 +16,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import okhttp3.mockwebserver.*
+import okhttp3.OkHttpClient
 import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
@@ -37,6 +40,8 @@ class WorkManagerLifecycleTest {
         @Volatile var holdSecond = false
         @Volatile var failSecond = false
         @Volatile var resetSecond = false
+        @Volatile var deferManifest = false
+        @Volatile var revision = ""
         val bytes: ByteArray = ByteArrayOutputStream().also { out ->
             val bitmap = Bitmap.createBitmap(48, 64, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(android.graphics.Color.GREEN); bitmap.compress(Bitmap.CompressFormat.PNG, 100, out); bitmap.recycle()
@@ -48,8 +53,11 @@ class WorkManagerLifecycleTest {
                     calls.merge(path, 1, Int::plus)
                     if (path.startsWith("/at-home/")) {
                         val id = path.substringAfterLast('/'); manifests += id
-                        return MockResponse().setBody("""{"baseUrl":"https://fixture.invalid","chapter":{"hash":"$id","data":["0.png","1.png","2.png"],"dataSaver":["0.png","1.png","2.png"]}}""")
+                        if (deferManifest) return MockResponse().setResponseCode(429).addHeader("Retry-After", "120")
+                        return MockResponse().setBody("""{"baseUrl":"https://fixture.invalid","chapter":{"hash":"$id$revision","data":["0.png","1.png","2.png"],"dataSaver":["0.png","1.png","2.png"]}}""")
                     }
+                    if (path.endsWith("/images")) return MockResponse()
+                        .setBody("""<section x-data="scroll"><img src="https://fixture.invalid/data/other/0.png"></section>""")
                     if (path.endsWith("/1.png")) {
                         blocked.countDown()
                         if (holdSecond) check(release.await(20, TimeUnit.SECONDS))
@@ -67,7 +75,9 @@ class WorkManagerLifecycleTest {
     private fun command(id: String, method: String, extra: Bundle? = null) = app.contentResolver.call(
         android.net.Uri.parse("content://${app.packageName}.download-fixtures"), method, id, extra)
     private suspend fun waitFor(message: String, predicate: suspend () -> Boolean) {
-        withTimeout(15000) { while (!predicate()) delay(20) }
+        check(kotlinx.coroutines.withTimeoutOrNull(15000) { while (!predicate()) delay(20); true } == true) {
+            "Timed out waiting for $message"
+        }
     }
     private suspend fun configure(fixture: Fixture, id: String) {
         app.startupRecovery?.join()
@@ -178,10 +188,12 @@ class WorkManagerLifecycleTest {
                 assertTrue(withContext(Dispatchers.IO) { fixture.blocked.await(10, TimeUnit.SECONDS) })
                 command(second, "queue"); command(third, "queue")
                 DownloadCoordinator(app).move(app.dao.download(third)!!, null)
+                val runningRank = app.dao.download(first)!!.queuePosition
                 assertEquals(listOf(first), fixture.manifests.toList())
                 fixture.holdSecond = false; fixture.release.countDown()
                 complete(first); complete(third); complete(second)
                 assertEquals(listOf(first, third, second), fixture.manifests.toList())
+                assertEquals(runningRank, app.dao.download(first)!!.queuePosition)
             } finally { fixture.release.countDown(); for (id in listOf(first, second, third)) command(id, "cleanup") }
         }
     }
@@ -205,6 +217,135 @@ class WorkManagerLifecycleTest {
                 command(first, "pause"); fixture.resetSecond = false; command(first, "queue"); complete(first)
                 assertEquals(1, fixture.count(first, 0))
             } finally { command(first, "cleanup") }
+        }
+    }
+
+    @Test fun delayedHeadKeepsItsWakeupWhileEligibleWorkFromAnotherOriginOvertakesIt() = runBlocking<Unit> {
+        Fixture().use { deferred ->
+            Fixture().use { eligible ->
+                val first = id(); val sameProvider = id(); val next = sourceId("weeb", "/reader/${id()}")
+                val manager = WorkManager.getInstance(app)
+                val previousRuntime = app.downloadRuntime!!
+                val client = OkHttpClient.Builder().addInterceptor { chain ->
+                    val url = chain.request().url
+                    val target = eligible.server.url("/").newBuilder().host("127.0.0.1")
+                        .encodedPath(url.encodedPath).encodedQuery(url.encodedQuery).build()
+                    chain.proceed(chain.request().newBuilder().url(target).build())
+                }.build()
+                val secondSource = Sources(client, client)
+                app.downloadRuntime = object : DownloadRuntime by previousRuntime {
+                    override fun source(id: String): Sources? = if (id == next) secondSource else previousRuntime.source(id)
+                }
+                suspend fun wakeup() = manager.pendingChapter(first)?.takeIf {
+                    it.state == WorkInfo.State.ENQUEUED && it.tagNumber(RETRY_DEADLINE_TAG) != null
+                }
+                suspend fun waitForDownload(label: String, id: String, ready: suspend (Download?) -> Boolean) {
+                    try {
+                        waitFor(label) { ready(app.dao.download(id)) }
+                    } catch (error: IllegalStateException) {
+                        throw AssertionError("${error.message}: ${app.dao.download(id)}; " +
+                            "work=${manager.pendingChapter(id)}; first requests=${deferred.calls}; second requests=${eligible.calls}", error)
+                    }
+                }
+                try {
+                    deferred.deferManifest = true
+                    configure(deferred, first); configure(deferred, sameProvider)
+                    command(first, "queue")
+                    waitForDownload("durable delayed continuation", first) { it?.state == "Retrying" && wakeup() != null }
+                    val original = requireNotNull(wakeup())
+                    val rank = app.dao.download(first)!!.queuePosition
+                    command(sameProvider, "queue")
+                    enqueueDownload(app, Release(next, next, "1", null, "", "en", emptyList(), "Other provider", 1), app.settings.flow.first())
+                    waitForDownload("second provider completion", next) { it?.state == "Complete" }
+                    command(first, "recover")
+                    assertEquals(original.id, wakeup()!!.id)
+                    assertEquals(listOf(first), deferred.manifests.toList())
+                    assertEquals("Queued", app.dao.download(sameProvider)!!.state)
+
+                    val coordinator = DownloadCoordinator(app)
+                    coordinator.setWifiOnly(true)
+                    val tightened = requireNotNull(wakeup())
+                    assertEquals(original.id, tightened.id)
+                    assertEquals(NetworkType.UNMETERED, tightened.constraints.requiredNetworkType)
+                    assertEquals(original.tagNumber(ATTEMPT_BASE_TAG), tightened.tagNumber(ATTEMPT_BASE_TAG))
+                    assertEquals(original.nextScheduleTimeMillis, tightened.nextScheduleTimeMillis)
+                    assertEquals(rank, app.dao.download(first)!!.queuePosition)
+                    coordinator.setWifiOnly(false)
+                    assertEquals(NetworkType.CONNECTED, wakeup()!!.constraints.requiredNetworkType)
+                    assertEquals("Retrying", app.dao.download(first)!!.state)
+                } finally {
+                    app.dao.download(next)?.let { DownloadCoordinator(app).delete(it) }
+                    command(sameProvider, "cleanup")
+                    command(first, "cleanup")
+                    app.downloadRuntime = previousRuntime
+                    client.dispatcher.executorService.shutdown()
+                    client.connectionPool.evictAll()
+                }
+            }
+        }
+    }
+
+    @Test fun incompatibleManifestFailureKeepsPreviouslyPublishedPagesUntilReplacementCompletes() = runBlocking<Unit> {
+        Fixture().use { fixture ->
+            val first = id()
+            try {
+                configure(fixture, first)
+                fixture.failSecond = true
+                command(first, "queue")
+                waitFor("first revision fails after one image") { app.dao.download(first)?.state == "Failed" }
+                val oldDirectory = chapterDirectory(app, first)
+                val oldManifest = java.io.File(oldDirectory, "manifest").readText()
+                val oldBytes = pageFile(app, first, 0).readBytes()
+                fixture.revision = "revision2"
+                command(first, "queue")
+                waitFor("replacement revision also fails after one image") { app.dao.download(first)?.state == "Failed" }
+                assertEquals(oldDirectory, chapterDirectory(app, first))
+                assertEquals(oldManifest, java.io.File(oldDirectory, "manifest").readText())
+                assertArrayEquals(oldBytes, pageFile(app, first, 0).readBytes())
+                assertEquals(1, app.dao.download(first)!!.done)
+                fixture.failSecond = false
+                command(first, "queue")
+                complete(first)
+                assertNotEquals(oldDirectory, chapterDirectory(app, first))
+                assertNotEquals(oldManifest, java.io.File(chapterDirectory(app, first), "manifest").readText())
+                assertEquals(1, fixture.count("${first}revision2", 0))
+            } finally { command(first, "cleanup") }
+        }
+    }
+
+    @Test fun interruptedRoomCheckpointRecoversPublishedReplacementWithoutSourceIo() = runBlocking<Unit> {
+        Fixture().use { fixture ->
+            val id = id()
+            val root = chapterStorageRoot(app, id)
+            val published = PublishedChapter(root)
+            val old = java.io.File(root, "0.img")
+            val candidate = published.replacement("revision-2")
+            val client = OkHttpClient.Builder().addInterceptor { error("Recovery must not call the source") }.build()
+            try {
+                assertTrue(candidate.mkdirs())
+                old.writeText("old, still visible before publication")
+                repeat(2) {
+                    val page = java.io.File(candidate, "$it.img").apply { writeBytes(fixture.bytes) }
+                    writePageDigest(page)
+                }
+                assertEquals(old, pageFile(app, id, 0))
+                app.dao.putDownload(Download(id, id, "Interrupted", 3, 1, "Downloading"))
+                ChapterFiles.locked(id) { published.publish(candidate, 2) }
+                assertEquals(1, app.dao.download(id)!!.done)
+                // Simulate restart after the pointer was written but before Room committed.
+                val worker = TestListenableWorkerBuilder<ChapterDownloadWorker>(app)
+                    .setInputData(workDataOf("chapter" to id)).build()
+                assertEquals(ListenableWorker.Result.success(), worker.download(Sources(client, client)))
+                assertEquals("Complete", app.dao.download(id)!!.state)
+                assertEquals(2, app.dao.download(id)!!.done)
+                assertEquals(2, app.dao.download(id)!!.total)
+                assertEquals(candidate, chapterDirectory(app, id))
+                assertFalse(old.exists())
+            } finally {
+                root.deleteRecursively()
+                app.dao.removeDownload(id)
+                client.dispatcher.executorService.shutdown()
+            }
         }
     }
 }

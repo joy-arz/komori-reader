@@ -24,7 +24,31 @@ internal class UpdateOperations(
     private var checkJob: Job? = null
     private var downloadJob: Job? = null
 
+    private fun UpdateState.hasCachedBytes(): Boolean = file?.let { it.isFile && it.length() == update?.size } == true
+
+    private fun UpdateState.withoutStaleFile(): UpdateState =
+        if (file == null || busy || hasCachedBytes()) this else copy(
+            file = null, phase = if (update != null) UpdatePhase.AVAILABLE else UpdatePhase.IDLE,
+            percent = 0, message = "The cached APK is no longer available. Download the update again.")
+
+    fun refreshCache() { state.update { it.withoutStaleFile() } }
+
+    fun readyArtifact(): Pair<java.io.File, AppUpdate>? {
+        refreshCache()
+        val current = state.value
+        if (current.phase != UpdatePhase.READY) return null
+        return (current.file ?: return null) to (current.update ?: return null)
+    }
+
+    fun rejectCachedArtifact(file: java.io.File, update: AppUpdate) {
+        state.update { if (it.phase == UpdatePhase.READY && it.file == file && update.sameArtifact(it.update))
+            it.copy(file = null, phase = UpdatePhase.AVAILABLE, percent = 0,
+                message = "The cached APK is missing or no longer valid. Download the update again.")
+            else it }
+    }
+
     fun check(manual: Boolean = false) {
+        refreshCache()
         val old = state.value
         if (old.checking || old.downloading) return
         if (!manual && (old.file != null || !backend.automaticCheckAllowed() || monotonic() - lastCheck < 30_000)) return
@@ -38,7 +62,7 @@ internal class UpdateOperations(
                 val update = backend.check()
                 if (generation.get() != token) return@launch
                 backend.recordSuccess()
-                val ready = old.file?.takeIf { update?.sameArtifact(old.update) == true }
+                val ready = old.file?.takeIf { update?.sameArtifact(old.update) == true && old.hasCachedBytes() }
                 state.update { current -> current.copy(update = update, file = ready, percent = if (ready == null) 0 else 100,
                     phase = if (ready != null) UpdatePhase.READY else if (update != null) UpdatePhase.AVAILABLE else UpdatePhase.IDLE,
                     show = current.show || manual && update != null,
@@ -48,9 +72,12 @@ internal class UpdateOperations(
                     download(true)
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
-                if (generation.get() == token) state.update { current -> current.copy(
-                    phase = if (old.file != null) UpdatePhase.READY else UpdatePhase.FAILED,
-                    message = "Couldn't check for updates. ${error.message.orEmpty()}") }
+                if (generation.get() == token) state.update { current ->
+                    val ready = current.hasCachedBytes()
+                    current.copy(file = current.file.takeIf { ready }, percent = if (ready) 100 else 0,
+                        phase = if (ready) UpdatePhase.READY else UpdatePhase.FAILED,
+                        message = "Couldn't check for updates. ${error.message.orEmpty()}")
+                }
             }
         }
     }
@@ -60,10 +87,11 @@ internal class UpdateOperations(
         generation.incrementAndGet()
         checkJob?.cancel()
         state.update { it.copy(phase = if (it.file != null) UpdatePhase.READY else if (it.update != null) UpdatePhase.AVAILABLE else UpdatePhase.IDLE,
-            message = "Update check canceled. You can retry manually.") }
+            message = "Update check canceled. You can retry manually.").withoutStaleFile() }
     }
 
     fun download(unmeteredOnly: Boolean = false) {
+        refreshCache()
         val current = state.value
         val update = current.update ?: return
         if (current.checking || current.downloading || current.file != null) return
@@ -97,7 +125,7 @@ internal class UpdateOperations(
     }
     fun snooze() { backend.snooze(); state.update { it.copy(show = false, snoozedUntil = backend.snoozedUntil()) } }
     fun dismiss() { state.update { it.copy(show = false) } }
-    fun show() { state.update { it.copy(show = true) } }
+    fun show() { state.update { it.withoutStaleFile().copy(show = true) } }
     fun message(text: String) { state.update { it.copy(message = text) } }
     fun close() { generation.incrementAndGet(); checkJob?.cancel(); downloadJob?.cancel() }
 }

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -16,18 +17,36 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.komori.data.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 
 /** Visible verification, exact source hosts and real native-access feedback. */
 class SourceVerificationActivity : Activity() {
     private var browser: WebView? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val key = intent.getStringExtra("source").orEmpty()
         val origin = sourceOrigins[key] ?: run { finish(); return }
         val app = application as KomoriApp
+        scope.launch {
+            try {
+                app.settings.flow.collect { settings ->
+                    if (!SourceConsentPolicy.canUseSourceTools(key, settings)) {
+                        browser?.stopLoading()
+                        finish()
+                    } else if (browser == null && !isFinishing) {
+                        openVerification(app, key, origin)
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { finish() }
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun openVerification(app: KomoriApp, key: String, origin: String) {
         val ink = android.graphics.Color.BLACK
         val paper = android.graphics.Color.rgb(242, 246, 239)
         val lime = android.graphics.Color.rgb(213, 250, 57)
@@ -59,6 +78,33 @@ class SourceVerificationActivity : Activity() {
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                 !allowsVerificationNavigation(key, request.url.toString(), request.isForMainFrame)
+
+            // shouldOverrideUrlLoading is not called for form POSTs. Interception sees the
+            // initial request; page lifecycle checks also cover redirect/commit callbacks.
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                if (request.isForMainFrame && !allowsVerificationNavigation(key, request.url.toString(), true))
+                    WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+                else null
+
+            private fun checkMainFrame(view: WebView, url: String) {
+                if (!allowsVerificationNavigation(key, url, true)) {
+                    view.stopLoading()
+                    view.visibility = android.view.View.INVISIBLE
+                    finish()
+                }
+            }
+
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                checkMainFrame(view, url)
+            }
+
+            override fun onPageCommitVisible(view: WebView, url: String) {
+                checkMainFrame(view, url)
+            }
+
+            override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
+                handler.cancel()
+            }
         }
         fun action(label: String, primary: Boolean = false, block: (Button) -> Unit): Button = Button(this).apply {
             text = label; isAllCaps = false
@@ -73,6 +119,7 @@ class SourceVerificationActivity : Activity() {
             status.text = "Checking ${sourceNames[key]} through the app's native client…"
             scope.launch {
                 try {
+                    if (!SourceConsentPolicy.canUseSourceTools(key, app.settings.flow.first())) { finish(); return@launch }
                     CookieManager.getInstance().flush()
                     val result = app.source.browse(key, "", 1, BrowseFilter(), null)
                     if (result.titles.isEmpty()) throw ContentFailure("The source responded, but no titles were parsed. Native catalog access is not confirmed.")
@@ -91,13 +138,18 @@ class SourceVerificationActivity : Activity() {
         val resets = LinearLayout(this)
         resets.addView(action("Reset this source") { button ->
             android.app.AlertDialog.Builder(this).setTitle("Reset ${sourceNames[key]}?")
-                .setMessage("Clear this source's used cookies and site storage. Other sources are kept. Clear all sessions remains available if access still fails.")
+                .setMessage("Clear known cookies and site storage for this origin and its aliases. Sources sharing the origin share the reset. Some cookies may remain; use Clear all sessions if needed.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Reset") { _, _ ->
                     button.isEnabled = false
                     scope.launch {
                         try {
-                            web.stopLoading(); app.sessions.resetSource(key); web.clearHistory()
-                            app.sessions.prepareVerification(key); web.loadUrl(origin)
+                            web.stopLoading()
+                            app.sessions.resetSource(key)
+                            if (!isActive || isFinishing || isDestroyed) return@launch
+                            web.clearHistory()
+                            app.sessions.prepareVerification(key)
+                            if (!isActive || isFinishing || isDestroyed) return@launch
+                            web.loadUrl(origin)
                             status.text = "Source session reset. Complete verification, then test native access."
                         } catch (e: CancellationException) { throw e }
                         catch (e: Exception) { status.text = connectionMessage(e) }
@@ -107,16 +159,18 @@ class SourceVerificationActivity : Activity() {
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         resets.addView(action("Clear all sessions") {
             android.app.AlertDialog.Builder(this).setTitle("Clear all source sessions?")
-                .setMessage("All source browser sessions and site storage will be cleared. Library, follows, downloads and progress are kept.")
+                .setMessage("Clear stored source cookies and site storage. Pages still loading may recreate cookies. Library, follows, downloads and progress are kept.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Clear all") { _, _ ->
                     web.stopLoading()
-                    CookieManager.getInstance().removeAllCookies {
-                        CookieManager.getInstance().flush(); web.clearCache(true)
-                        android.webkit.WebStorage.getInstance().deleteAllData()
-                        scope.launch {
+                    scope.launch {
+                        try {
+                            app.sessions.resetAll()
+                            if (isFinishing || isDestroyed) return@launch
+                            web.clearCache(true)
                             app.sessions.prepareVerification(key)
                             if (!isFinishing && !isDestroyed) web.loadUrl(origin)
-                        }
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { status.text = connectionMessage(e) }
                     }
                 }.show()
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -127,12 +181,12 @@ class SourceVerificationActivity : Activity() {
         scope.launch {
             app.sessions.prepareVerification(key)
             if (isFinishing || isDestroyed) return@launch
-            if (savedInstanceState == null || web.restoreState(savedInstanceState) == null) web.loadUrl(origin)
+            // Start from a known URL instead of replaying a WebView history entry or form.
+            web.loadUrl(origin)
         }
     }
 
-    override fun onSaveInstanceState(outState: Bundle) { browser?.saveState(outState); super.onSaveInstanceState(outState) }
-    override fun onPause() { CookieManager.getInstance().flush(); browser?.onPause(); super.onPause() }
+    override fun onPause() { browser?.let { CookieManager.getInstance().flush(); it.onPause() }; super.onPause() }
     override fun onResume() { super.onResume(); browser?.onResume() }
     override fun onDestroy() {
         scope.cancel()

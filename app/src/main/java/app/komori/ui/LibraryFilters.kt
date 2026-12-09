@@ -63,6 +63,34 @@ internal fun librarySourceKeys(titles: List<Manga>): List<String> =
 internal fun downloadedMangaIds(downloads: List<app.komori.data.Download>): Set<String> =
     downloads.filter { it.done > 0 }.map { it.mangaId }.toSet()
 
+internal enum class LibraryCollection(val label: String) {
+    SAVED("Saved"), LIKED("Liked"), HISTORY("History"), DOWNLOADED("Downloaded");
+
+    companion object {
+        fun fromRoute(route: String) = entries.firstOrNull { route == "collection:${it.label}" } ?: SAVED
+    }
+}
+
+internal fun collectionTitles(
+    collection: LibraryCollection,
+    ownedTitles: List<Manga>,
+    shelf: List<Shelf>,
+    downloadedIds: Set<String>,
+    titlesById: Map<String, Manga>,
+): List<Manga> {
+    // Download ownership does not require a Shelf row, let alone a Saved flag.
+    if (collection == LibraryCollection.DOWNLOADED) return ownedTitles.filter { it.id in downloadedIds }
+    return shelf.mapNotNull {
+        val included = when (collection) {
+            LibraryCollection.SAVED -> it.saved
+            LibraryCollection.LIKED -> it.liked
+            LibraryCollection.HISTORY -> it.lastRelease != null
+            LibraryCollection.DOWNLOADED -> false
+        }
+        if (included) titlesById[it.mangaId] else null
+    }
+}
+
 internal fun filterLibraryTitles(
     titles: List<Manga>,
     shelfById: Map<String, Shelf>,
@@ -73,7 +101,7 @@ internal fun filterLibraryTitles(
 ): List<Manga> = titles.filter { title ->
     val shelf = shelfById[title.id]
     val categories = categoriesByTitle[title.id].orEmpty()
-    val unread = counts[title.id]?.unread ?: 0
+    val chapters = counts[title.id]
     val downloadMatches = when (filters.download) {
         LibraryDownloadFilter.ALL -> true
         LibraryDownloadFilter.DOWNLOADED -> title.id in downloadedIds
@@ -81,8 +109,8 @@ internal fun filterLibraryTitles(
     }
     val readMatches = when (filters.read) {
         LibraryReadFilter.ALL -> true
-        LibraryReadFilter.UNREAD -> unread > 0
-        LibraryReadFilter.READ -> unread == 0
+        LibraryReadFilter.UNREAD -> chapters != null && chapters.unread > 0
+        LibraryReadFilter.READ -> chapters != null && chapters.total > 0 && chapters.unread == 0
     }
     downloadMatches &&
         readMatches &&

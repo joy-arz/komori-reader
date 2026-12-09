@@ -8,6 +8,7 @@ import android.view.ScaleGestureDetector
 import android.widget.FrameLayout
 import android.widget.ImageView
 import coil.imageLoader
+import coil.request.CachePolicy
 import coil.request.Disposable
 import coil.request.ImageRequest
 import java.io.File
@@ -66,13 +67,14 @@ internal class AnimatedReaderView(context: Context) : FrameLayout(context) {
         }
 
     })
-    fun load(file: File, error: () -> Unit) {
+    fun load(file: File, success: () -> Unit = {}, error: () -> Unit) {
         request?.dispose()
         request = context.imageLoader.enqueue(ImageRequest.Builder(context).data(file)
-            .size(1024, 2048).allowHardware(false)
+            .size(1024, 2048).allowHardware(false).memoryCachePolicy(CachePolicy.DISABLED)
             .target(onSuccess = { drawable: Drawable ->
                 image.setImageDrawable(drawable)
                 if (windowVisibility == VISIBLE) (drawable as? android.graphics.drawable.Animatable)?.start()
+                success()
             }, onError = { error() }).build())
     }
     override fun onWindowVisibilityChanged(visibility: Int) {

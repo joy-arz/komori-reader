@@ -50,7 +50,10 @@ class AuthorCatalog(
         require((sort == AuthorSort.POPULAR) == (order == AuthorSort.POPULAR)) {
             "Changing source ranking requires a new catalog."
         }
-        sort = order
+        if (sort != order) {
+            sort = order
+            publishedItems = null
+        }
     }
 
     private val requests = Semaphore(2)
@@ -94,29 +97,57 @@ class AuthorCatalog(
             pending.filter { it.id in known }.forEach { owners.getOrPut(id) { mutableSetOf() }.add(it) }
             if (known.isNotEmpty()) waitingOwners.remove(id)
         }
-        if (owners[id].orEmpty().isNotEmpty()) { titles[id] = title; resolved += id }
+        if (owners[id].orEmpty().isNotEmpty()) {
+            titles[id] = title
+            resolved += id
+            invalidateItem(id)
+        }
         if (id !in waitingOwners) incomplete.remove(id)
     }
 
     private val ranks = mutableMapOf<String, Int>()
     private val owners = mutableMapOf<String, MutableSet<Creator>>()
 
-    private fun owner(id: String) =
-        owners[id].orEmpty().minOfOrNull { it.name.lowercase(Locale.ROOT) }.orEmpty()
+    private data class CatalogItem(val title: Manga, val titleKey: String, val ownerKey: String)
+
+    private val projections = mutableMapOf<String, CatalogItem?>()
+    private var publishedItems: List<Manga>? = null
+
+    private fun invalidateItem(id: String) {
+        projections.remove(id)
+        publishedItems = null
+    }
+
+    private fun item(title: Manga): CatalogItem? {
+        val id = title.id
+        // Cache excluded items too; invalidate if a later page adds an owner or detailed metadata.
+        if (id in projections) return projections[id]
+        val titleOwners = owners[id].orEmpty()
+        val projected = if ((!filter.needsMetadata || id in resolved) && filter.matches(title, titleOwners)) {
+            CatalogItem(
+                title,
+                title.title.lowercase(Locale.ROOT),
+                titleOwners.minOfOrNull { it.name.lowercase(Locale.ROOT) }.orEmpty(),
+            )
+        } else null
+        projections[id] = projected
+        return projected
+    }
 
     val items: List<Manga>
         get() {
-            val alphabetical = compareBy<Manga> { it.title.lowercase(Locale.ROOT) }.thenBy { it.id }
+            publishedItems?.let { return it }
+            val alphabetical = compareBy<CatalogItem> { it.titleKey }.thenBy { it.title.id }
             val ordering =
                 when (sort) {
                     AuthorSort.ALPHABETICAL -> alphabetical
-                    AuthorSort.AUTHOR -> compareBy<Manga> { owner(it.id) }.then(alphabetical)
+                    AuthorSort.AUTHOR -> compareBy<CatalogItem> { it.ownerKey }.then(alphabetical)
                     else ->
-                        compareBy<Manga> { ranks[it.id] ?: Int.MAX_VALUE }
-                            .thenBy { owner(it.id) }
+                        compareBy<CatalogItem> { ranks[it.title.id] ?: Int.MAX_VALUE }
+                            .thenBy { it.ownerKey }
                             .then(alphabetical)
                 }
-            return titles.values.filter { (!filter.needsMetadata || it.id in resolved) && filter.matches(it, owners[it.id].orEmpty()) }.sortedWith(ordering)
+            return titles.values.mapNotNull(::item).sortedWith(ordering).map { it.title }.also { publishedItems = it }
         }
 
     val hasMore: Boolean
@@ -150,10 +181,17 @@ class AuthorCatalog(
                 val fresh = result.paginationIds.any { it !in cursor.paginationIds }
                 cursor.paginationIds.addAll(result.paginationIds)
                 result.orderingIds.distinct().forEach { id ->
-                    if (cursor.seen.add(id)) ranks[id] = minOf(ranks[id] ?: Int.MAX_VALUE, cursor.rank++)
+                    if (cursor.seen.add(id)) {
+                        val rank = cursor.rank++
+                        if (rank < (ranks[id] ?: Int.MAX_VALUE)) {
+                            ranks[id] = rank
+                            if (id in titles) publishedItems = null
+                        }
+                    }
                 }
                 result.titles.forEach {
-                    owners.getOrPut(it.id) { mutableSetOf() }.add(cursor.creator)
+                    val ownerAdded = owners.getOrPut(it.id) { mutableSetOf() }.add(cursor.creator)
+                    if (ownerAdded || titles[it.id] != it && it.id !in resolved) invalidateItem(it.id)
                     if (filter.needsMetadata) {
                         val detail = details[it.id]
                         if (detail != null) acceptMetadata(it.id, detail)

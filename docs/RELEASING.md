@@ -4,14 +4,14 @@
 
 1. Merge a passing change to `main`.
 2. Create and push a new immutable version tag: `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-alpha.N`.
-3. `Release APK` runs JVM tests and release lint, assembles a shrunk signed APK and verifies its signature. Before publishing, it requires successful `Android checks` and `Android device checks` for the exact tagged commit. The tagged commit must have been pushed to `main` first so those workflows exist. Signing/building can run alongside device checks; failed, cancelled or missing checks block publication. The gate waits up to 20 minutes for pending checks. Published assets include the APK, `SHA256SUMS.txt` and `update.json`.
-4. Download and install on a test device. Android signing identity must match previous releases to update in place.
+3. `Release APK` resolves the immutable tag and requires it to belong to `main`, with successful `Android checks` and `Android device checks` for that exact `main` push. The Gradle build runs without signing secrets.
+4. A separate job signs the shrunk APK with the existing key and verifies its signer and identity. The exact candidate must upgrade the current stable APK on API 26 and 36 before publication. Published assets include the APK, `SHA256SUMS.txt` and `update.json`.
 
 The release version name comes from the tag. Version code is `100 + github.run_number`, monotonically increasing within the release workflow. Keep that workflow identity and never reset version codes when changing build infrastructure.
 
 The workflow intentionally fails if signing secrets are missing; it never substitutes a debug key. For a failed publication after an existing release was created, inspect the existing release and assets before rerunning. Published version tags must not be moved.
 
-If GitHub reports a workflow aggregate as running after its job completed, do not move the release tag or bypass the gate. Dispatch `android.yml` on the exact immutable tag, wait for its successful run, then retry the failed release job after checking existing assets. This resolved the 0.8.0 aggregate-status inconsistency.
+If a check fails or stops reporting a terminal state, inspect and rerun the original `main` push workflow. Tag dispatches, pull-request checks, and checks on another commit do not satisfy the release gate. Do not move a published tag or bypass acceptance.
 
 Signed-upgrade diagnostics must be captured inside the live emulator action. `scripts/run_signed_upgrade.sh` bounds individual diagnostic commands and preserves the acceptance script's exit code before emulator shutdown.
 
@@ -22,7 +22,7 @@ Signed-upgrade diagnostics must be captured inside the live emulator action. `sc
 - `ANDROID_KEY_ALIAS`
 - `ANDROID_KEY_PASSWORD`
 
-The release job decodes the keystore into runner temporary storage and removes it in an always-run cleanup step. The key is never uploaded as an artifact.
+The signing job decodes the keystore into temporary storage and cleans it up. The key is never uploaded as an artifact. Repository-side protection is also necessary: move production signing secrets to a restricted, reviewed environment, protect version tags, and restrict writes to `main`. The workflow alone cannot enforce those controls for other workflow revisions.
 
 ## Owner backup
 
@@ -46,7 +46,7 @@ Commits use the repository owner's configured Git identity. No generated co-auth
 
 ## JVM keytool automation
 
-`scripts/sign_release.py` uses the JDK's `keytool` to validate the release identity before every local build. Gradle's Android signing configuration signs the APK; `keytool` manages the keystore, rather than signing APK files itself. CI now also validates the keystore and alias with `keytool` before assembling, then verifies the produced APK with `apksigner`.
+`scripts/sign_release.py` uses the JDK's `keytool` to validate the release identity before every local build. Gradle's Android signing configuration signs local release APKs. CI instead signs the unsigned, aligned Gradle artifact in the isolated signing job and verifies it with `apksigner` against the pinned production fingerprint.
 
 ```sh
 export JAVA_HOME=/path/to/jdk-17-or-newer

@@ -349,8 +349,13 @@ internal fun SettingsScreen(vm: ReaderViewModel, settings: Settings) {
                         }
                     }
                     item {
-                        Text("Chapter language", Modifier.padding(top = ShelfSpacing.Medium),
+                        Text("Default MangaDex chapter language", Modifier.padding(top = ShelfSpacing.Medium),
                             style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Title-specific choices can override this default. Other sources use their own available languages.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         var languageDialog by remember { mutableStateOf(false) }
                         TextButton(onClick = { languageDialog = true }) {
                             Text(languageName(settings.language))
@@ -369,7 +374,7 @@ internal fun SettingsScreen(vm: ReaderViewModel, settings: Settings) {
                     item {
                         SettingsToggle(
                             "Alphabetical library",
-                            "Off sorts your shelf by last activity",
+                            "Off keeps activity order in Saved, Liked and History, and the default title order elsewhere",
                             settings.libraryAlphabetical,
                         ) {
                             vm.setting("libraryAlphabetical", it)

@@ -41,6 +41,63 @@ class StreamingReaderPositionTest {
 
     @Test fun delayedShortPageDoesNotSkipIntoFollowingPages() = delayedShortPage(1)
 
+    @Test fun tallAnimationRestoresWithinItsSingleOfflineItem() = runBlocking<Unit> {
+        val instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+        val app = compose.activity.application as KomoriApp
+        val id = "animated-position-${UUID.randomUUID()}"
+        val chapter = Release(id, "$id-title", "1", null, "", "en", emptyList(), "", 2, local = true)
+        val previous = app.settings.flow.first()
+        val client = OkHttpClient.Builder().addInterceptor { throw AssertionError("Offline restore must not use the network") }.build()
+        val vm = withContext(Dispatchers.Main) { ReaderViewModel(app, Sources(client, client)) }
+        val list = LazyListState()
+        try {
+            app.settings.set("resume", true)
+            app.settings.set("continuousChapters", false)
+            val animation = instrumentation.context.assets.open("images/animated.gif").use { it.readBytes() }
+            // GIF frames can be smaller than the logical canvas. Enlarge that canvas
+            // to exercise an animated item extending beyond several nominal strips.
+            animation[6] = 400.toByte()
+            animation[7] = (400 shr 8).toByte()
+            animation[8] = 3200.toByte()
+            animation[9] = (3200 shr 8).toByte()
+            chapterDirectory(app, id).mkdirs()
+            val file = pageFile(app, id, 0).apply { writeBytes(animation) }
+            val info = checkNotNull(ImageFormats.info(file))
+            assertTrue(info.canAnimate)
+            assertEquals(3200, info.height)
+            pageFile(app, id, 1).writeBytes(image(800))
+            app.dao.putDownload(Download(id, chapter.mangaId, chapter.label, 2, 2, "Complete"))
+            app.dao.putProgress(Progress(id, chapter.mangaId, chapter.key, 0, false, .6f))
+            withTimeout(5000) { vm.settings.first { it.resume && !it.continuousChapters } }
+            compose.runOnUiThread { vm.read(chapter) }
+            compose.waitUntil(5000) { vm.readerReady.value }
+            compose.runOnUiThread {
+                compose.activity.setContent { MaterialTheme {
+                    Box(Modifier.width(300.dp).height(400.dp)) { WebtoonReader(vm, chapter, state = list) }
+                } }
+            }
+            compose.waitUntil(5000) {
+                list.layoutInfo.visibleItemsInfo.firstOrNull()?.let {
+                    it.key == "$id|0|0" && it.offset < 0 &&
+                        kotlin.math.abs((-it.offset).toFloat() / it.size - .6f) <= .002f
+                } == true
+            }
+            assertEquals("Previous row, animated item, one static page and end row", 4, list.layoutInfo.totalItemsCount)
+        } finally {
+            compose.runOnUiThread { compose.activity.setContent {}; vm.closeReader(); vm.viewModelScope.cancel() }
+            vm.viewModelScope.coroutineContext[Job]?.join()
+            app.settings.set("resume", previous.resume)
+            app.settings.set("continuousChapters", previous.continuousChapters)
+            chapterDirectory(app, id).deleteRecursively()
+            app.dao.removeDownload(id)
+            for (table in listOf("progress", "shelf")) app.database.openHelper.writableDatabase.execSQL(
+                "DELETE FROM $table WHERE mangaId = ?", arrayOf(chapter.mangaId),
+            )
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+    }
+
     @Test fun delayedShortLastPageDoesNotSkipIntoNextChapter() = delayedShortPage(3)
 
     @Test fun delayedTallPageKeepsExistingPixelOffset() = delayedShortPage(1, 1800)

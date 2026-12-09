@@ -5,7 +5,6 @@ package app.komori.ui
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -49,7 +48,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.komori.domain.ReaderContinuity
 import app.komori.domain.ReadingMode
 import app.komori.domain.Release
-import com.davemorrissey.labs.subscaleview.ImageSource
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 
 private data class ReaderSaveTarget(val chapter: Release, val page: Int)
@@ -60,6 +58,7 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
     val page by vm.readerPage.collectAsStateWithLifecycle()
     val count by vm.pageCount.collectAsStateWithLifecycle()
     val file by vm.readerFile.collectAsStateWithLifecycle()
+    val session by vm.readerSession.collectAsStateWithLifecycle()
     val error by vm.readerError.collectAsStateWithLifecycle()
     val retryAllowed by vm.readerRetryAllowed.collectAsStateWithLifecycle()
     val retryAt by vm.readerRetryAt.collectAsStateWithLifecycle()
@@ -160,8 +159,10 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
                     onSettings = { options = true },
                 )
             if (mode == ReadingMode.WEBTOON && ready) {
-                WebtoonReader(vm, chapter, Modifier.weight(1f).graphicsLayer(alpha = 1f - settings.dim / 100f), onTap = { controls = !controls }, controlBounds = { viewportBounds },
-                    onLongPressPage = { release, page -> requestImageSave(ReaderSaveTarget(release, page)) })
+                key(session) {
+                    WebtoonReader(vm, chapter, Modifier.weight(1f).graphicsLayer(alpha = 1f - settings.dim / 100f), onTap = { controls = !controls }, controlBounds = { viewportBounds },
+                        onLongPressPage = { release, page -> requestImageSave(ReaderSaveTarget(release, page)) })
+                }
             } else
                 Box(
                     Modifier.weight(1f).fillMaxWidth().then(
@@ -185,22 +186,35 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
                             ) { Text("Retry") }
                         }
                     else if (file == null) CircularProgressIndicator()
-                    else
-                        key(file!!.path) {
-                            val animated by produceState<Boolean?>(null, file) {
+                    else {
+                        val renderFile = file!!
+                        key(session, chapter.id, page, renderFile.path) {
+                            fun currentImage() = vm.readerSession.value == session &&
+                                vm.readerPage.value == page && vm.readerFile.value === renderFile
+                            fun reportRendered() {
+                                if (currentImage()) vm.completeRenderedPage(chapter, page, session)
+                            }
+                            fun reportFailure(message: String) {
+                                if (!currentImage()) return
+                                vm.readerRetryAllowed.value = false
+                                vm.readerSourceAction.value = false
+                                vm.readerRetryAt.value = 0L
+                                vm.readerError.value = message
+                            }
+                            val animated by produceState<Boolean?>(null, renderFile) {
                                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    file?.let { app.komori.data.ImageFormats.info(it)?.canAnimate } == true
+                                    app.komori.data.ImageFormats.info(renderFile)?.canAnimate == true
                                 }
                             }
                             if (animated == null) CircularProgressIndicator()
                             else if (animated == true) AndroidView(
                                 factory = { context -> AnimatedReaderView(context).apply {
-                                    load(file!!) {
-                                        vm.readerRetryAllowed.value = false
-                                        vm.readerSourceAction.value = false
-                                        vm.readerRetryAt.value = 0L
-                                        vm.readerError.value = "Could not decode this animation. Retry this page."
-                                    }
+                                    load(renderFile,
+                                        success = ::reportRendered,
+                                        error = {
+                                            reportFailure("Could not decode this animation. Retry this page.")
+                                        },
+                                    )
                                 } },
                                 update = { image ->
                                     image.onReaderTap = { x, y ->
@@ -221,52 +235,59 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
                                     }
                                 }, modifier = Modifier.fillMaxSize().clipToBounds().graphicsLayer(alpha = 1f - settings.dim / 100f),
                                 onReset = null, onRelease = { it.release() },
-                            ) else
-                            AndroidView(
-                                factory = { context ->
-                                    ReaderImageView(context).apply {
-                                        setMinimumScaleType(
-                                            SubsamplingScaleImageView.SCALE_TYPE_CENTER_INSIDE
-                                        )
-                                        setMaxScale(5f)
-                                        setImage(ImageSource.uri(Uri.fromFile(file)))
-                                        setOnImageEventListener(
-                                            object :
-                                                SubsamplingScaleImageView.DefaultOnImageEventListener() {
-                                                override fun onImageLoadError(e: Exception) {
-                                                    vm.readerRetryAllowed.value = false
-                                                    vm.readerSourceAction.value = false
-                                                    vm.readerRetryAt.value = 0L
-                                                    vm.readerError.value =
-                                                        "Could not decode this page. Retry or use another release."
-                                                }
-                                            }
-                                        )
-                                    }
-                                },
-                                update = { image ->
-                                    image.onReaderTap = { x, y ->
-                                        val delta = mode.tapDelta(x)
-                                        if (delta != null) navigate(delta)
-                                        else {
-                                            val viewport = viewportBounds
-                                            val origin = IntArray(2)
-                                            image.getLocationInWindow(origin)
-                                            val screenX = viewport?.takeIf { it.width > 0f }?.let { (origin[0] + x * image.width - it.left) / it.width } ?: x
-                                            val screenY = viewport?.takeIf { it.height > 0f }?.let { (origin[1] + y * image.height - it.top) / it.height } ?: y
-                                            if (ReaderTapZones.isControlTap(screenX, screenY)) controls = !controls
+                            ) else {
+                                var resetZoom by remember { mutableStateOf<(() -> Unit)?>(null) }
+                                AndroidView(
+                                    factory = { context ->
+                                        ReaderImageView(context).apply {
+                                            setMinimumScaleType(SubsamplingScaleImageView.SCALE_TYPE_CENTER_INSIDE)
+                                            setMaxScale(5f)
+                                            showPage(
+                                                renderFile,
+                                                onRendered = ::reportRendered,
+                                                onBaseFailure = {
+                                                    reportFailure("Could not decode this page. Retry or use another release.")
+                                                },
+                                                onDetailFailure = {
+                                                    if (currentImage()) resetZoom = {
+                                                        resetScaleAndCenter()
+                                                        resetZoom = null
+                                                    }
+                                                },
+                                            )
                                         }
-                                    }
-                                    image.onReaderSwipe = { navigate(mode.swipeDelta(it)) }
-                                    image.onReaderLongPress = { _, _ ->
-                                        requestImageSave(ReaderSaveTarget(chapter, page))
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize().clipToBounds().graphicsLayer(alpha = 1f - settings.dim / 100f),
-                                onReset = null,
-                                onRelease = { it.recycle() },
-                            )
+                                    },
+                                    update = { image ->
+                                        image.onReaderTap = { x, y ->
+                                            val delta = mode.tapDelta(x)
+                                            if (delta != null) navigate(delta)
+                                            else {
+                                                val viewport = viewportBounds
+                                                val origin = IntArray(2)
+                                                image.getLocationInWindow(origin)
+                                                val screenX = viewport?.takeIf { it.width > 0f }?.let { (origin[0] + x * image.width - it.left) / it.width } ?: x
+                                                val screenY = viewport?.takeIf { it.height > 0f }?.let { (origin[1] + y * image.height - it.top) / it.height } ?: y
+                                                if (ReaderTapZones.isControlTap(screenX, screenY)) controls = !controls
+                                            }
+                                        }
+                                        image.onReaderSwipe = { navigate(mode.swipeDelta(it)) }
+                                        image.onReaderLongPress = { _, _ ->
+                                            requestImageSave(ReaderSaveTarget(chapter, page))
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize().clipToBounds().graphicsLayer(alpha = 1f - settings.dim / 100f),
+                                    onReset = null,
+                                    onRelease = { it.setOnImageEventListener(null); it.recycle() },
+                                )
+                                resetZoom?.let { reset ->
+                                    TextButton(
+                                        onClick = reset,
+                                        modifier = Modifier.align(Alignment.TopEnd).background(Color.Black.copy(alpha = .9f)),
+                                    ) { Text("Zoom detail unavailable · Reset zoom", color = Color.White) }
+                                }
+                            }
                         }
+                    }
                 }
             if (controls) {
                 ReaderFooter(
@@ -343,7 +364,7 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
             text = { Text(ReaderContinuity.gap(chapter, next).orEmpty()) },
             confirmButton = {
                 TextButton(
-                    onClick = { vm.readerGapTarget.value = null; vm.finishChapter() },
+                    onClick = { vm.readerGapTarget.value = null; vm.finishChapter(allowGap = true) },
                     modifier = Modifier.heightIn(min = ShelfSpacing.Target),
                 ) { Text("Continue") }
             },

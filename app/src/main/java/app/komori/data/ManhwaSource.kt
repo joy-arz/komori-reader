@@ -4,9 +4,6 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import okhttp3.ConnectionPool
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -50,6 +47,10 @@ internal fun manhwaImageFallback(url: String, source: String): String? {
 class ManhwaSource(private val key: String, private val base: String, private val client: OkHttpClient) {
     private val com = key == "manhwa18"
     private val titlePath = if (com) "manga" else "webtoon"
+    private val origin = base.toHttpUrl()
+    private fun approved(url: okhttp3.HttpUrl): Boolean =
+        url.scheme == origin.scheme && url.port == origin.port && url.username.isEmpty() && url.password.isEmpty() &&
+            (url.host == origin.host || origin.host in sourceSessionHosts(key) && url.host in sourceSessionHosts(key))
     @Volatile private var knownGenres = comGenres
     private val compatibility by lazy {
         client.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).connectionPool(ConnectionPool()).build()
@@ -59,13 +60,16 @@ class ManhwaSource(private val key: String, private val base: String, private va
         require(path.startsWith('/') && !path.startsWith("//"))
         val target = base + path
         suspend fun fetch(url: String, callClient: OkHttpClient = client): Document {
-            val request = Request.Builder().url(url).header("Referer", "$base/").build()
+            val request = Request.Builder().url(url).header("Referer", "$base/")
+                .tag(SourceRequestContext::class.java, SourceRequestContext(key)).build()
             return callClient.newCall(request).readResponse { response ->
                 if (!response.isSuccessful) throw httpFailure(response, key)
                 if (response.header("cf-mitigated") == "challenge") throw SourceVerificationRequired(key)
+                val location = response.request.url
+                if (!approved(location)) throw ContentFailure("Unexpected ${sourceNames[key]} response origin.")
                 val body = response.body?.source() ?: throw IOException("Empty source response")
                 if (body.request(4L * 1024 * 1024 + 1)) throw ContentFailure("Source page exceeds 4 MB.")
-                Jsoup.parse(body.readUtf8(), url).also {
+                Jsoup.parse(body.readUtf8(), location.toString()).also {
                     if (it.title().contains("Just a moment", true) || it.selectFirst("#cf-error-details") != null)
                         throw SourceVerificationRequired(key)
                 }
@@ -86,8 +90,7 @@ class ManhwaSource(private val key: String, private val base: String, private va
                     throw cancel
                 } catch (retry: Exception) {
                     if (usingCompatibility) compatibilityUntil = 0L
-                    error.addSuppressed(retry)
-                    throw error
+                    throw preferredFailure(error, retry)
                 }
             } else {
                 val alternate = manhwaWwwUrl(target)?.takeIf { error.status == 526 } ?: throw error
@@ -96,13 +99,20 @@ class ManhwaSource(private val key: String, private val base: String, private va
                 } catch (cancel: kotlinx.coroutines.CancellationException) {
                     throw cancel
                 } catch (fallback: Exception) {
-                    error.addSuppressed(fallback)
-                    throw error
+                    throw preferredFailure(error, fallback)
                 }
             }
         }
     }
-    private fun path(url: String): String? = url.toHttpUrlOrNull()?.takeIf { it.host == base.toHttpUrl().host }?.encodedPath
+    private fun preferredFailure(primary: SourceHttpException, alternate: Exception): Exception {
+        val actionable = alternate is SourceVerificationRequired ||
+            alternate is SourceHttpException && alternate.status != primary.status
+        val reported = if (actionable) alternate else primary
+        reported.addSuppressed(if (actionable) primary else alternate)
+        return reported
+    }
+
+    private fun path(url: String): String? = url.toHttpUrlOrNull()?.takeIf(::approved)?.encodedPath
     private fun image(element: Element?): String {
         if (element == null) return ""
         for (attr in listOf("data-src", "data-bg", "src")) {
@@ -150,23 +160,28 @@ class ManhwaSource(private val key: String, private val base: String, private va
         }
         val doc = document(url.toString().removePrefix(base))
         val unfiltered = parseBrowse(doc)
-        var titles = unfiltered.filter { (filter.language.isBlank() || raw(it) == (filter.language == "ko")) &&
+        val titles = unfiltered.filter { (filter.language.isBlank() || raw(it) == (filter.language == "ko")) &&
             (com || filter.category.isBlank() || raw(it) == (filter.category == "raw")) }
-        // This source ignores genre/category/status during text search. Refine the fetched page explicitly.
-        if (!com && (query.isNotBlank() || filter.tags.size > 1 || filter.status.isNotBlank()) && (filter.tags.isNotEmpty() || filter.category.isNotEmpty() || filter.status.isNotEmpty())) {
-            val enriched = mutableListOf<Manga>()
-            for (chunk in titles.chunked(2)) enriched += coroutineScope { chunk.map { async { details(it) } }.awaitAll() }
-            titles = enriched.filter { manga ->
-                val tags = manga.metadata().map { it.id }.toSet()
-                filter.tags.all { it in tags } &&
-                    (filter.category.isEmpty() || raw(manga) == (filter.category == "raw")) &&
-                    (filter.status.isEmpty() || manga.status.equals(filter.status, true))
-            }
-        }
         val more = doc.selectFirst(if (com) ".pagination_wrap a.next" else "#blog-pager li.next a") != null
-        if (!com && query.isNotBlank() && filter.sort == "Title (this page)")
-            titles = titles.sortedBy { it.title.lowercase(java.util.Locale.ROOT) }
-        return BrowsePage(titles, more, unfiltered.map { it.id })
+        val pageResult = BrowsePage(titles, more, unfiltered.map { it.id })
+        // This source ignores genre/category/status during text search. Refine the fetched page explicitly.
+        return refineMetadata(pageResult, filter, query)
+    }
+
+    internal suspend fun refineMetadata(page: BrowsePage, filter: BrowseFilter, query: String): BrowsePage {
+        val refine = !com && (query.isNotBlank() || filter.tags.size > 1 || filter.status.isNotBlank()) &&
+            (filter.tags.isNotEmpty() || filter.status.isNotEmpty())
+        val result = if (refine) refineCatalog(page, ::details) { manga ->
+            val tags = manga.metadata().map { it.id }.toSet()
+            if (filter.tags.isNotEmpty() && tags.isEmpty() || filter.status.isNotEmpty() && manga.status.isEmpty())
+                throw ContentFailure("Filtered title metadata is unavailable.")
+            filter.tags.all { it in tags } && (filter.status.isEmpty() || manga.status.equals(filter.status, true))
+        } else page
+        if (!com && query.isNotBlank() && filter.sort == "Title (this page)") {
+            val sorted = result.titles.sortedBy { it.title.lowercase(java.util.Locale.ROOT) }
+            return result.copy(titles = sorted, orderingIds = (sorted + result.incompleteMetadata).map { it.id })
+        }
+        return result
     }
 
     fun parseBrowse(doc: Document): List<Manga> = doc.select(if (com) ".thumb-item-flow" else ".page-item, .page-item-detail, .home-item, .manga-item").mapNotNull { card ->
@@ -189,6 +204,7 @@ class ManhwaSource(private val key: String, private val base: String, private va
         val tags = if (com) d.select(".series-information a[href*=/genre/]") else d.select(".genres-content a")
         val metadata = JSONArray()
         tags.forEach { a -> path(a.absUrl("href"))?.let { route ->
+            if (!Regex(if (com) "/genre/[^/]+/?" else "/webtoon-genre/[^/]+/?").matches(route) || a.text().isBlank()) return@let
             val id = if (com) knownGenres.firstOrNull { it.name.equals(a.text().trim(), true) }?.id ?: route else route
             metadata.put(JSONObject().put("id", id).put("name", a.text().trim()).put("type", "tag"))
         } }

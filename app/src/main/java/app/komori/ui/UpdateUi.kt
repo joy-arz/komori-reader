@@ -5,33 +5,57 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.komori.BuildConfig
+import app.komori.data.AppUpdate
+import app.komori.data.sameArtifact
+import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @Composable
 fun UpdateDialog(vm: UpdateViewModel = viewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    fun install() {
-        val file = vm.state.value.file ?: return
-        try {
-            context.startActivity(vm.updater.installIntent(file))
-        } catch (_: Exception) {
-            vm.message(
-                "Android could not open the installer. Retry or install the APK from GitHub."
-            )
+    val scope = rememberCoroutineScope()
+    var installing by remember { mutableStateOf(false) }
+    var permissionArtifact by remember { mutableStateOf<Pair<File, AppUpdate>?>(null) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.refreshCache() }
+    fun install(expected: Pair<File, AppUpdate>) {
+        if (installing) return
+        val (file, update) = vm.readyArtifact() ?: return
+        if (expected.first != file || !update.sameArtifact(expected.second)) return
+        installing = true
+        scope.launch {
+            try {
+                val intent = try { vm.updater.installIntent(file, update) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { vm.rejectCachedArtifact(file, update); return@launch }
+                val ready = vm.readyArtifact() ?: return@launch
+                if (ready.first == file && update.sameArtifact(ready.second)) {
+                    try { context.startActivity(intent) }
+                    catch (_: Exception) {
+                        vm.refreshCache()
+                        if (vm.state.value.file == file) vm.message(
+                            "Android could not open the installer. Retry or install the APK from GitHub.")
+                    }
+                }
+            } finally { installing = false }
         }
     }
     val permission =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            if (context.packageManager.canRequestPackageInstalls()) install()
+            val expected = permissionArtifact
+            permissionArtifact = null
+            if (context.packageManager.canRequestPackageInstalls()) expected?.let { install(it) }
             else vm.message("Allow Komori to install updates, then tap Install update again.")
         }
     if (state.show && state.update != null)
@@ -64,17 +88,20 @@ fun UpdateDialog(vm: UpdateViewModel = viewModel()) {
                     TextButton(
                         onClick = {
                             if (state.file == null) vm.download()
-                            else if (context.packageManager.canRequestPackageInstalls()) install()
-                            else
-                                try {
-                                    permission.launch(vm.updater.permissionIntent())
-                                } catch (_: Exception) {
-                                    vm.message(
-                                        "Open Android Settings and allow Komori to install unknown apps."
-                                    )
+                            else vm.readyArtifact()?.let { ready ->
+                                if (context.packageManager.canRequestPackageInstalls()) install(ready)
+                                else {
+                                    try {
+                                        permissionArtifact = ready
+                                        permission.launch(vm.updater.permissionIntent())
+                                    } catch (_: Exception) {
+                                        permissionArtifact = null
+                                        vm.message("Open Android Settings and allow Komori to install unknown apps.")
+                                    }
                                 }
+                            }
                         },
-                        enabled = !state.busy && vm.updater.canDownload,
+                        enabled = !state.busy && !installing && vm.updater.canDownload,
                     ) {
                         Text(if (state.file == null) "Download update" else "Install update")
                     }

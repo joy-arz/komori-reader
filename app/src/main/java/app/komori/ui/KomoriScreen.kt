@@ -140,8 +140,8 @@ fun KomoriScreen(vm: ReaderViewModel) {
                     }
                 }
             else {
-                BackHandler(selected != null || canNavigateBack || tab != 0) {
-                    if (selected != null || canNavigateBack) vm.back() else vm.currentTab.value = 0
+                BackHandler(selected != null || tab != 0) {
+                    if (selected != null || (tab == 1 && canNavigateBack)) vm.back() else vm.currentTab.value = 0
                 }
                 Scaffold(
                     snackbarHost = { SnackbarHost(snackbar) },
@@ -160,6 +160,12 @@ fun KomoriScreen(vm: ReaderViewModel) {
                     },
                 ) { padding ->
                     Column(Modifier.fillMaxSize().padding(padding)) {
+                        if (settings.preferencesUnavailable) Text(
+                            "Settings couldn’t be read. Saved files weren’t changed. Restart Komori to retry.",
+                            Modifier.padding(ShelfSpacing.Medium),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                         UpdateBanner()
                         bulkStatus?.let { status ->
                             Row(
@@ -315,6 +321,7 @@ internal fun MangaCover(
 @Composable
 internal fun VerifySourceButton(vm: ReaderViewModel, source: String) {
     val context = LocalContext.current
+    val settings by vm.settings.collectAsStateWithLifecycle()
     val launcher =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result
             ->
@@ -322,7 +329,7 @@ internal fun VerifySourceButton(vm: ReaderViewModel, source: String) {
                 result.data?.getStringExtra("source")?.let(vm::retrySource)
             }
         }
-    if (source in sourceOrigins)
+    if (source in sourceOrigins && app.komori.data.SourceConsentPolicy.canUseSourceTools(source, settings))
         TextButton(
             onClick = {
                 launcher.launch(
@@ -363,7 +370,6 @@ internal fun Discover(vm: ReaderViewModel) {
 
     var showFilters by remember { mutableStateOf(false) }
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
-    val canNavigateBack by vm.canNavigateBack.collectAsStateWithLifecycle()
     var query by rememberSaveable(activeSource, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(searchQuery, TextRange(searchQuery.length)))
     }
@@ -373,6 +379,7 @@ internal fun Discover(vm: ReaderViewModel) {
         submittedQuery = searchQuery
     }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var draftSearchType by rememberSaveable(activeSource) { mutableStateOf(filter.searchType) }
     var sourceMenu by remember { mutableStateOf(false) }
     var saveSearch by remember { mutableStateOf(false) }
     var showSavedSearches by remember { mutableStateOf(false) }
@@ -382,13 +389,9 @@ internal fun Discover(vm: ReaderViewModel) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val sources = enabledSourceOrder(settings)
-    LaunchedEffect(sources, activeSource, activeCreator) {
-        if (activeSource.isNotEmpty() && activeSource !in sources && activeCreator == null) {
-            sources.firstOrNull()?.let(vm::chooseSource) ?: run {
-                vm.results.value = emptyList(); vm.activeSource.value = ""
-                vm.error.value = "Enable a source in Settings to browse titles."
-            }
-        }
+    val navigationRestored by vm.navigationRestored.collectAsStateWithLifecycle()
+    LaunchedEffect(sources, activeSource, activeCreator, navigationRestored) {
+        if (navigationRestored) vm.ensureDiscoverSource(sources)
     }
     val sourceTabs = rememberLazyListState()
     val discoverLabels = remember(results, library, shelf) {
@@ -421,14 +424,13 @@ internal fun Discover(vm: ReaderViewModel) {
     }
     fun submitSearch() {
         submittedQuery = query.text
-        vm.submitSearch(query.text)
+        vm.submitSearch(query.text, draftSearchType)
         closeSearch()
     }
-    BackHandler(searchExpanded && !canNavigateBack) { closeSearch() }
+    BackHandler(searchExpanded) { closeSearch() }
     LaunchedEffect(searchExpanded) { if (searchExpanded) focusRequester.requestFocus() }
     LaunchedEffect(activeSource) { closeSearch() }
     if (showFilters) SourceFilters(vm, activeSource, filter, tags) { showFilters = false }
-    LaunchedEffect(Unit) { if (activeSource.isEmpty() && !loading) vm.search("", null) }
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = ShelfSpacing.Gutter),
@@ -490,6 +492,7 @@ internal fun Discover(vm: ReaderViewModel) {
                     Modifier.size(ShelfSpacing.Target)
                         .clickable(role = Role.Button) {
                             query = query.copy(selection = TextRange(query.text.length), composition = null)
+                            draftSearchType = filter.searchType
                             searchExpanded = true
                         }
                         .semantics { contentDescription = "Open search" },
@@ -559,8 +562,8 @@ internal fun Discover(vm: ReaderViewModel) {
             ) {
                 sourceSearchTypes(activeSource).forEach { type ->
                     FilterChip(
-                        filter.searchType == type,
-                        { vm.setSearchType(type) },
+                        draftSearchType == type,
+                        { draftSearchType = type },
                         label = { Text(type) },
                     )
                 }
@@ -661,6 +664,8 @@ internal fun Discover(vm: ReaderViewModel) {
                     vm,
                     results,
                     gridState = grid,
+                    selectionScope = "$activeSource|$submittedQuery|$filter|${activeCreator?.id.orEmpty()}",
+                    selectionReady = !loading || results.isNotEmpty(),
                     onOpen = { vm.open(it) },
                     onRead = { vm.open(it, true) },
                     subtitle = { title -> discoverLabels[title.id].orEmpty() },
@@ -693,24 +698,33 @@ internal fun MangaGrid(
     footer: @Composable () -> Unit = {},
     unreadCounts: Map<String, Int> = emptyMap(),
     gridState: LazyGridState = rememberLazyGridState(),
+    selectionScope: String = "",
+    selectionReady: Boolean = true,
+    openActionLabel: String = "Open title details",
+    emptyContent: (@Composable () -> Unit)? = null,
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     var categorySelection by remember { mutableStateOf<List<String>?>(null) }
-    val available = manga.map { it.id }
-    val selection = rememberMultiSelection(available)
+    val available = remember(manga) { manga.map { it.id } }
+    val selection = rememberMultiSelection(available.takeIf { selectionReady }, scope = selectionScope)
+    val selectedIds = remember(selection.ids) { selection.ids.toHashSet() }
+    fun selectedTitles(ids: List<String>): List<Manga> {
+        val wanted = ids.toHashSet()
+        return manga.filter { it.id in wanted }
+    }
     val actions =
         listOf("Save", "Like", "Unlike", "Remove from Library", "Mark completed", "Mark all read", "Mark unread").map { label ->
             BatchAction(label, label == "Remove from Library") { ids ->
-                vm.batchTitles(manga.filter { it.id in ids }, label)
+                vm.batchTitles(selectedTitles(ids), label)
             }
         } +
             listOf(
                 BatchAction("Set libraries") { categorySelection = it },
                 BatchAction("Download all chapters") { ids ->
-                    vm.downloadTitles(manga.filter { it.id in ids }, false)
+                    vm.downloadTitles(selectedTitles(ids), false)
                 },
                 BatchAction("Download unread") { ids ->
-                    vm.downloadTitles(manga.filter { it.id in ids }, true)
+                    vm.downloadTitles(selectedTitles(ids), true)
                 },
                 BatchAction("Delete downloads", true) { ids ->
                     vm.batchDownloads(
@@ -724,6 +738,10 @@ internal fun MangaGrid(
     val gridEdge = if (tightGrid) ShelfSpacing.Medium else ShelfSpacing.Gutter
     Column(Modifier.fillMaxSize()) {
         SelectionBar(selection, available, actions)
+        if (manga.isEmpty() && emptyContent != null) {
+            Box(Modifier.weight(1f)) { emptyContent() }
+            return@Column
+        }
         LazyVerticalGrid(
             GridCells.Adaptive(if (tightGrid) ShelfSpacing.CompactCoverMin else ShelfSpacing.CoverMin),
             state = gridState,
@@ -734,9 +752,12 @@ internal fun MangaGrid(
         ) {
             items(manga, key = { it.id }, contentType = { "manga" }) { title ->
                 val detail = subtitle(title)
-                val selected = title.id in selection.ids
+                val selected = title.id in selectedIds
                 val unread = unreadCounts[title.id] ?: 0
-                Column {
+                Column(if (selection.active) Modifier
+                    .semantics { this.selected = selected }
+                    .combinedClickable(onClickLabel = "Toggle selection", onClick = { selection.toggle(title.id) })
+                else Modifier) {
                     Box {
                         MangaCover(
                             title,
@@ -746,27 +767,17 @@ internal fun MangaGrid(
                                 .clip(MaterialTheme.shapes.extraSmall)
                                 .then(if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.extraSmall) else Modifier)
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .semantics { if (selection.active) this.selected = selected }
-                                .combinedClickable(
-                                    onClickLabel = if (selection.active) "Toggle selection" else "Open title details",
+                                .then(if (selection.active) Modifier else Modifier.combinedClickable(
+                                    onClickLabel = openActionLabel,
                                     onLongClickLabel = "Select title",
                                     onLongClick = { selection.toggle(title.id) },
-                                    onClick = {
-                                        if (selection.active) selection.toggle(title.id)
-                                        else onOpen(title)
-                                    },
-                                ),
+                                    onClick = { onOpen(title) },
+                                )),
                             contentScale = ContentScale.Crop,
                             showSource = !selection.active,
                         )
                         if (selection.active)
-                            Checkbox(
-                                title.id in selection.ids,
-                                { selection.toggle(title.id) },
-                                Modifier.align(Alignment.TopEnd).semantics {
-                                    contentDescription = "Select ${title.title}"
-                                },
-                            )
+                            Checkbox(selected, onCheckedChange = null, Modifier.align(Alignment.TopEnd))
                         else
                             IconButton(
                                 onClick = { onRead(title) },
@@ -783,12 +794,12 @@ internal fun MangaGrid(
                             }
                     }
                     Column(
-                        Modifier.fillMaxWidth().combinedClickable(
-                            onClickLabel = if (selection.active) "Toggle selection" else "Open title details",
+                        Modifier.fillMaxWidth().then(if (selection.active) Modifier else Modifier.combinedClickable(
+                            onClickLabel = openActionLabel,
                             onLongClickLabel = "Select title",
                             onLongClick = { selection.toggle(title.id) },
-                            onClick = { if (selection.active) selection.toggle(title.id) else onOpen(title) },
-                        ).padding(top = ShelfSpacing.Tight, bottom = 2.dp),
+                            onClick = { onOpen(title) },
+                        )).padding(top = ShelfSpacing.Tight, bottom = 2.dp),
                     ) {
                         Text(
                             title.title,

@@ -91,14 +91,17 @@ object ChapterPolicy {
 
     // Chapter number is primary: newer unassigned-volume releases must not jump
     // ahead of chapter 1. Unknown labels stay visible after numbered chapters.
+    private data class SortChapter(val release: Release, val number: BigDecimal?, val volume: BigDecimal?)
+    private val chapterOrder = compareBy<SortChapter> { it.number == null }
+        .thenBy { it.number }
+        .thenBy { it.volume == null }
+        .thenBy { it.volume }
+        .thenBy { it.release.id }
+
     fun readingOrder(releases: List<Release>): List<Release> =
-        releases.sortedWith(
-            compareBy<Release> { it.number?.toBigDecimalOrNull() == null }
-                .thenBy { it.number?.toBigDecimalOrNull() }
-                .thenBy { it.volume?.toBigDecimalOrNull() == null }
-                .thenBy { it.volume?.toBigDecimalOrNull() }
-                .thenBy { it.id }
-        )
+        releases.map { SortChapter(it, it.number?.toBigDecimalOrNull(), it.volume?.toBigDecimalOrNull()) }
+            .sortedWith(chapterOrder)
+            .map { it.release }
 
     /** Fast flings can cross more than one chapter between progress samples. */
     fun completedBetween(releases: List<Release>, fromId: String, toId: String): List<Release> {

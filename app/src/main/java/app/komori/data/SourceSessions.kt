@@ -12,6 +12,10 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 val sourceOrigins =
     linkedMapOf(
@@ -27,6 +31,15 @@ val sourceOrigins =
         "manhwa18" to "https://manhwa18.com",
         "manhwa18cc" to "https://manhwa18.cc",
     )
+
+internal data class SourceRequestContext(val key: String, val image: Boolean = false)
+
+internal fun requestSourceForOrigin(url: HttpUrl): String? =
+    if (!isSecureSourceOrigin(url)) null else sourceOrigins.keys.firstOrNull { url.host in sourceSessionHosts(it) }
+
+private fun requestSource(request: Request): String? =
+    request.tag(SourceRequestContext::class.java)?.key ?: requestSourceForOrigin(request.url) ?:
+        request.header("Referer")?.toHttpUrlOrNull()?.let(::requestSourceForOrigin)
 
 interface SourceCookieStore {
     fun read(url: String): String?
@@ -50,7 +63,7 @@ private fun ageVerificationHost(host: String) = host == "nhentai.net" || host ==
 /** CookieManager applies expiry, domain, path and Secure rules before returning cookies. */
 class SourceCookieJar(private val store: SourceCookieStore) : CookieJar {
     private fun allowed(url: HttpUrl) =
-        url.isHttps && sourceOrigins.keys.any { url.host in sourceSessionHosts(it) }
+        requestSourceForOrigin(url) != null
 
     private fun ageVerification(url: HttpUrl): Cookie? {
         if (!ageVerificationHost(url.host)) return null
@@ -145,6 +158,8 @@ class SourceSessions(context: Context) {
     private val manager = CookieManager.getInstance().apply { setAcceptCookie(true) }
     private val paths = context.getSharedPreferences("source-session-paths", Context.MODE_PRIVATE)
     private val pathLock = Any()
+    private val resetLock = Mutex()
+    private val cookieWrites = SourceCookieEpochs()
 
     private fun rememberPath(url: String) {
         val parsed = url.toHttpUrlOrNull() ?: return
@@ -160,19 +175,19 @@ class SourceSessions(context: Context) {
     }
 
     /** Persists an automatic source acknowledgement before its browser verification page loads. */
-    suspend fun prepareVerification(key: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-        val cookie = sourceVerificationCookie(key) ?: return@withContext
-        val origin = sourceOrigins.getValue(key).trimEnd('/') + "/"
-        kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
-            manager.setCookie(origin, cookie) { if (continuation.isActive) continuation.resume(Unit) }
+    suspend fun prepareVerification(key: String) = resetLock.withLock {
+        withContext(Dispatchers.Main.immediate) {
+            val cookie = sourceVerificationCookie(key) ?: return@withContext
+            val origin = sourceOrigins.getValue(key).trimEnd('/') + "/"
+            suspendCancellableCoroutine<Unit> { continuation ->
+                manager.setCookie(origin, cookie) { if (continuation.isActive) continuation.resume(Unit) }
+            }
+            withContext(Dispatchers.IO) { manager.flush() }
         }
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { manager.flush() }
     }
 
     /** Expires source cookies on root, supported routes and paths used by native requests. */
-    suspend fun resetSource(key: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-        val hosts = sourceSessionHosts(key)
-        require(hosts.isNotEmpty())
+    suspend fun resetSource(key: String) = resetCookies(sourceSessionHosts(key)) { hosts ->
         val deletes = linkedSetOf<Pair<String, String>>()
         for (host in hosts) {
             val candidates = linkedSetOf("/", "/g/", "/gallery/", "/artist/", "/author/", "/search/", "/login/", "/reader/")
@@ -188,18 +203,43 @@ class SourceSessions(context: Context) {
             }
             android.webkit.WebStorage.getInstance().deleteOrigin("https://$host")
         }
-        for ((url, cookie) in deletes) kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
+        for ((url, cookie) in deletes) suspendCancellableCoroutine<Unit> { continuation ->
             manager.setCookie(url, cookie) { if (continuation.isActive) continuation.resume(Unit) }
         }
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { manager.flush() }
-        synchronized(pathLock) { val edit = paths.edit(); hosts.forEach { edit.remove(it) }; edit.apply() }
+    }
+
+    suspend fun resetAll() = resetCookies(sourceOrigins.keys.flatMap(::sourceSessionHosts).toSet()) {
+        suspendCancellableCoroutine<Unit> { continuation ->
+            manager.removeAllCookies { if (continuation.isActive) continuation.resume(Unit) }
+        }
+        android.webkit.WebStorage.getInstance().deleteAllData()
+    }
+
+    private suspend fun resetCookies(hosts: Set<String>, clear: suspend (Set<String>) -> Unit) = resetLock.withLock {
+        require(hosts.isNotEmpty())
+        // Once started, finish the reset even if the calling activity recreates or closes.
+        withContext(Dispatchers.Main.immediate + NonCancellable) {
+            cookieWrites.beginReset(hosts)
+            try {
+                clear(hosts)
+                withContext(Dispatchers.IO) { manager.flush() }
+                synchronized(pathLock) { val edit = paths.edit(); hosts.forEach { edit.remove(it) }; edit.apply() }
+            } finally {
+                cookieWrites.finishReset(hosts)
+            }
+        }
     }
     private val jar =
         SourceCookieJar(
             object : SourceCookieStore {
-                override fun read(url: String): String? { rememberPath(url); return manager.getCookie(url) }
+                override fun read(url: String): String? = cookieWrites.current(url) {
+                    rememberPath(url)
+                    manager.getCookie(url)
+                }
 
-                override fun write(url: String, cookie: String) { rememberPath(url); manager.setCookie(url, cookie) }
+                override fun write(url: String, cookie: String) {
+                    cookieWrites.current(url) { rememberPath(url); manager.setCookie(url, cookie) }
+                }
 
                 override fun flush() = manager.flush()
             }
@@ -210,31 +250,25 @@ class SourceSessions(context: Context) {
             .newBuilder()
             .cookieJar(jar)
             .addInterceptor { chain ->
+                val incoming = chain.request()
+                val source = requestSource(incoming)
+                val explicitContext = incoming.tag(SourceRequestContext::class.java)
                 val request =
-                    chain
-                        .request()
-                        .newBuilder()
-                        .header("User-Agent", chain.request().header("User-Agent") ?: userAgent)
+                    incoming.newBuilder()
+                        .tag(SourceRequestContext::class.java, explicitContext ?: source?.let { SourceRequestContext(it) })
+                        .header("User-Agent", incoming.header("User-Agent") ?: userAgent)
                         .build()
-                SourceCooldowns.check(request)
-                val response = chain.proceed(request)
-                val refererHost = response.request.header("Referer")?.toHttpUrlOrNull()?.host
-                val source =
-                    sourceOrigins.entries
-                        .firstOrNull {
-                            it.value.toHttpUrl().host == response.request.url.host ||
-                                it.value.toHttpUrl().host == refererHost
-                        }
-                        ?.key
+                SourceCooldowns.check(request, source ?: "source")
+                val response = cookieWrites.forCall { chain.proceed(request) }
                 if (source != null && response.header("cf-mitigated") == "challenge") {
                     response.close()
                     throw SourceVerificationRequired(source)
                 }
                 if (source != null && response.code in listOf(401, 403)) {
                     val status = response.code
-                    val origin = sourceOrigins.getValue(source).toHttpUrl().host
                     val host = response.request.url.host
-                    val image = response.request.header("Referer") != null && host != origin && host != "www.$origin"
+                    val image = (explicitContext?.image ?: (response.request.header("Referer") != null)) &&
+                        host !in sourceSessionHosts(source)
                     response.close()
                     throw SourceHttpException(
                         status, source, image = image,
@@ -248,5 +282,38 @@ class SourceSessions(context: Context) {
                 }
                 response
             }
+            .addNetworkInterceptor { chain ->
+                val request = chain.request()
+                SourceCooldowns.check(request, requestSource(request) ?: "source")
+                chain.proceed(request)
+            }
             .build()
+}
+
+/** OkHttp invokes its cookie jar synchronously while its application interceptor is on-stack. */
+internal class SourceCookieEpochs {
+    private val lock = Any()
+    private val generations = mutableMapOf<String, Long>()
+    private val resetting = mutableSetOf<String>()
+    private val callEpoch = ThreadLocal<Map<String, Long>>()
+
+    fun <T> forCall(block: () -> T): T {
+        val previous = callEpoch.get()
+        callEpoch.set(synchronized(lock) { generations.toMap() })
+        return try { block() } finally {
+            if (previous == null) callEpoch.remove() else callEpoch.set(previous)
+        }
+    }
+
+    fun <T> current(url: String, block: () -> T): T? {
+        val host = url.toHttpUrlOrNull()?.host ?: return null
+        val epoch = callEpoch.get() ?: return null
+        return synchronized(lock) {
+            if (host !in resetting && (epoch[host] ?: 0L) == (generations[host] ?: 0L)) block() else null
+        }
+    }
+
+    fun beginReset(hosts: Set<String>) = synchronized(lock) { resetting.addAll(hosts); advance(hosts) }
+    fun finishReset(hosts: Set<String>) = synchronized(lock) { advance(hosts); resetting.removeAll(hosts) }
+    private fun advance(hosts: Set<String>) = hosts.forEach { generations[it] = (generations[it] ?: 0L) + 1 }
 }

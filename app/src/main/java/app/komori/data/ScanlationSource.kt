@@ -33,6 +33,7 @@ class ScanlationSource(private val key: String, private val base: String, privat
         client.newCall(
             Request.Builder()
                 .url(url)
+                .tag(SourceRequestContext::class.java, SourceRequestContext(key))
                 .header("Referer", "$base/")
                 // Asura's edge serves a Cloudflare challenge to HTML requests without a browser Accept header.
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")

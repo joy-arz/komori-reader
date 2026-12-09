@@ -43,11 +43,16 @@ internal fun SavedSearchDialog(vm: ReaderViewModel, dismiss: () -> Unit) {
 @Composable
 internal fun SourceDiagnostics(vm: ReaderViewModel) {
     val statuses by vm.sourceStatus.collectAsStateWithLifecycle()
+    val settings by vm.settings.collectAsStateWithLifecycle()
     Text("Source capabilities", style = MaterialTheme.typography.titleMedium)
     Text("Native source and image requests use Cloudflare encrypted DNS, with device DNS as a connectivity fallback. Browser verification uses your device's network settings. HTTPS certificate checks remain enabled.", style = MaterialTheme.typography.bodySmall)
     Text("Toggles control Discover and automatic checks. Existing Library titles remain accessible.", style = MaterialTheme.typography.bodySmall)
     sourceNames.forEach { (key, name) ->
         Text(name, style = MaterialTheme.typography.titleSmall)
+        if (!SourceConsentPolicy.canUseSourceTools(key, settings)) {
+            Text("Confirm and enable this source in Settings to use its diagnostics.", style = MaterialTheme.typography.bodySmall)
+            return@forEach
+        }
         Text("${sourceSearchTypes(key).joinToString()} · ${vm.app.source.sorts(key).joinToString()}", style = MaterialTheme.typography.bodySmall)
         Text(statuses[key] ?: "Native access has not been checked in this session.", style = MaterialTheme.typography.bodySmall)
         Row {

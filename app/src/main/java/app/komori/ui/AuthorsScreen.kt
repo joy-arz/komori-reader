@@ -76,35 +76,55 @@ import org.json.JSONArray
 
 @Composable
 internal fun Authors(vm: ReaderViewModel) {
-    val creators by vm.creators.collectAsStateWithLifecycle()
+    val dao = vm.app.dao
+    val creatorsSnapshot: List<Creator>? by remember(dao) { dao.observeCreators() }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val creators = creatorsSnapshot.orEmpty()
     val shelf by vm.shelf.collectAsStateWithLifecycle()
     var encodedFilter by rememberSaveable { mutableStateOf(AuthorWorkFilter().encode()) }
     val workFilter = remember(encodedFilter) { AuthorWorkFilter.decode(encodedFilter) }
     var filterOpen by remember { mutableStateOf(false) }
-    val catalogCreators = creators.filter { workFilter.sources.isEmpty() || sourceKey(it.id) in workFilter.sources }
-    if (filterOpen) AuthorFiltersDialog(workFilter, creators.map { sourceKey(it.id) }.distinct(),
-        { encodedFilter = it.encode(); filterOpen = false }, { filterOpen = false })
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var manage by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
+    val catalogCreators = remember(creators, workFilter.sources) {
+        creators.filter { workFilter.includesSource(it.id) }
+    }
+    if (filterOpen) AuthorFiltersDialog(workFilter, creators.map { sourceKey(it.id) }.distinct(),
+        {
+            if (selectedId?.let(it::includesSource) == false) selectedId = null
+            encodedFilter = it.encode()
+            filterOpen = false
+        }, { filterOpen = false })
+    LaunchedEffect(creatorsSnapshot, selectedId) {
+        if (creatorsSnapshot != null && selectedId != null && creators.none { it.id == selectedId }) selectedId = null
+    }
     var sortName by rememberSaveable { mutableStateOf(AuthorSort.LATEST.name) }
     val sort = AuthorSort.valueOf(sortName)
     var sortMenu by remember { mutableStateOf(false) }
-    val selected = catalogCreators.find { it.id == selectedId }
-    val visible = creators.filter { it.name.contains(query, true) }
-    val creatorSelection = rememberMultiSelection(visible.map { it.id })
+    val selected = remember(catalogCreators, selectedId) { catalogCreators.find { it.id == selectedId } }
+    val visible = remember(creators, query) { creators.filter { it.name.contains(query, true) } }
+    val visibleIds = remember(visible) { visible.map { it.id } }
+    BackHandler(!manage && selectedId != null) { selectedId = null }
+    BackHandler(manage) { manage = false; query = "" }
+    // Registered after the Manage handler so Back ends selection before leaving Manage.
+    val creatorSelection = rememberMultiSelection(
+        visibleIds.takeIf { creatorsSnapshot != null && manage },
+        scope = if (manage) "manage:$query" else "authors",
+    )
     val selecting = creatorSelection.active
     val selectedCreators = creatorSelection.ids.toSet()
-    val context = (selected?.let { listOf(it) } ?: catalogCreators).map { it.id }
+    val feedCreators = remember(selected, catalogCreators) { selected?.let { listOf(it) } ?: catalogCreators }
+    val context = remember(feedCreators) { feedCreators.map { it.id } }
     val currentFeed by vm.authorFeed.collectAsStateWithLifecycle()
     val feed =
         if (currentFeed.context == context && currentFeed.sort == sort && currentFeed.filter == workFilter) currentFeed
         else AuthorFeed(loading = true)
-    LaunchedEffect(catalogCreators, selected, sort, workFilter) {
-        vm.showAuthorWorks(selected?.let { listOf(it) } ?: catalogCreators, sort, workFilter)
+    LaunchedEffect(creatorsSnapshot != null, feedCreators, sort, workFilter) {
+        if (creatorsSnapshot != null) vm.showAuthorWorks(feedCreators, sort, workFilter)
     }
     val shelfById = remember(shelf) { shelf.associateBy { it.mangaId } }
-    val works = feed.items.filter { workFilter.matchesLibrary(shelfById[it.id]) }
+    val works = remember(feed.items, workFilter, shelfById) { feed.items.filter { workFilter.matchesLibrary(shelfById[it.id]) } }
     Column(Modifier.fillMaxSize()) {
         AuthorsToolbar { stacked ->
             Column(if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f)) {
@@ -168,7 +188,9 @@ internal fun Authors(vm: ReaderViewModel) {
                 }
             }
         }
-        if (creators.isEmpty()) {
+        if (creatorsSnapshot == null) {
+            CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).padding(ShelfSpacing.Medium))
+        } else if (creators.isEmpty() && !manage) {
             EmptyState(
                 KomoriIcons.PersonOutline,
                 "Follow your favorite creators",
@@ -179,7 +201,7 @@ internal fun Authors(vm: ReaderViewModel) {
         } else if (manage) {
             SelectionBar(
                 creatorSelection,
-                visible.map { it.id },
+                visibleIds,
                 listOf(BatchAction("Unfollow selected", true) { vm.batchCreators(it) }),
             )
             OutlinedTextField(
@@ -195,7 +217,12 @@ internal fun Authors(vm: ReaderViewModel) {
                 items(visible, key = { it.id }) { creator ->
                     AuthorManagementRow(creator, selecting, creator.id in selectedCreators,
                         toggle = { creatorSelection.toggle(creator.id) },
-                        open = { selectedId = creator.id; manage = false },
+                        open = {
+                            encodedFilter = workFilter.forCreator(creator.id).encode()
+                            selectedId = creator.id
+                            manage = false
+                            query = ""
+                        },
                         unfollow = { vm.follow(creator) })
                 }
             }
@@ -239,6 +266,10 @@ internal fun Authors(vm: ReaderViewModel) {
                     { vm.open(it) },
                     { vm.open(it, true) },
                     gridState = grid,
+                    selectionScope = remember(context, workFilter) {
+                        (context + workFilter.encode()).joinToString("") { "${it.length}:$it" }
+                    },
+                    selectionReady = !feed.loading,
                     footer = {
                         Column(
                             Modifier.fillMaxWidth(),

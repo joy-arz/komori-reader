@@ -1,9 +1,14 @@
 package app.komori.ui
 
 import android.content.Context
+import android.net.Uri
 import android.view.GestureDetector
 import android.view.MotionEvent
+import app.komori.data.ImageFormats
+import app.komori.data.boundedImageSample
+import com.davemorrissey.labs.subscaleview.ImageSource
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
+import java.io.File
 import kotlin.math.abs
 
 /** Leaves pinch/double-tap zoom and zoomed panning with the tiled decoder. */
@@ -16,6 +21,18 @@ class ReaderImageView(context: Context) : SubsamplingScaleImageView(context) {
     private var startedAtMinimum = false
     private var startX = 0f
     private var startY = 0f
+
+    internal fun showPage(file: File, onRendered: () -> Unit, onBaseFailure: () -> Unit, onDetailFailure: () -> Unit) {
+        setOnImageEventListener(object : SubsamplingScaleImageView.DefaultOnImageEventListener() {
+            override fun onImageLoaded() = onRendered()
+            override fun onImageLoadError(e: Exception) = onBaseFailure()
+            override fun onTileLoadError(e: Exception) {
+                if (isImageLoaded) onDetailFailure() else onBaseFailure()
+            }
+        })
+        setImage(ImageSource.uri(Uri.fromFile(file)))
+    }
+
     private val gestures =
         GestureDetector(
             context,
@@ -73,19 +90,22 @@ internal class CompatibleRegionDecoder : com.davemorrissey.labs.subscaleview.dec
         val image = java.io.File(requireNotNull(uri.path))
         val decoder = com.davemorrissey.labs.subscaleview.decoder.SkiaImageRegionDecoder()
         try {
-            val dimensions = decoder.init(context, uri)
+            val dimensions = ImageFormats.decode { decoder.init(context, uri) }
             native = decoder
             file = image
             return dimensions
-        } catch (_: java.io.IOException) {
+        } catch (_: Exception) {
             if (decoder.isReady) decoder.recycle()
         }
-        val info = app.komori.data.ImageFormats.info(image) ?: throw java.io.IOException("Unsupported image")
+        val info = ImageFormats.info(image) ?: throw java.io.IOException("Unsupported image")
         file = image
         return android.graphics.Point(info.width, info.height)
     }
     override fun decodeRegion(rect: android.graphics.Rect, sampleSize: Int): android.graphics.Bitmap =
-        native?.decodeRegion(rect, sampleSize) ?: app.komori.data.ImageFormats.region(requireNotNull(file), rect, sampleSize)
+        ImageFormats.decode {
+            val boundedSample = boundedImageSample(rect.width(), rect.height(), sampleSize)
+            native?.decodeRegion(rect, boundedSample) ?: ImageFormats.region(requireNotNull(file), rect, boundedSample)
+        }
     override fun isReady() = native?.isReady() ?: (file != null)
     override fun recycle() { native?.recycle(); native = null; file = null }
 }

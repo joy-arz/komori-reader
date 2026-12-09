@@ -148,6 +148,17 @@ data class BrowsePage(
     val incompleteCreatorTitles: List<Manga> = emptyList(),
     val orderingIds: List<String> = (titles + incompleteCreatorTitles).map { it.id },
     val incompleteMetadata: List<Manga> = emptyList(),
+    val continuation: BrowseContinuation? = null,
+)
+
+/** Opaque to callers; tied to one gallery creator query and its next display page. */
+class BrowseContinuation internal constructor(
+    internal val facet: String,
+    internal val creatorName: String,
+    internal val sort: String,
+    internal val page: Int,
+    internal val native: Int?,
+    internal val supplemental: Int?,
 )
 
 /** Existing MangaDex UUIDs stay unchanged; other source IDs encode paths safely for local files. */
@@ -284,11 +295,10 @@ class Sources(val client: OkHttpClient, apiClient: OkHttpClient = client) {
         filter: BrowseFilter,
         creator: Creator?,
         deferCreatorDetails: Boolean = false,
+        continuation: BrowseContinuation? = null,
     ): BrowsePage = sourceRequest(key, SourceStage.CATALOG) {
         if (key == "mangadex")
-            dex.browse(query, (page - 1) * 30, creator, filter).let {
-                BrowsePage(it, it.size == 30)
-            }
+            dex.browsePage(query, (page - 1) * 30, creator, filter)
         else if (key in atsumaruSources) atsu.getValue(key).browse(query, page, filter, creator)
         else if (key in scanlationSources) {
             scans.getValue(key).browse(query, page, filter, creator)
@@ -297,12 +307,13 @@ class Sources(val client: OkHttpClient, apiClient: OkHttpClient = client) {
             require(creator == null) { "This source does not expose a verified author catalog. Use title search or genre filters." }
             manhwa(key).browse(query, page, filter)
         }
-        else web(key).browse(query, page, filter, creator, deferCreatorDetails)
+        else web(key).browse(query, page, filter, creator, deferCreatorDetails, continuation)
     }
 
     suspend fun retryBrowseMetadata(key: String, titles: List<Manga>, filter: BrowseFilter, query: String = "", creator: Creator? = null): BrowsePage = sourceRequest(key, SourceStage.DETAILS) {
         require(titles.all { sourceKey(it.id) == key }) { "Metadata retry belongs to another source." }
-        web(key).refineMetadata(BrowsePage(titles, false), filter, web(key).metadataCreator(query, filter, creator))
+        if (key in manhwaSources) manhwa(key).refineMetadata(BrowsePage(titles, false), filter, query)
+        else web(key).refineMetadata(BrowsePage(titles, false), filter, web(key).metadataCreator(query, filter, creator))
     }
 
     suspend fun tags(key: String): List<SourceTag> = sourceRequest(key, SourceStage.FILTERS) {
@@ -342,6 +353,9 @@ class Sources(val client: OkHttpClient, apiClient: OkHttpClient = client) {
         Request.Builder()
             .url(url)
             .apply {
+                sourceKey(id).takeIf { it in sourceOrigins }?.let {
+                    tag(SourceRequestContext::class.java, SourceRequestContext(it, image = true))
+                }
                 if (sourceKey(id) != "mangadex") header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
                 when (sourceKey(id)) {
                     "mangadex" -> {
@@ -381,7 +395,10 @@ class WebSource(
     }
 
     private fun rememberCreatorMetadata(manga: Manga): Manga {
-        synchronized(creatorMetadata) { creatorMetadata[manga.id] = CreatorMetadata(manga, System.nanoTime()); deferredCreatorDetails.remove(manga.id) }
+        if (JSONArray(manga.creatorsJson).length() > 0) synchronized(creatorMetadata) {
+            creatorMetadata[manga.id] = CreatorMetadata(manga, System.nanoTime())
+            deferredCreatorDetails.remove(manga.id)
+        }
         return manga
     }
 
@@ -391,28 +408,51 @@ class WebSource(
         return rememberCreatorMetadata(details(manga))
     }
 
-    private suspend fun document(path: String, form: FormBody? = null): Document =
+    private val sourceBase = base.toHttpUrl()
+    private val galleryRoute = Regex("/(?:gallery|g|view)/(\\d+)(?:/\\d+)?/?")
+
+    private fun sourceOriginMatches(url: HttpUrl): Boolean =
+        url.username.isEmpty() && url.password.isEmpty() && url.scheme == sourceBase.scheme &&
+            url.port == sourceBase.port && (url.host == sourceBase.host ||
+                sourceBase.host in sourceSessionHosts(key) && url.host in sourceSessionHosts(key))
+
+    private suspend fun document(path: String, form: FormBody? = null, galleryPath: String? = null): Document =
         withContext(Dispatchers.IO) {
             val request =
                 Request.Builder()
                     .url(base + path)
+                    .tag(SourceRequestContext::class.java, SourceRequestContext(key))
                     .header("Referer", "$base/")
                     .apply { if (form != null) post(form) }
                     .build()
             connectionRecovery.read(request) {
                 if (!it.isSuccessful)
                     throw httpFailure(it, key)
+                val location = it.request.url
+                if (galleryPath != null && (!sourceOriginMatches(location) ||
+                        location.encodedPath.trimEnd('/') != galleryPath.trimEnd('/')))
+                    throw ContentFailure("The source responded with a different gallery or reader page.")
                 val body = it.body ?: throw IOException("Empty source response")
                 val stream = body.source()
                 if (stream.request(4L * 1024 * 1024 + 1))
                     throw IOException("The source returned an unexpectedly large page.")
                 val html = stream.readUtf8()
-                val doc = Jsoup.parse(html, base + path)
+                val doc = Jsoup.parse(html, location.toString())
                 if (
                     doc.title().contains("Just a moment", true) ||
                         doc.selectFirst("#cf-error-details") != null
                 )
                     throw SourceVerificationRequired(key)
+                // Some readers publish a canonical gallery URL rather than a separate
+                // numeric manifest ID. When present, it must agree with the request.
+                val expected = galleryPath?.let { galleryRoute.matchEntire(it)?.groupValues?.get(1) }
+                if (expected != null) {
+                    val canonical = doc.selectFirst("link[rel=canonical][href]")?.absUrl("href")?.toHttpUrlOrNull()
+                    val declared = canonical?.takeIf(::sourceOriginMatches)?.encodedPath
+                        ?.let { galleryRoute.matchEntire(it)?.groupValues?.get(1) }
+                    if (declared != null && declared != expected)
+                        throw ContentFailure("The source declared a different gallery for this page.")
+                }
                 doc
             }
         }
@@ -473,11 +513,12 @@ class WebSource(
                 (language == null || metadata.any { it.type == "language" && it.name.equals(language, true) }) &&
                 (category == null || metadata.any { it.type == "category" && it.name.equals(category, true) })
         }
-        return refined.copy(incompleteMetadata = (refined.incompleteMetadata + page.incompleteCreatorTitles).distinctBy { it.id })
+        return refined.copy(incompleteMetadata = (refined.incompleteMetadata + page.incompleteCreatorTitles + page.incompleteMetadata).distinctBy { it.id })
     }
 
     suspend fun browse(
         query: String, page: Int, filter: BrowseFilter, creator: Creator? = null, deferCreatorDetails: Boolean = false,
+        continuation: BrowseContinuation? = null,
     ): BrowsePage {
         if (key == "demonic" && query.isBlank() && filter.tags.any { !it.matches(Regex("\\d+")) }) {
             val available = tags()
@@ -521,7 +562,8 @@ class WebSource(
                     "Invalid metadata path."
                 }
                 if (key in setOf("zap", "imhentai") && (filter.language.isNotEmpty() || filter.category.isNotEmpty())) {
-                    val native = browse(query, page, filter.copy(language = "", category = ""), creator, deferCreatorDetails = true)
+                    val native = browse(query, page, filter.copy(language = "", category = ""), creator,
+                        deferCreatorDetails = true, continuation = continuation)
                     return refineMetadata(native, filter, metadataCreator(query, filter, creator))
                 }
                 if (key == "nhentai" &&
@@ -537,21 +579,28 @@ class WebSource(
                     }
                     facet + if (filter.sort == "Popular") "popular/" else ""
                 } else facet
-                val url = "$base$path".toHttpUrl().newBuilder().addQueryParameter("page", page.toString())
-                if (key != "zap") addGallerySort(url, filter.sort)
                 val zapCreator = key == "zap" && (facet.startsWith("/artist/") || facet.startsWith("/author/"))
-                val native = try {
-                    val d = document(url.build().toString().removePrefix(base))
-                    BrowsePage(parseBrowse(d), hasNext(d, page))
-                } catch (failure: SourceHttpException) {
-                    if (zapCreator && failure.status == 404) BrowsePage(emptyList(), false) else throw failure
+                suspend fun native(nativePage: Int): BrowsePage {
+                    val url = "$base$path".toHttpUrl().newBuilder().addQueryParameter("page", nativePage.toString())
+                    if (key != "zap") addGallerySort(url, filter.sort)
+                    return try {
+                        val d = document(url.build().toString().removePrefix(base))
+                        BrowsePage(parseBrowse(d), hasNext(d, nativePage))
+                    } catch (failure: SourceHttpException) {
+                        if (zapCreator && failure.status == 404) BrowsePage(emptyList(), false) else throw failure
+                    }
                 }
                 if (zapCreator) {
                     val name = creator?.name ?: query.takeIf { filter.searchType == "Author" && it.isNotBlank() }
                         ?: "$base$facet".toHttpUrl().pathSegments[1].replace('-', ' ')
-                    return supplementZapCreator(native, name, facet, page, filter, deferCreatorDetails)
+                    val streams = continuation ?: BrowseContinuation(facet, name, filter.sort, page, page, page)
+                    require(streams.facet == facet && streams.creatorName == name && streams.sort == filter.sort && streams.page == page) {
+                        "Continuation belongs to another creator browse."
+                    }
+                    return supplementZapCreator(streams.native?.let { native(it) } ?: BrowsePage(emptyList(), false),
+                        streams, filter, deferCreatorDetails)
                 }
-                return native
+                return native(page)
             }
         }
         if (key == "nhentai") return browseNhentai(query, page, filter)
@@ -616,9 +665,19 @@ class WebSource(
             if (key == "demonic")
                 query.isBlank() &&
                     doc.select("a[href*=list=]").any { it.text().trim().equals("Next", true) }
-            else doc.selectFirst("button") != null,
+            else weebHasNext(doc, page),
         )
     }
+
+    private fun weebHasNext(doc: Document, page: Int): Boolean =
+        doc.select("[hx-get], a[rel=next][href]").any { element ->
+            val attr = if (element.hasAttr("hx-get")) "hx-get" else "href"
+            val target = element.absUrl(attr).toHttpUrlOrNull() ?: return@any false
+            val offset = target.queryParameter("offset")?.toLongOrNull()
+                ?: element.attr("hx-vals").takeIf { it.startsWith("{") }
+                    ?.let { runCatching { JSONObject(it).optString("offset").toLongOrNull() }.getOrNull() }
+            sourceOriginMatches(target) && target.encodedPath == "/search/data" && offset == page.toLong() * 30
+        }
 
     private suspend fun browseNhentai(
         query: String, page: Int, filter: BrowseFilter, facet: String = "",
@@ -687,21 +746,24 @@ class WebSource(
             .distinctBy { it.id }
     }
 
-    private suspend fun supplementZapCreator(native: BrowsePage, name: String, facet: String, page: Int, filter: BrowseFilter, deferFailures: Boolean): BrowsePage {
-        val search = browseGallery(name, page, filter.copy(searchType = "Title", tags = emptySet(), facetPath = ""))
+    private suspend fun supplementZapCreator(native: BrowsePage, streams: BrowseContinuation, filter: BrowseFilter, deferFailures: Boolean): BrowsePage {
+        val search = streams.supplemental?.let {
+            browseGallery(streams.creatorName, it, filter.copy(searchType = "Title", tags = emptySet(), facetPath = ""))
+        } ?: BrowsePage(emptyList(), false)
         val nativeIds = native.titles.map { it.id }.toSet()
-        val expected = sourceId(key, facet)
+        val expected = sourceId(key, streams.facet)
         val verified = mutableMapOf<String, Manga>()
         val incomplete = mutableListOf<Manga>()
         for (chunk in search.titles.filter { it.id !in nativeIds }.chunked(2)) {
             val checked = coroutineScope { chunk.map { candidate -> async {
                 if (deferFailures && creatorDetailDeferred(candidate.id)) return@async candidate to null
                 candidate to try {
-                    creatorDetails(candidate).also { JSONArray(it.creatorsJson).objects() }
+                    creatorDetails(candidate).also {
+                        if (JSONArray(it.creatorsJson).objects().isEmpty()) throw ContentFailure("Author metadata is unavailable.")
+                    }
                 } catch (error: kotlinx.coroutines.CancellationException) { throw error }
                 catch (error: Exception) {
-                    if (!deferFailures) throw error
-                    synchronized(creatorMetadata) { deferredCreatorDetails[candidate.id] = System.nanoTime() }
+                    if (deferFailures) synchronized(creatorMetadata) { deferredCreatorDetails[candidate.id] = System.nanoTime() }
                     null
                 }
             } }.awaitAll() }
@@ -719,11 +781,18 @@ class WebSource(
         val order = if (filter.sort == "Popular") all else all.sortedByDescending {
             sourcePath(it.id).trim('/').substringAfterLast('/').toLongOrNull() ?: 0
         }
-        return BrowsePage(ordered, native.hasMore || search.hasMore, (native.paginationIds + search.paginationIds).distinct(), incomplete, order.map { it.id })
+        val more = native.hasMore || search.hasMore
+        return BrowsePage(ordered, more, (native.paginationIds + search.paginationIds).distinct(),
+            incompleteCreatorTitles = if (deferFailures) incomplete else emptyList(),
+            orderingIds = order.map { it.id }, incompleteMetadata = if (deferFailures) emptyList() else incomplete,
+            continuation = if (more) BrowseContinuation(streams.facet, streams.creatorName, streams.sort, streams.page + 1,
+                native = streams.native?.plus(1)?.takeIf { native.hasMore },
+                supplemental = streams.supplemental?.plus(1)?.takeIf { search.hasMore }) else null)
     }
 
     suspend fun details(manga: Manga): Manga {
-        val result = parseDetails(manga, document(sourcePath(manga.id)))
+        val path = sourcePath(manga.id)
+        val result = parseDetails(manga, document(path, galleryPath = path.takeIf { key in gallerySources }))
         return if (key == "zap") rememberCreatorMetadata(result) else result
     }
 
@@ -842,25 +911,23 @@ class WebSource(
 
     suspend fun chapters(id: String): List<Chapter> {
         val path = sourcePath(id)
-        if (key == "nhentai") {
-            if (!Regex("/g/\\d+/").matches(path)) throw IOException("Invalid Nhentai gallery path.")
-            val link = document(path).selectFirst("#cover > a[href]")
-                ?: throw IOException("No reader link returned by Nhentai.")
-            val reader = link.absUrl("href").toHttpUrl()
-            if (reader.host != base.toHttpUrl().host || reader.encodedPath != "${path}1/")
-                throw IOException("Unverified reader link returned by Nhentai.")
-            return listOf(chapter(sourceId(key, reader.encodedPath), id, "Full gallery", null))
-        }
-        if (key == "zap" || key == "imhentai") {
-            val d = document(path)
-            val link = d.selectFirst(if (key == "zap") "a.hz-gallery-read" else ".left_cover > a")
+        if (key in gallerySources) {
+            val galleryPrefix = if (key == "nhentai") "g" else "gallery"
+            val readerPrefix = if (key == "imhentai") "view" else "g"
+            val expected = Regex("/$galleryPrefix/(\\d+)/").matchEntire(path)?.groupValues?.get(1)
+                ?: throw ContentFailure("Invalid ${sourceNames[key]} gallery path.")
+            val d = document(path, galleryPath = path)
+            val link = d.selectFirst(when (key) {
+                "nhentai" -> "#cover > a[href]"
+                "zap" -> "a.hz-gallery-read"
+                else -> ".left_cover > a"
+            })
                 ?: throw IOException("No reader link returned by ${sourceNames[key]}.")
-            val reader = link.absUrl("href").toHttpUrl()
-            val prefix = if (key == "zap") "g" else "view"
-            if (reader.host != base.toHttpUrl().host ||
-                !Regex("/$prefix/\\d+/1/").matches(reader.encodedPath))
-                throw IOException("Unverified reader link returned by ${sourceNames[key]}.")
-            return listOf(chapter(sourceId(key, reader.encodedPath), id, "Full gallery", null))
+            val reader = link.absUrl("href").toHttpUrlOrNull()
+            val readerPath = "/$readerPrefix/$expected/1/"
+            if (reader == null || !sourceOriginMatches(reader) || reader.encodedPath != readerPath)
+                throw ContentFailure("Reader link belongs to a different gallery.")
+            return listOf(chapter(sourceId(key, readerPath), id, "Full gallery", null))
         }
         val d =
             document(
@@ -897,23 +964,23 @@ class WebSource(
 
     suspend fun pages(id: String): List<String> {
         val path = sourcePath(id)
-        if (key == "nhentai") {
-            if (!Regex("/g/\\d+/1/").matches(path)) throw IOException("Invalid Nhentai reader path.")
-            return parsePages(document(path))
-        }
-        if (key == "zap") return parsePages(document(path))
-        if (key == "imhentai") {
-            if (!Regex("/view/\\d+/1/").matches(path))
-                throw IOException("Invalid ImHentai reader path.")
-            val first = document(path)
+        if (key in gallerySources) {
+            val prefix = if (key == "imhentai") "view" else "g"
+            val expected = Regex("/$prefix/(\\d+)/1/").matchEntire(path)?.groupValues?.get(1)
+                ?: throw ContentFailure("Invalid ${sourceNames[key]} reader path.")
+            val first = document(path, galleryPath = path)
+            if (key == "nhentai") return parseNhentaiPages(first, expected)
+            if (key == "zap") return parseZapPages(first)
             val total = first.selectFirst("input#pages")?.attr("value")?.toIntOrNull()
                 ?.takeIf { it in 1..10000 }
                 ?: throw IOException("No valid page count returned by ImHentai.")
+            val seen = mutableSetOf<String>()
             return (1..total).map { page ->
-                val d = if (page == 1) first else document(path.removeSuffix("1/") + "$page/")
+                val pagePath = "/view/$expected/$page/"
+                val d = if (page == 1) first else document(pagePath, galleryPath = pagePath)
                 if (d.selectFirst("img#gimg.image_$page") == null)
                     throw IOException("ImHentai did not return reader page $page.")
-                parsePages(d).singleOrNull()
+                parsePages(d).singleOrNull()?.takeIf(seen::add)
                     ?: throw IOException("No image returned for ImHentai page $page.")
             }
         }
@@ -1041,11 +1108,13 @@ class WebSource(
         return pages
     }
 
-    private fun parseNhentaiPages(d: Document): List<String> {
-        val back = d.selectFirst(".reader-bar a.go-back[href]")?.absUrl("href")
+    private fun parseNhentaiPages(d: Document, expected: String? = null): List<String> {
+        val back = d.selectFirst(".reader-bar a.go-back[href]")?.absUrl("href")?.toHttpUrlOrNull()
             ?: throw IOException("No gallery identity returned by Nhentai.")
-        val galleryId = Regex("/g/(\\d+)/").matchEntire(back.toHttpUrl().encodedPath)?.groupValues?.get(1)
+        val galleryId = Regex("/g/(\\d+)/").matchEntire(back.encodedPath)?.groupValues?.get(1)
             ?: throw IOException("Invalid Nhentai gallery identity.")
+        if (!sourceOriginMatches(back) || expected != null && galleryId != expected)
+            throw ContentFailure("Nhentai gallery identity does not match the requested gallery.")
         val data = d.select("script[type=application/json][data-sveltekit-fetched][data-url]")
             .firstOrNull { it.attr("data-url") == "/api/v2/galleries/$galleryId" }?.data()
             ?: throw IOException("No page manifest returned by Nhentai.")

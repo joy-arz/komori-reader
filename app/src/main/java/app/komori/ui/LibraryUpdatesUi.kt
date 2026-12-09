@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package app.komori.ui
 
 import android.os.Build
@@ -23,11 +25,7 @@ internal fun LibraryCheckSettings(vm: ReaderViewModel, settings: Settings) {
     }
     Text("Library updates", style = MaterialTheme.typography.titleMedium)
     Text(settings.libraryCheckStatus, style = MaterialTheme.typography.bodySmall)
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(0 to "Off", 24 to "Daily", 12 to "Every 12h").forEach { (hours, label) ->
-            FilterChip(settings.libraryCheckHours == hours, { vm.numberSetting("libraryCheckHours", hours) }, { Text(label) })
-        }
-    }
+    LibraryCheckChoices(settings.libraryCheckHours) { vm.numberSetting("libraryCheckHours", it) }
     ToolSwitch("Checks on Wi-Fi only", settings.checkWifi) { vm.setting("checkWifi", it) }
     ToolSwitch("Check followed authors", settings.checkAuthors) { vm.setting("checkAuthors", it) }
     Text("Author checks rotate through up to three followed creators per cycle. The first check establishes a baseline; notifications require a later new work.", style = MaterialTheme.typography.bodySmall)
@@ -35,9 +33,18 @@ internal fun LibraryCheckSettings(vm: ReaderViewModel, settings: Settings) {
         if (enabled && Build.VERSION.SDK_INT >= 33) permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         else vm.setting("notifyChapterUpdates", enabled)
     }
-    Row {
+    FlowRow {
         TextButton(onClick = vm::checkLibraryNow) { Text("Check now") }
         TextButton(onClick = { vm.currentTab.value = 0; vm.updatesVisible.value = true }) { Text("View Updates") }
+    }
+}
+
+@Composable
+internal fun LibraryCheckChoices(selectedHours: Int, change: (Int) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        listOf(0 to "Off", 24 to "Daily", 12 to "Every 12h").forEach { (hours, label) ->
+            FilterChip(selectedHours == hours, { change(hours) }, { Text(label) }, modifier = Modifier.heightIn(min = ShelfSpacing.Target))
+        }
     }
 }
 

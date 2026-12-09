@@ -171,7 +171,11 @@ object BackupCodec {
     /**
      * Round-trip validation also prevents exporting a damaged/inconsistent local metadata snapshot.
      */
-    fun encode(backup: MetadataBackup): ByteArray {
+    fun encode(backup: MetadataBackup): ByteArray = encodeSnapshot(backup).also { decode(it) }
+
+    internal fun normalize(backup: MetadataBackup): MetadataBackup = decode(encodeSnapshot(backup))
+
+    private fun encodeSnapshot(backup: MetadataBackup): ByteArray {
         if (
             backup.manga.size > 10_000 ||
                 backup.shelf.size > 10_000 ||
@@ -257,9 +261,7 @@ object BackupCodec {
         root.put("categories", JSONArray(backup.categories.map { JSONObject().put("id", it.id).put("name", it.name) }))
         root.put("memberships", JSONArray(backup.memberships.map { JSONObject().put("mangaId", it.mangaId).put("categoryId", it.categoryId) }))
         root.put("links", JSONArray(backup.links.map { JSONObject().put("fromId", it.fromId).put("toId", it.toId).put("createdAt", it.createdAt) }))
-        val bytes = boundedJson(root)
-        decode(bytes)
-        return bytes
+        return boundedJson(root)
     }
 
     private fun creator(o: JSONObject): Creator {

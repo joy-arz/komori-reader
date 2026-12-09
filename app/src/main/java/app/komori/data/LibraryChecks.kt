@@ -51,10 +51,12 @@ class LibraryCheckWorker(context: Context, params: WorkerParameters) : Coroutine
     override suspend fun doWork(): Result {
         val app = applicationContext as KomoriApp
         val settings = app.settings.flow.first()
+        if (settings.preferencesUnavailable) return Result.retry()
         val manual = inputData.getBoolean("manual", false)
         if (!manual && settings.libraryCheckHours == 0) return Result.success()
         val after = inputData.getString("after").orEmpty()
         val cycle = inputData.getString("cycle") ?: "$id-${System.currentTimeMillis() / TimeUnit.HOURS.toMillis(12)}"
+        val failuresBefore = inputData.getInt("failuresBefore", 0)
         val books = app.dao.observeShelf().first().filter { it.saved && sourceKey(it.mangaId) in enabledSourceOrder(settings) }.map { it.mangaId }.sorted().filter { it > after }
         var checked = 0
         var failed = 0
@@ -73,6 +75,8 @@ class LibraryCheckWorker(context: Context, params: WorkerParameters) : Coroutine
                 val completed = app.dao.observeProgressForManga(bookId).first().filter { it.completed }.map { it.chapterKey }.toSet()
                 val added = LibraryUpdateDiff.chapters(old, selected, completed)
                 app.database.withTransaction {
+                    // Another check or a foreground refresh may have committed while this request was in flight.
+                    if (app.dao.feed(bookId, language) != oldFeed) return@withTransaction
                     app.dao.saveFeed(bookId, language, fresh)
                     app.dao.putLibraryUpdates(added.map { LibraryUpdate(bookId, it.id, it.label, System.currentTimeMillis()) })
                 }
@@ -83,7 +87,7 @@ class LibraryCheckWorker(context: Context, params: WorkerParameters) : Coroutine
         }
         if (books.size > checked) {
             val continuation = OneTimeWorkRequestBuilder<LibraryCheckWorker>()
-                .setInputData(workDataOf("after" to cursor, "cycle" to cycle, "manual" to manual))
+                .setInputData(workDataOf("after" to cursor, "cycle" to cycle, "manual" to manual, "failuresBefore" to (failed + failuresBefore)))
                 .setConstraints(LibraryCheckScheduler.constraints(settings))
                 .addTag(if (manual) "library-manual-continuation" else "library-check-continuation")
                 .addTag(if (manual) "library-manual-refresh" else "library-scheduled-refresh").build()
@@ -91,8 +95,9 @@ class LibraryCheckWorker(context: Context, params: WorkerParameters) : Coroutine
             app.settings.checkStatus("Chapter checks continuing · ${if (failed > 0) "$failed refresh errors in this batch" else "next batch queued"}")
         } else {
             if (settings.checkAuthors) failed += checkAuthors(app)
-            app.settings.checkStatus(if (failed == 0) "Checks completed · ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())}"
-                else "Checks completed with $failed refresh errors in the last batch. Open affected sources to retry.")
+            val failures = failed + failuresBefore
+            app.settings.checkStatus(if (failures == 0) "Checks completed · ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())}"
+                else "Checks completed with $failures refresh errors. Open affected sources to retry.")
         }
         app.dao.trimUpdates(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(90))
         publishNotification(app, settings)
