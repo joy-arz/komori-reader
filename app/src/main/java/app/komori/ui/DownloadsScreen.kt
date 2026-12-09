@@ -154,9 +154,7 @@ internal fun Downloads(vm: ReaderViewModel) {
                 view = queueView,
                 total = downloads.size,
                 complete = complete,
-                grouped = groupByTitle,
                 choose = { queueView = it; selection.clear() },
-                toggleGrouping = { groupByTitle = !groupByTitle },
             )
             if (queueView != "Offline" && (active > 0 || canResume)) {
                 DownloadActions {
@@ -190,7 +188,6 @@ internal fun Downloads(vm: ReaderViewModel) {
                     Box(
                         Modifier.fillMaxWidth()
                             .heightIn(min = ShelfSpacing.Target)
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
                             .semantics { heading() }
                             .combinedClickable(
                                 onLongClickLabel = "Select title downloads",
@@ -350,27 +347,18 @@ internal fun DownloadFilters(
     view: String,
     total: Int,
     complete: Int,
-    grouped: Boolean,
     choose: (String) -> Unit,
-    toggleGrouping: () -> Unit,
 ) {
     FlowRow(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
     ) {
         listOf("All" to total, "Queue" to total - complete, "Offline" to complete).forEach { (label, count) ->
-            FilterChip(
-                selected = view == label,
-                onClick = { choose(label) },
-                label = {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
-                        Text(label)
-                        Text(count.toString())
-                    }
-                },
-            )
+            ShelfTextTab(view == label, { choose(label) }) {
+                Text(label)
+                Text(count.toString(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-        FilterChip(grouped, toggleGrouping, label = { Text("Group titles") })
     }
 }
 
@@ -455,7 +443,7 @@ internal fun DownloadListRow(
     val textColor = if (checked) colors.onSecondaryContainer else colors.onSurface
     Column(
         Modifier.fillMaxWidth()
-            .background(if (checked) colors.secondaryContainer else colors.surface)
+            .then(if (checked) Modifier.background(colors.secondaryContainer) else Modifier)
             .then(modifier)
             .padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Small),
         verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),

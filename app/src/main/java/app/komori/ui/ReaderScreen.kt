@@ -495,7 +495,6 @@ private fun ReaderFooter(
                 Box(
                     Modifier.weight(1f)
                         .clip(MaterialTheme.shapes.small)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                         .clickable(role = Role.Button, onClickLabel = "Go to chapter / page", onClick = onJump)
                         .heightIn(min = ShelfSpacing.Target)
                         .padding(horizontal = ShelfSpacing.Small, vertical = ShelfSpacing.Tight),
@@ -539,7 +538,7 @@ private fun ReaderPageNavigation(
         val button = Modifier.weight(1f).heightIn(min = ShelfSpacing.Target)
         val padding = PaddingValues(horizontal = ShelfSpacing.Small, vertical = ShelfSpacing.Small)
         val previous: @Composable () -> Unit = {
-            OutlinedButton(onPrevious, button, enabled = previousEnabled, contentPadding = padding) {
+            TextButton(onPrevious, button, enabled = previousEnabled, contentPadding = padding) {
                 Text("Previous", textAlign = TextAlign.Center)
             }
         }

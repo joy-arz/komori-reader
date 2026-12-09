@@ -19,7 +19,7 @@ private fun DownloadsOperationsPreview() = ShelfPreviewTheme {
                 Icon(KomoriIcons.More, "Queue options", Modifier.size(ShelfSpacing.Icon))
             }
         }
-        DownloadFilters("All", 3, 1, true, {}, {})
+        DownloadFilters("All", 3, 1, {})
         HorizontalDivider()
         DownloadListRow(
             title = "Chapter 12 · The last tram home",

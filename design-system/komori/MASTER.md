@@ -2,7 +2,7 @@
 
 ## Komori native Android override — authoritative
 
-Quiet editorial bookshelf: paper `#F6F8F5`, ink `#121713`, jade `#1F6256`, pale jade `#D8ECE1`; night uses charcoal and light jade. Use system sans, 4/8/12/16/24dp spacing, 48dp targets, 7:10 covers, stable bottom destinations and compact readable rows. No gradients, blur, promo panels, web fonts, hover behaviors or decorative motion. Reader chrome always dark; reader engine and persistence are out of scope. See [design decisions and contrast](../../docs/ui-overhaul/02-design-and-plan.md) and page overrides.
+Quiet editorial bookshelf: warm paper `#F7F7F4`, ink `#26251E`, and jade `#1F6256` for selected rules and primary actions. Night uses neutral charcoal `#191917` and light jade. Use system serif for small screen headings and system sans elsewhere, 4/8/12/16/24dp spacing, 48dp targets, 7:10 covers, and flat navigation. Keep outlines for controls that need them, not every surface. No gradients, blur, promo panels, web fonts, hover behaviors or decorative motion. Reader chrome always dark; reader engine and persistence are out of scope. See the [initial design](../../docs/ui-overhaul/02-design-and-plan.md) and [minimalist refinement and contrast](../../docs/ui-overhaul/04-minimalist-refinement.md).
 
 The sections below are the raw generator result for provenance, not native implementation requirements.
 

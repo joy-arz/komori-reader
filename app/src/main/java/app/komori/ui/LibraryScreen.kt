@@ -364,24 +364,16 @@ private fun LibraryFrame(header: @Composable () -> Unit, body: @Composable () ->
 
 @Composable
 private fun LibraryTab(label: String, selected: Boolean, count: Int? = null, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier.heightIn(min = ShelfSpacing.Target)
-            .clip(MaterialTheme.shapes.extraSmall)
-            .then(if (selected) Modifier.background(colors.secondaryContainer) else Modifier)
-            .selectable(selected, role = Role.Tab, onClick = onClick)
-            .semantics { if (count != null) stateDescription = "$count titles" }
-            .padding(horizontal = ShelfSpacing.Small, vertical = ShelfSpacing.Tight),
-        horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
-        verticalAlignment = Alignment.CenterVertically,
+    ShelfTextTab(
+        selected, onClick,
+        Modifier.semantics { if (count != null) stateDescription = "$count titles" },
     ) {
-        val ink = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant
-        Text(label, style = MaterialTheme.typography.labelLarge, color = ink)
-        if (count != null) Text(
+        Text(label)
+        if (count != null && selected) Text(
             count.toString(),
             Modifier.clearAndSetSemantics {},
             style = MaterialTheme.typography.labelMedium,
-            color = ink,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -390,8 +382,8 @@ private fun LibraryTab(label: String, selected: Boolean, count: Int? = null, onC
 private fun LibraryResume(book: Manga, onRead: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         shape = MaterialTheme.shapes.extraSmall,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -403,16 +395,16 @@ private fun LibraryResume(book: Manga, onRead: () -> Unit, onDismiss: () -> Unit
                 MangaCover(
                     book,
                     null,
-                    Modifier.size(42.dp, 62.dp)
+                    Modifier.size(34.dp, 50.dp)
                         .clip(MaterialTheme.shapes.extraSmall)
                         .background(MaterialTheme.colorScheme.surface),
                     contentScale = ContentScale.Crop,
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
-                    Text("Continue reading", style = MaterialTheme.typography.labelLarge)
+                    Text("Continue reading", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                Icon(KomoriIcons.PlayArrow, null, Modifier.size(ShelfSpacing.Icon))
+                Icon(KomoriIcons.PlayArrow, null, Modifier.size(ShelfSpacing.DenseIcon))
             }
             IconButton(onDismiss, Modifier.size(ShelfSpacing.Target)) { Icon(KomoriIcons.Close, "Dismiss") }
         }

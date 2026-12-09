@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,18 +39,19 @@ internal object ShelfSpacing {
     val Icon = 24.dp
     val DenseIcon = 20.dp
     val CoverMin = 150.dp
-    val CompactCoverMin = 100.dp
+    val CompactCoverMin = 104.dp
 }
 
 internal val Green = Color(0xFF39D353) // Bundled source icon border; not a theme accent.
-private val Charcoal = Color(0xFF121713)
-private val DarkText = Color(0xFFE6EEE8)
-private val DarkMuted = Color(0xFFB1C0B7)
+private val Charcoal = Color(0xFF191917)
+private val DayInk = Color(0xFF26251E)
+private val DarkText = Color(0xFFECEBE5)
+private val DarkMuted = Color(0xFFB9B7AE)
 private val Jade = Color(0xFF1F6256)
-private val PaleJade = Color(0xFFD8ECE1)
+private val PaleJade = Color(0xFFDFEBE3)
 private val DarkJade = Color(0xFF9ED6C3)
-private val DarkSelected = Color(0xFF28483C)
-private val DarkOnSelected = Color(0xFFC5EBDE)
+private val DarkSelected = Color(0xFF28342E)
+private val DarkOnSelected = Color(0xFFC6E7DA)
 internal val Night =
     darkColorScheme(
         primary = DarkJade,
@@ -66,18 +68,18 @@ internal val Night =
         onTertiaryContainer = DarkOnSelected,
         background = Charcoal,
         onBackground = DarkText,
-        surface = Color(0xFF1B241E),
+        surface = Color(0xFF1E1E1B),
         onSurface = DarkText,
-        surfaceVariant = Color(0xFF243029),
+        surfaceVariant = Color(0xFF292925),
         onSurfaceVariant = DarkMuted,
-        surfaceContainer = Color(0xFF1C2720),
-        surfaceContainerLow = Color(0xFF161E18),
-        surfaceContainerHigh = Color(0xFF243029),
-        surfaceContainerHighest = Color(0xFF2C3A31),
-        surfaceContainerLowest = Color(0xFF0C110E),
-        outline = Color(0xFF87998D),
-        outlineVariant = Color(0xFF35453A),
-        inverseSurface = Color(0xFFE6EEE8),
+        surfaceContainer = Color(0xFF242420),
+        surfaceContainerLow = Color(0xFF1C1C19),
+        surfaceContainerHigh = Color(0xFF292925),
+        surfaceContainerHighest = Color(0xFF343430),
+        surfaceContainerLowest = Color(0xFF151513),
+        outline = Color(0xFF929087),
+        outlineVariant = Color(0xFF393833),
+        inverseSurface = DarkText,
         inverseOnSurface = Charcoal,
         inversePrimary = Jade,
         surfaceTint = Color.Transparent,
@@ -96,19 +98,19 @@ internal val Day =
         onTertiary = Color.White,
         tertiaryContainer = PaleJade,
         onTertiaryContainer = Color(0xFF17483F),
-        background = Color(0xFFF6F8F5),
-        onBackground = Charcoal,
-        surface = Color.White,
-        onSurface = Charcoal,
-        surfaceVariant = Color(0xFFE5EDE6),
-        onSurfaceVariant = Color(0xFF56665D),
-        surfaceContainer = Color(0xFFEDF2ED),
-        surfaceContainerLow = Color(0xFFF2F6F1),
-        surfaceContainerHigh = Color(0xFFE5EDE6),
-        surfaceContainerHighest = Color(0xFFDDE8DF),
+        background = Color(0xFFF7F7F4),
+        onBackground = DayInk,
+        surface = Color(0xFFFCFCF9),
+        onSurface = DayInk,
+        surfaceVariant = Color(0xFFECEBE5),
+        onSurfaceVariant = Color(0xFF666458),
+        surfaceContainer = Color(0xFFF1F0EB),
+        surfaceContainerLow = Color(0xFFF4F3EF),
+        surfaceContainerHigh = Color(0xFFECEBE5),
+        surfaceContainerHighest = Color(0xFFE3E2DA),
         surfaceContainerLowest = Color.White,
-        outline = Color(0xFF748477),
-        outlineVariant = Color(0xFFCCD8CF),
+        outline = Color(0xFF827E73),
+        outlineVariant = Color(0xFFDEDDD6),
         inverseSurface = Charcoal,
         inverseOnSurface = DarkText,
         inversePrimary = DarkJade,
@@ -124,7 +126,7 @@ internal val ReaderTypography =
         displaySmall = type(32, 40),
         headlineLarge = type(30, 38, FontWeight.Medium),
         headlineMedium = type(26, 34, FontWeight.Medium),
-        headlineSmall = type(23, 30, FontWeight.Medium),
+        headlineSmall = type(24, 30).copy(fontFamily = FontFamily.Serif),
         titleLarge = type(20, 27, FontWeight.Medium),
         titleMedium = type(16, 22, FontWeight.Medium),
         titleSmall = type(14, 20, FontWeight.Medium),
@@ -195,7 +197,7 @@ internal fun AppHeading(
     title: String,
     subtitle: String,
     back: (() -> Unit)? = null,
-    browse: () -> Unit = {},
+    browse: (() -> Unit)? = null,
     refresh: (@Composable () -> Unit)? = null,
 ) {
     Row(
@@ -214,14 +216,14 @@ internal fun AppHeading(
                 )
         }
         refresh?.invoke()
-        if (back == null) RoundControl(KomoriIcons.Explore, "Browse sources", browse)
+        if (back == null && browse != null) RoundControl(KomoriIcons.Explore, "Browse sources", browse)
     }
 }
 
 @Composable
 internal fun ShelfNavigation(selected: Int, choose: (Int) -> Unit) {
     val labels = listOf("Library", "Discover", "Authors", "Downloads", "Settings")
-    val shortLabels = listOf("Library", "Browse", "Authors", "Downloads", "Settings")
+    val shortLabels = listOf("Library", "Discover", "Authors", "Downloads", "Settings")
     val icons =
         listOf(
             KomoriIcons.CollectionsBookmark,
@@ -230,45 +232,75 @@ internal fun ShelfNavigation(selected: Int, choose: (Int) -> Unit) {
             KomoriIcons.Download,
             KomoriIcons.Tune,
         )
-    Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
+    val colors = MaterialTheme.colorScheme
+    val showLabels = LocalDensity.current.fontScale <= 1.3f
+    Column(Modifier.background(colors.background)) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Row(
             Modifier.fillMaxWidth().navigationBarsPadding().selectableGroup(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-        labels.forEachIndexed { index, label ->
-            val active = selected == index
-            Column(
-                Modifier.weight(1f)
-                    .heightIn(min = ShelfSpacing.Target)
-                    .selectable(active, role = Role.Tab, onClick = { choose(index) })
-                    .semantics { contentDescription = label }
-                    .padding(vertical = ShelfSpacing.Tight),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
+            labels.forEachIndexed { index, label ->
+                val active = selected == index
+                val ink = if (active) colors.primary else colors.onSurfaceVariant
                 Box(
-                    Modifier.width(ShelfSpacing.Target).height(ShelfSpacing.Section)
-                        .clip(MaterialTheme.shapes.small)
-                        .background(if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent),
+                    Modifier.weight(1f).heightIn(min = ShelfSpacing.Target)
+                        .selectable(active, role = Role.Tab, onClick = { choose(index) })
+                        .semantics { contentDescription = label },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(icons[index], null, Modifier.size(ShelfSpacing.DenseIcon),
-                        tint = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (LocalDensity.current.fontScale <= 1.3f || active) {
-                    Text(
-                        if (index == 3 && LocalDensity.current.fontScale > 1.3f) "Files" else shortLabels[index],
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        overflow = TextOverflow.Ellipsis,
+                    if (active) Box(
+                        Modifier.align(Alignment.TopCenter).size(14.dp, 2.dp)
+                            .background(colors.primary, CircleShape),
                     )
+                    Column(
+                        Modifier.padding(vertical = ShelfSpacing.Small),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Icon(icons[index], null, Modifier.size(ShelfSpacing.DenseIcon), tint = ink)
+                        if (showLabels) Text(
+                            shortLabels[index],
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+/** A text tab, not a filter chip: the small rule marks selection without a colored tile. */
+@Composable
+internal fun ShelfTextTab(
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier.heightIn(min = ShelfSpacing.Target).widthIn(min = ShelfSpacing.Target)
+            .selectable(selected, role = Role.Tab, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        CompositionLocalProvider(LocalContentColor provides if (selected) colors.onSurface else colors.onSurfaceVariant) {
+            ProvideTextStyle(MaterialTheme.typography.labelLarge) {
+                Row(
+                    Modifier.padding(horizontal = ShelfSpacing.Small, vertical = ShelfSpacing.Small),
+                    horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = content,
+                )
+            }
         }
+        if (selected) Box(
+            Modifier.align(Alignment.BottomCenter).size(18.dp, 2.dp)
+                .background(colors.primary, CircleShape),
+        )
     }
 }
 

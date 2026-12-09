@@ -147,26 +147,9 @@ fun KomoriScreen(vm: ReaderViewModel) {
                     topBar = {
                         if (selected != null || tab == 4)
                             AppHeading(
-                                if (selected != null) "Title details"
-                                else
-                                    listOf(
-                                        "Your library",
-                                        "Discover",
-                                        "Following",
-                                        "Downloads",
-                                        "Settings",
-                                    )[tab],
-                                if (selected != null) ""
-                                else
-                                    listOf(
-                                        "Your stories, in one place",
-                                        "",
-                                        "Authors & artists",
-                                        "Ready whenever you are",
-                                        "Make Komori yours",
-                                    )[tab],
+                                if (selected != null) "Title details" else "Settings",
+                                "",
                                 if (selected != null) vm::back else null,
-                                browse = { vm.currentTab.value = 1 },
                                 refresh = if (selected != null) ({ RefreshControl("Refresh title details", loading, vm::refreshDetails) }) else null,
                             )
                     },
@@ -254,22 +237,19 @@ internal fun EmptyState(
     onAction: () -> Unit = {},
 ) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(ShelfSpacing.Gutter),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = ShelfSpacing.Gutter, vertical = ShelfSpacing.Section),
+        verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
     ) {
-        OutlinePanel {
-            Icon(icon, null, Modifier.size(ShelfSpacing.Icon), tint = MaterialTheme.colorScheme.primary)
-            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (action != null)
-                ActionButton(onClick = onAction) {
-                    Text(action)
-                }
-            recovery?.invoke()
-        }
+        Icon(icon, null, Modifier.size(ShelfSpacing.DenseIcon), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (action != null) ActionButton(onClick = onAction) { Text(action) }
+        recovery?.invoke()
     }
 }
 
@@ -291,7 +271,7 @@ internal fun MangaCover(
             onLoading = { coverState = 0 }, onSuccess = { coverState = 1 }, onError = { coverState = 2 })
         if (coverState != 1) {
             Icon(
-                KomoriIcons.MenuBook,
+                KomoriIcons.Image,
                 if (coverState == 2) "No cover available" else null,
                 Modifier.align(Alignment.Center).size(ShelfSpacing.Icon),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -456,8 +436,7 @@ internal fun Discover(vm: ReaderViewModel) {
                     Text(
                         "Discover",
                         Modifier.semantics { heading() },
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.headlineSmall,
                     )
                     Text(
                         submittedQuery.ifBlank {
@@ -521,14 +500,10 @@ internal fun Discover(vm: ReaderViewModel) {
             horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
         ) {
             items(sources, key = { it }) { key ->
-                FilterChip(
-                    activeSource == key,
-                    { vm.chooseSource(key) },
-                    label = { Text(sourceNames.getValue(key)) },
-                    leadingIcon = { SourceIcon(key) },
-                    modifier = Modifier.heightIn(min = ShelfSpacing.Target),
-                    shape = MaterialTheme.shapes.small,
-                )
+                ShelfTextTab(activeSource == key, { vm.chooseSource(key) }) {
+                    SourceIcon(key, 18.dp)
+                    Text(sourceNames.getValue(key))
+                }
             }
         }
         if (searchExpanded && activeSource in listOf("zap", "nhentai", "imhentai")) {
@@ -726,12 +701,8 @@ internal fun MangaGrid(
                             title.title,
                             Modifier.fillMaxWidth()
                                 .aspectRatio(0.7f)
-                                .clip(MaterialTheme.shapes.small)
-                                .border(
-                                    if (selected) 2.dp else 1.dp,
-                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                    MaterialTheme.shapes.small,
-                                )
+                                .clip(MaterialTheme.shapes.extraSmall)
+                                .then(if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.extraSmall) else Modifier)
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
                                 .semantics { if (selection.active) this.selected = selected }
                                 .combinedClickable(
@@ -755,18 +726,18 @@ internal fun MangaGrid(
                                 },
                             )
                         else
-                            FilledIconButton(
+                            IconButton(
                                 onClick = { onRead(title) },
                                 modifier =
-                                    Modifier.align(Alignment.BottomEnd).padding(ShelfSpacing.Small).size(ShelfSpacing.Target),
-                                colors =
-                                    IconButtonDefaults.filledIconButtonColors(
-                                        containerColor =
-                                            MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    ),
+                                    Modifier.align(Alignment.BottomEnd).size(ShelfSpacing.Target),
                             ) {
-                                Icon(KomoriIcons.PlayArrow, "Read ${title.title}")
+                                Surface(shape = androidx.compose.foundation.shape.CircleShape,
+                                    color = MaterialTheme.colorScheme.surface,
+                                    contentColor = MaterialTheme.colorScheme.onSurface) {
+                                    Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                                        Icon(KomoriIcons.PlayArrow, "Read ${title.title}", Modifier.size(18.dp))
+                                    }
+                                }
                             }
                     }
                     Text(
