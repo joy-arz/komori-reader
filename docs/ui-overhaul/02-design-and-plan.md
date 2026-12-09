@@ -4,6 +4,8 @@ Komori should feel like opening a well-kept personal bookshelf: paper or charcoa
 
 The installed UI UX Pro Max CLI generated `design-system/komori/MASTER.md`; its landing-page recommendations are retained there only as provenance, not as implementation requirements. Compose and UX searches covered gesture conflicts, dense lists, truncation, loading/empty/error, chips, filters and semantics. Retain meaningful labels, stable lazy keys, recovery close to errors, scalable typography and no gesture-only actions. Taste Skill was not installed; its GitHub README informed the single visual direction, consistent edges, plain copy, real Android review and restraint. No web scripts, effects or software installation. No ornamental moments; the Continue cover is the one accent.
 
+The Compose index specifically recommended virtualized lists, theme typography, semantic descriptions and local-only remembered UI state. It did not return Compose-specific entries for pointer input, font scale or FilterChip, so those decisions use existing Android APIs and app behavior rather than web recommendations. The UX index suggested separate recovery and empty states, reduced motion, and 44px web targets; use Android's 48dp target instead. Keep source swipes on populated catalogs as a secondary shortcut, alongside explicit source tabs and RTL-aware direction.
+
 | Foreground / background | Light | Dark |
 |---|---|---|
 | Main ink / canvas | `#121713` / `#F6F8F5` 16.99:1 | `#E6EEE8` / `#121713` 15.34:1 |

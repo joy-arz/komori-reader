@@ -15,7 +15,7 @@ Evidence includes keyboard/RTL and narrow-layout fixtures in [validation](../VAL
 
 ## Findings by screen
 
-**High** = a core path, destructive distinction or accessibility barrier worth addressing before broad visual work. **Medium** = recurring friction or an adaptation risk. **Low** = secondary polish. Severity is prioritization, not evidence that a crash, clipping or TalkBack failure was reproduced. File anchors refer to `app/src/main/java/app/komori/ui/` unless stated otherwise. Fixes below are presentation changes unless explicitly marked as proposals.
+Severity key: **High (major)** = a core path, destructive distinction or accessibility barrier; **Medium (major if the action cannot be reached, otherwise minor)** = recurring friction or adaptation risk; **Low (minor)** = secondary polish. **Critical** is reserved for a demonstrated data-loss path or a core workflow with no escape. No such failure was reproduced in this static audit. File anchors refer to `app/src/main/java/app/komori/ui/` unless stated otherwise. Fixes below are presentation changes unless explicitly marked as proposals.
 
 | Screen / severity | Code observation and likely impact | Recommended fix |
 | --- | --- | --- |
@@ -74,3 +74,10 @@ All boxes are **open for this branch's overhaul**. Existing instrumented example
 - [ ] **Reader/reliability guard:** test center/outside/double taps, drag/pinch, retry consumption, accessibility actions and Back in both reader modes; jump, zoom, gap, stable forward/backward anchors and page restoration for streamed and downloaded chapters. Use representative Android API 26/30/34/36 fixtures as appropriate; keep physical TalkBack, physical 2 GB/low-storage and OEM battery behavior, real providers/challenges and source availability as separate acceptance, not extrapolations from passing CI.
 
 **Recommended order:** fix ambiguous/destructive labels, accessible controls and narrow-screen hierarchy first; then align browsing/collection/updates and contextual help. Keep the second track (new preferences, feature behavior, storage/backup changes and migrations) out of the UI-only pass.
+
+### Migration gates for proposal-only features
+
+1. For smart libraries, edition links or extra release choices, add optional tables/fields only in a separate schema version. Keep existing category IDs, memberships, chapter keys and foreign keys. Test a version-8 fixture with both imported and remote titles, read/download histories and duplicate release numbers; check that existing selections keep the same result before any new rule is enabled.
+2. For tap zones, profiles, onboarding and advanced reader state, use a new versioned optional preference with a default that reproduces current behavior. Do not backfill by resetting the store. Test missing values, malformed values, old presets, old per-title overrides and every existing exit/gesture while streamed and offline. Do not derive progress offsets from zoom.
+3. For backup extensions, keep v1/v2 import and add a new format version with optional fields, preview, conflict policy and consistency checks. Verify restored data on fresh and nonempty installs. For any user-selected file move, stage a verified copy, publish only after size and digest confirmation, and keep the old files until confirmed. Never include source session cookies.
+4. Cross-source search, update scheduling and reader progression changes do not automatically require migrations, but need separate compatibility tests for source IDs, queued work and normalized positions. Nothing in this branch opts users into those changes.
