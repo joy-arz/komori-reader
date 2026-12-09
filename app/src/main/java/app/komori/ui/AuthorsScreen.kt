@@ -1,6 +1,7 @@
 @file:OptIn(
     androidx.compose.material3.ExperimentalMaterial3Api::class,
     androidx.compose.foundation.ExperimentalFoundationApi::class,
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
 )
 
 package app.komori.ui
@@ -105,11 +106,8 @@ internal fun Authors(vm: ReaderViewModel) {
     val shelfById = remember(shelf) { shelf.associateBy { it.mangaId } }
     val works = feed.items.filter { workFilter.matchesLibrary(shelfById[it.id]) }
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Gutter, vertical = ShelfSpacing.Tight),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
+        AuthorsToolbar { stacked ->
+            Column(if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f)) {
                 Text(
                     if (manage) "Manage following" else "Authors",
                     Modifier.semantics { heading() },
@@ -125,6 +123,8 @@ internal fun Authors(vm: ReaderViewModel) {
                         "· " + sort.label + if (workFilter.active) " · Filtered" else "",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -269,6 +269,16 @@ internal fun Authors(vm: ReaderViewModel) {
                     },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AuthorsToolbar(content: @Composable FlowRowScope.(stacked: Boolean) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = ShelfSpacing.Gutter, vertical = ShelfSpacing.Tight)) {
+        val stacked = maxWidth < 304.dp || LocalDensity.current.fontScale > 1.3f
+        FlowRow(Modifier.fillMaxWidth(), itemVerticalAlignment = Alignment.CenterVertically) {
+            content(stacked)
         }
     }
 }

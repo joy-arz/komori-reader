@@ -545,8 +545,7 @@ private fun EditorialTitleHeader(manga: Manga, resumeLabel: String?) {
             null,
             Modifier.size(92.dp, 132.dp)
                 .clip(MaterialTheme.shapes.extraSmall)
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .clearAndSetSemantics {},
+                .background(MaterialTheme.colorScheme.surfaceContainer),
             contentScale = ContentScale.Crop,
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
