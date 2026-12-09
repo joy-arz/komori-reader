@@ -186,7 +186,8 @@ internal fun Downloads(vm: ReaderViewModel) {
                 }
             }
             groups.forEach { (mangaId, chapters) ->
-                if (groupByTitle) item(key = "title-$mangaId") {
+                // A one-chapter group needs no separate selector: long-pressing its card selects the same item.
+                if (groupByTitle && chapters.size > 1) item(key = "title-$mangaId") {
                     Box(
                         Modifier.fillMaxWidth()
                             .heightIn(min = ShelfSpacing.Target)
@@ -240,6 +241,7 @@ internal fun Downloads(vm: ReaderViewModel) {
                         detail = detail,
                         error = download.error,
                         cover = mangaById[download.mangaId],
+                        series = if (groupByTitle && chapters.size == 1) mangaById[download.mangaId]?.title else null,
                         checked = checked,
                         modifier = Modifier.combinedClickable(
                             onLongClickLabel = "Select download",
@@ -257,7 +259,7 @@ internal fun Downloads(vm: ReaderViewModel) {
                                 )
                             }
                         } else null,
-                        progress = if (download.state != "Complete") {
+                        progress = if (download.state != "Complete" && (download.done > 0 || transfer != null)) {
                             {
                                 if (transfer != null && (transfer.resolving || transfer.totalBytes <= 0)) {
                                     LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -440,6 +442,7 @@ internal fun DownloadListRow(
     detail: String,
     error: String = "",
     cover: Manga? = null,
+    series: String? = null,
     checked: Boolean = false,
     modifier: Modifier = Modifier,
     checkbox: (@Composable () -> Unit)? = null,
@@ -459,7 +462,12 @@ internal fun DownloadListRow(
                     cover, null, Modifier.size(40.dp, 57.dp).clip(MaterialTheme.shapes.extraSmall),
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleSmall, color = textColor)
+                    if (series != null) Text(series, style = MaterialTheme.typography.titleSmall, color = textColor)
+                    Text(
+                        title,
+                        style = if (series == null) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelMedium,
+                        color = textColor,
+                    )
                     Text(
                         statusLabel,
                         style = MaterialTheme.typography.labelMedium,
