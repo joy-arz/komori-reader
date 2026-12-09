@@ -1,8 +1,9 @@
 package app.komori
 
-import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.datastore.preferences.core.*
@@ -63,37 +64,44 @@ class SourceConsentTest {
     @Test fun firstAdultToggleCanBeDeclinedThenConfirmedOnceAcrossSourcesAndViewModels() = runBlocking<Unit> {
         val app = compose.activity.application as KomoriApp
         val previous = app.settings.flow.first()
-        var vm: ReaderViewModel? = null
+        val currentModel = mutableStateOf<ReaderViewModel?>(null)
         try {
             sourceNames.keys.forEach { app.settings.enableSource(it, it in setOf("demonic", "weeb")) }
             app.settings.set("adultSourcesConfirmed", false)
             fun awaitSettings(predicate: (Settings) -> Boolean) {
-                compose.waitUntil(5000) { vm?.settings?.value?.let(predicate) == true }
+                compose.waitUntil(5000) { currentModel.value?.settings?.value?.let(predicate) == true }
                 assertTrue("The UI state must also be committed to storage", runBlocking { predicate(app.settings.flow.first()) })
             }
-            fun show() {
-                compose.runOnUiThread {
-                    val model = ReaderViewModel(app); vm = model
-                    compose.activity.setContent { MaterialTheme {
-                        val settings by model.settings.collectAsStateWithLifecycle()
-                        androidx.compose.runtime.key(model) { SettingsScreen(model, settings) }
-                    } }
-                }
-                compose.onNodeWithText("Sources").performClick()
+            val activity = compose.activity
+            compose.runOnUiThread {
+                currentModel.value = ReaderViewModel(app)
+                // Mount a fresh host once instead of replacing the content of a live composition.
+                activity.setContentView(ComposeView(activity).apply {
+                    setContent {
+                        MaterialTheme {
+                            currentModel.value?.let { model ->
+                                val settings by model.settings.collectAsStateWithLifecycle()
+                                SettingsScreen(model, settings)
+                            }
+                        }
+                    }
+                })
             }
-            show()
+            awaitSettings { !it.adultSourcesConfirmed && it.enabledSources.split(',').toSet() == setOf("demonic", "weeb") }
+            compose.onNodeWithText("Sources").performClick()
             compose.onNodeWithContentDescription("Enable Nhentai").performScrollTo().performClick()
             compose.waitUntil(5000) { compose.onAllNodesWithText("Adults only · 18+").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Adults only · 18+").assertIsDisplayed()
             assertFalse("nhentai" in app.settings.flow.first().enabledSources.split(','))
             compose.onNodeWithText("No, keep disabled").performClick()
+            compose.onNodeWithText("Adults only · 18+").assertDoesNotExist()
             assertFalse(app.settings.flow.first().adultSourcesConfirmed)
             compose.onNodeWithContentDescription("Enable Nhentai").performClick()
             compose.waitUntil(5000) { compose.onAllNodesWithText("Adults only · 18+").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("I am 18 or older").performClick()
             awaitSettings { it.adultSourcesConfirmed && "nhentai" in it.enabledSources.split(',') }
             compose.onNodeWithContentDescription("Enable Nhentai").assertIsOn()
-            compose.waitUntil(5000) { vm!!.pendingAdultSource.value == null }
+            compose.waitUntil(5000) { currentModel.value!!.pendingAdultSource.value == null }
             compose.onNodeWithContentDescription("Enable HentaiZap").performScrollTo().performClick()
             awaitSettings { "zap" in it.enabledSources.split(',') }
             compose.onNodeWithContentDescription("Enable HentaiZap").assertIsOn()
@@ -102,15 +110,19 @@ class SourceConsentTest {
             awaitSettings { "atsuadult" in it.enabledSources.split(',') }
             compose.onNodeWithContentDescription("Enable Atsumaru 18+").assertIsOn()
             compose.onNodeWithText("Adults only · 18+").assertDoesNotExist()
-            withContext(Dispatchers.Main) { vm!!.viewModelScope.cancel() }
-            show()
+            compose.onNodeWithText("All settings").performClick()
+            compose.runOnIdle {
+                currentModel.value!!.viewModelScope.cancel()
+                currentModel.value = ReaderViewModel(app)
+            }
+            awaitSettings { it.adultSourcesConfirmed && "atsuadult" in it.enabledSources.split(',') }
+            compose.onNodeWithText("Sources").performClick()
             compose.onNodeWithContentDescription("Enable ImHentai").performScrollTo().performClick()
             awaitSettings { "imhentai" in it.enabledSources.split(',') }
             compose.onNodeWithContentDescription("Enable ImHentai").assertIsOn()
             compose.onNodeWithText("Adults only · 18+").assertDoesNotExist()
         } finally {
-            withContext(Dispatchers.Main) { vm?.viewModelScope?.cancel() }
-            compose.runOnUiThread { compose.activity.setContent {} }
+            withContext(Dispatchers.Main) { currentModel.value?.viewModelScope?.cancel() }
             for (key in sourceNames.keys) {
                 if (key in previous.enabledSources.split(',') && key in SourceConsentPolicy.adultSources) app.settings.confirmAdultSource(key)
                 else app.settings.enableSource(key, key in previous.enabledSources.split(','))

@@ -4,13 +4,36 @@ import android.webkit.CookieManager
 import androidx.test.platform.app.InstrumentationRegistry
 import app.komori.data.SourceSessions
 import kotlinx.coroutines.runBlocking
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Cookie
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class SourceSessionTest {
+    private fun cookiesForCall(client: OkHttpClient, url: String): List<Cookie> {
+        var cookies = emptyList<Cookie>()
+        // Sample the jar inside the production call's cookie epoch without sending network traffic.
+        val offline = client.newBuilder().addInterceptor { chain ->
+            val request = chain.request()
+            cookies = client.cookieJar.loadForRequest(request.url)
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body("".toResponseBody())
+                .build()
+        }.build()
+        offline.newCall(Request.Builder().url(url).build()).execute().close()
+        return cookies
+    }
+
     @Test fun nhentaiAgeVerificationIsPersistedForBrowserAndNativeRequests() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val origin = "https://nhentai.net/"
@@ -25,7 +48,7 @@ class SourceSessionTest {
         sessions.prepareVerification("nhentai")
         val browserCookie = CookieManager.getInstance().getCookie(origin).orEmpty()
         assertTrue(browserCookie.split(';').any { it.trim() == "age_verified=1" })
-        assertTrue(sessions.client().cookieJar.loadForRequest("${origin}g/1/".toHttpUrl()).any {
+        assertTrue(cookiesForCall(sessions.client(), "${origin}g/1/").any {
             it.name == "age_verified" && it.value == "1"
         })
     }
@@ -36,26 +59,26 @@ class SourceSessionTest {
         fun setCookie(value: String) {
             val done = CountDownLatch(1)
             instrumentation.runOnMainSync {
-                CookieManager.getInstance().setCookie(origin, value) { done.countDown() }
+                CookieManager.getInstance().setCookie("${origin}g/", value) { done.countDown() }
             }
             assertTrue(done.await(5, TimeUnit.SECONDS))
             CookieManager.getInstance().flush()
         }
+        val sessions = SourceSessions(instrumentation.targetContext)
         setCookie("komori_session_test=verified; Path=/g/; Secure; HttpOnly; Max-Age=60")
         try {
-            val sessions = SourceSessions(instrumentation.targetContext)
-            val jar = sessions.client().cookieJar
-            assertTrue(jar.loadForRequest("${origin}g/1/".toHttpUrl()).any {
+            val client = sessions.client()
+            assertTrue(cookiesForCall(client, "${origin}g/1/").any {
                 it.name == "komori_session_test" && it.value == "verified"
             })
-            assertFalse(jar.loadForRequest("${origin}search/".toHttpUrl()).any {
+            assertFalse(cookiesForCall(client, "${origin}search/").any {
                 it.name == "komori_session_test"
             })
-            assertTrue(jar.loadForRequest("https://images.example.com/".toHttpUrl()).isEmpty())
-            assertTrue(jar.loadForRequest("http://nhentai.net/g/1/".toHttpUrl()).isEmpty())
+            assertTrue(cookiesForCall(client, "https://images.example.com/g/1/").isEmpty())
+            assertTrue(cookiesForCall(client, "http://nhentai.net/g/1/").isEmpty())
             assertTrue(sessions.userAgent.isNotBlank())
         } finally {
-            setCookie("komori_session_test=; Path=/g/; Secure; Max-Age=0")
+            setCookie("komori_session_test=; Path=/g/; Secure; HttpOnly; Max-Age=0")
         }
     }
 }
