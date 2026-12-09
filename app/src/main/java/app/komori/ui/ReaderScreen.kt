@@ -14,13 +14,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
@@ -30,9 +32,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import app.komori.domain.ReaderTapZones
 import app.komori.data.SavedImages
 import androidx.compose.ui.unit.dp
@@ -42,7 +47,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.komori.domain.ReaderContinuity
-import app.komori.MainActivity
 import app.komori.domain.ReadingMode
 import app.komori.domain.Release
 import com.davemorrissey.labs.subscaleview.ImageSource
@@ -147,30 +151,14 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
     }) {
         Column(Modifier.fillMaxSize()) {
             if (controls)
-                Row(
-                    Modifier.fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RoundControl(KomoriIcons.ArrowBack, "Close reader", vm::closeReader)
-                    Column(Modifier.weight(1f)) {
-                        Text(chapter.label, style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            chapter.groupNames,
-                            color = Color.LightGray,
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                        )
-                    }
-                    Text(
-                        "${page + 1} / $count",
-                        Modifier.clickable { jump = true }.heightIn(min = 48.dp).wrapContentHeight().padding(8.dp),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                    RefreshControl("Refresh reading", refreshing || !ready && error == null, vm::refreshReader)
-                    RoundControl(KomoriIcons.Tune, "Reader settings", { options = true })
-                }
+                ReaderHeader(
+                    title = chapter.label,
+                    group = chapter.groupNames,
+                    refreshing = refreshing || !ready && error == null,
+                    onClose = vm::closeReader,
+                    onRefresh = vm::refreshReader,
+                    onSettings = { options = true },
+                )
             if (mode == ReadingMode.WEBTOON && ready) {
                 WebtoonReader(vm, chapter, Modifier.weight(1f).graphicsLayer(alpha = 1f - settings.dim / 100f), onTap = { controls = !controls }, controlBounds = { viewportBounds },
                     onLongPressPage = { release, page -> requestImageSave(ReaderSaveTarget(release, page)) })
@@ -184,14 +172,17 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
                 ) {
                     if (error != null)
                         Column(
-                            Modifier.padding(24.dp),
+                            Modifier.padding(ShelfSpacing.Section),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Text(error!!)
                             if (sourceAction)
                                 VerifySourceButton(vm, app.komori.data.sourceKey(chapter.mangaId))
                             if (retryCountdown > 0) Text("Retrying this page in ${retryCountdown}s")
-                            Button(onClick = { vm.retryPage() }) { Text("Retry") }
+                            Button(
+                                onClick = { vm.retryPage() },
+                                modifier = Modifier.heightIn(min = ShelfSpacing.Target),
+                            ) { Text("Retry") }
                         }
                     else if (file == null) CircularProgressIndicator()
                     else
@@ -278,62 +269,38 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
                         }
                 }
             if (controls) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                ReaderFooter(
+                    mode = mode,
+                    progress = "${page + 1} / $count",
+                    onSettings = { options = true },
+                    onJump = { jump = true },
+                    onHide = { controls = false },
                 ) {
-                    TextButton(onClick = { options = true }) { Text(mode.label) }
-                    TextButton(onClick = { controls = false }) { Text("Hide controls") }
-                }
-                if (mode != ReadingMode.WEBTOON) {
-                    Text(
-                        "Swipe or tap edges to turn · Pinch to zoom",
-                        Modifier.align(Alignment.CenterHorizontally),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.LightGray,
-                    )
-                    TextButton(onClick = { jump = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Go to chapter / page") }
-                    Row(
-                        Modifier.fillMaxWidth().padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        val previous: @Composable () -> Unit = {
-                            OutlinedButton(
-                                onClick = { navigate(-1) },
-                                enabled = (page > 0 || vm.previousChapter(chapter) != null) && file != null,
-                            ) {
-                                Text("Previous")
-                            }
-                        }
-                        val next: @Composable () -> Unit = {
-                            val endOfTitle = page + 1 >= count && vm.nextChapter(chapter) == null
-                            ActionButton(onClick = { if (endOfTitle) vm.startReading(true) else navigate(1) }, enabled = file != null) {
-                                Text(if (endOfTitle) "Read again" else if (page + 1 < count) "Next page" else "Next chapter")
-                            }
-                        }
-                        if (mode == ReadingMode.RTL) {
-                            next()
-                            previous()
-                        } else {
-                            previous()
-                            next()
-                        }
+                    if (mode != ReadingMode.WEBTOON) {
+                        val endOfTitle = page + 1 >= count && vm.nextChapter(chapter) == null
+                        ReaderPageNavigation(
+                            rtl = mode == ReadingMode.RTL,
+                            previousEnabled = (page > 0 || vm.previousChapter(chapter) != null) && file != null,
+                            nextEnabled = file != null,
+                            nextLabel = if (endOfTitle) "Read again" else if (page + 1 < count) "Next page" else "Next chapter",
+                            onPrevious = { navigate(-1) },
+                            onNext = { if (endOfTitle) vm.startReading(true) else navigate(1) },
+                        )
                     }
                 }
             }
         }
         if (!controls)
             Surface(
-                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
-                color = Color.Black.copy(alpha = 0.8f),
-                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(ShelfSpacing.Medium),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                shape = MaterialTheme.shapes.small,
             ) {
                 Text(
                     "${page + 1} / $count",
-                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelSmall,
+                    Modifier.padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Tight),
+                    style = MaterialTheme.typography.labelMedium,
                 )
             }
     }
@@ -350,6 +317,7 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
             confirmButton = {
                 TextButton(
                     enabled = !savingImage,
+                    modifier = Modifier.heightIn(min = ShelfSpacing.Target),
                     onClick = {
                         val selected = target
                         saveTarget = null
@@ -358,61 +326,263 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
                 ) { Text(if (savingImage) "Saving…" else "Save Image") }
             },
             dismissButton = {
-                TextButton(enabled = !savingImage, onClick = { saveTarget = null }) { Text("Cancel") }
+                TextButton(
+                    enabled = !savingImage,
+                    onClick = { saveTarget = null },
+                    modifier = Modifier.heightIn(min = ShelfSpacing.Target),
+                ) {
+                    Text("Cancel")
+                }
             },
         )
     }
     gapTarget?.let { next ->
-        AlertDialog(onDismissRequest = { vm.readerGapTarget.value = null }, title = { Text("Chapter gap") },
+        AlertDialog(
+            onDismissRequest = { vm.readerGapTarget.value = null },
+            title = { Text("Chapter gap") },
             text = { Text(ReaderContinuity.gap(chapter, next).orEmpty()) },
-            confirmButton = { TextButton(onClick = { vm.readerGapTarget.value = null; vm.finishChapter() }) { Text("Continue") } },
-            dismissButton = { TextButton(onClick = { vm.readerGapTarget.value = null }) { Text("Stay here") } })
+            confirmButton = {
+                TextButton(
+                    onClick = { vm.readerGapTarget.value = null; vm.finishChapter() },
+                    modifier = Modifier.heightIn(min = ShelfSpacing.Target),
+                ) { Text("Continue") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { vm.readerGapTarget.value = null },
+                    modifier = Modifier.heightIn(min = ShelfSpacing.Target),
+                ) { Text("Stay here") }
+            },
+        )
     }
     if (jump) ReaderJumpDialog(vm, chapter, page, count) { jump = false }
     if (options)
         ModalBottomSheet(
             onDismissRequest = { options = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Column(
                 Modifier.fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = 24.dp)
+                    .padding(horizontal = ShelfSpacing.Section)
+                    .padding(bottom = ShelfSpacing.Section)
             ) {
                 Text("Reading mode", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "Saved for this title. Other titles keep their own settings.",
-                    Modifier.padding(top = 8.dp, bottom = 16.dp),
+                    if (mode == ReadingMode.WEBTOON) "Scroll to read. Pinch to zoom, or tap the center to show controls."
+                    else "Swipe or tap the edges to turn pages. Pinch to zoom, or tap the center to show controls.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "Saved for this title. Other titles keep their own settings.",
+                    Modifier.padding(top = ShelfSpacing.Tight, bottom = ShelfSpacing.Small),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
                 val choices =
                     listOf("" to "Use app default") + ReadingMode.entries.map { it.key to it.label }
-                choices.forEach { (key, label) ->
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable { vm.titleReaderMode(key) }
-                            .heightIn(min = 52.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(override == key, onClick = { vm.titleReaderMode(key) })
-                        Text(label, Modifier.padding(start = 8.dp))
+                Column(Modifier.selectableGroup()) {
+                    choices.forEach { (key, label) ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(MaterialTheme.shapes.small)
+                                .selectable(
+                                    selected = override == key,
+                                    role = Role.RadioButton,
+                                    onClick = { vm.titleReaderMode(key) },
+                                )
+                                .heightIn(min = ShelfSpacing.Target)
+                                .padding(horizontal = ShelfSpacing.Small, vertical = ShelfSpacing.Tight),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
+                        ) {
+                            RadioButton(override == key, onClick = null)
+                            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                        }
                     }
                 }
-                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                HorizontalDivider(Modifier.padding(vertical = ShelfSpacing.Medium))
                 ReaderTools(vm, settings)
-                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                HorizontalDivider(Modifier.padding(vertical = ShelfSpacing.Medium))
                 Text(
                     "Tap the middle of the screen to show or hide controls. Paged mode: use edges or swipes to turn pages; pinch to zoom and drag to pan. Webtoon: scroll to read and pinch to zoom.",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Button(
                     onClick = { options = false },
-                    modifier = Modifier.align(Alignment.End).padding(top = 16.dp),
+                    modifier = Modifier.align(Alignment.End).padding(top = ShelfSpacing.Gutter)
+                        .heightIn(min = ShelfSpacing.Target),
                 ) {
                     Text("Done")
                 }
             }
         }
+}
+
+@Composable
+private fun ReaderHeader(
+    title: String,
+    group: String,
+    refreshing: Boolean,
+    onClose: () -> Unit,
+    onRefresh: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer) {
+        Row(
+            Modifier.padding(horizontal = ShelfSpacing.Tight),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClose, Modifier.size(ShelfSpacing.Target)) {
+                Icon(KomoriIcons.ArrowBack, "Close reader", Modifier.size(ShelfSpacing.Icon))
+            }
+            Column(Modifier.weight(1f).padding(horizontal = ShelfSpacing.Tight, vertical = ShelfSpacing.Small)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (group.isNotBlank())
+                    Text(
+                        group,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+            }
+            IconButton(
+                onClick = onRefresh,
+                enabled = !refreshing,
+                modifier = Modifier.size(ShelfSpacing.Target).semantics {
+                    contentDescription = if (refreshing) "Refresh reading in progress" else "Refresh reading"
+                },
+            ) {
+                if (refreshing) CircularProgressIndicator(Modifier.size(ShelfSpacing.Icon), strokeWidth = 2.dp)
+                else Icon(KomoriIcons.Refresh, null, Modifier.size(ShelfSpacing.Icon))
+            }
+            IconButton(onSettings, Modifier.size(ShelfSpacing.Target)) {
+                Icon(KomoriIcons.Tune, "Reader settings", Modifier.size(ShelfSpacing.Icon))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReaderFooter(
+    mode: ReadingMode,
+    progress: String,
+    onSettings: () -> Unit,
+    onJump: () -> Unit,
+    onHide: () -> Unit,
+    navigation: @Composable () -> Unit,
+) {
+    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column {
+            Row(
+                Modifier.fillMaxWidth().padding(start = ShelfSpacing.Small, end = ShelfSpacing.Tight),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
+            ) {
+                TextButton(
+                    onClick = onSettings,
+                    modifier = Modifier.weight(1f).heightIn(min = ShelfSpacing.Target),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+                    contentPadding = PaddingValues(horizontal = ShelfSpacing.Small, vertical = ShelfSpacing.Tight),
+                ) {
+                    Text(mode.label, textAlign = TextAlign.Center)
+                }
+                Box(
+                    Modifier.weight(1f)
+                        .clip(MaterialTheme.shapes.small)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .clickable(role = Role.Button, onClickLabel = "Go to chapter / page", onClick = onJump)
+                        .heightIn(min = ShelfSpacing.Target)
+                        .padding(horizontal = ShelfSpacing.Small, vertical = ShelfSpacing.Tight),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(progress, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+                        Text(
+                            "Go to chapter / page",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+                IconButton(onHide, Modifier.size(ShelfSpacing.Target)) {
+                    Icon(KomoriIcons.Close, "Hide controls", Modifier.size(ShelfSpacing.Icon))
+                }
+            }
+            navigation()
+        }
+    }
+}
+
+@Composable
+private fun ReaderPageNavigation(
+    rtl: Boolean,
+    previousEnabled: Boolean,
+    nextEnabled: Boolean,
+    nextLabel: String,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(
+            start = ShelfSpacing.Medium, end = ShelfSpacing.Medium, bottom = ShelfSpacing.Small,
+        ),
+        horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val button = Modifier.weight(1f).heightIn(min = ShelfSpacing.Target)
+        val padding = PaddingValues(horizontal = ShelfSpacing.Small, vertical = ShelfSpacing.Small)
+        val previous: @Composable () -> Unit = {
+            OutlinedButton(onPrevious, button, enabled = previousEnabled, contentPadding = padding) {
+                Text("Previous", textAlign = TextAlign.Center)
+            }
+        }
+        val next: @Composable () -> Unit = {
+            FilledTonalButton(onNext, button, enabled = nextEnabled, contentPadding = padding) {
+                Text(nextLabel, textAlign = TextAlign.Center)
+            }
+        }
+        if (rtl) {
+            next()
+            previous()
+        } else {
+            previous()
+            next()
+        }
+    }
+}
+
+@ShelfPreview
+@Composable
+private fun ReaderChromePreview() = ShelfPreviewTheme {
+    // The reader uses Night even when the rest of the app is in Day.
+    MaterialTheme(colorScheme = Night) {
+        Column(Modifier.fillMaxWidth().background(Color.Black)) {
+            ReaderHeader(
+                title = "Chapter 108: The road home",
+                group = "An especially long release group name",
+                refreshing = false,
+                onClose = {},
+                onRefresh = {},
+                onSettings = {},
+            )
+            Spacer(Modifier.height(ShelfSpacing.Target))
+            ReaderFooter(ReadingMode.RTL, "108 / 108", onSettings = {}, onJump = {}, onHide = {}) {
+                ReaderPageNavigation(
+                    rtl = true,
+                    previousEnabled = true,
+                    nextEnabled = true,
+                    nextLabel = "Next chapter",
+                    onPrevious = {},
+                    onNext = {},
+                )
+            }
+        }
+    }
 }
