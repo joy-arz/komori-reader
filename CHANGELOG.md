@@ -1,5 +1,11 @@
 # Komori changelog
 
+## 0.8.26
+
+- Give Library and Discover a quieter, cover-first layout with compact filters, a clearer Continue reading card, and more specific empty and source-error states.
+- Make title details easier to scan, explain Smart Chapters alongside chapter filters, and make queue status and offline reading actions clearer in Downloads.
+- Regroup Settings and restyle the dark reader controls without changing how pages are drawn or reading positions are stored. Keep existing libraries, settings, progress and downloaded files in place.
+
 ## 0.8.25
 
 - Recover older HentaiZap galleries whose page manifest advertises PNG files that are actually JPEG. Retry the JPEG sibling only after the published page is missing or cannot be decoded, and preserve resume identity across the extension or image-host repair.
