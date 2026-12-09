@@ -14,3 +14,5 @@ No images from the concept ship with the app. Verification art is synthetic, gen
 [Library](evidence/forest/komori-360x640-dark-library.png) · [Discover](evidence/forest/komori-360x640-dark-discover.png) · [Authors](evidence/forest/komori-360x640-dark-authors.png) · [Downloads](evidence/forest/komori-360x640-dark-downloads.png) · [Settings](evidence/forest/komori-360x640-dark-settings.png) · [Light Library](evidence/forest/komori-360x640-light-library.png)
 
 Debug and instrumentation builds, debug lint, unit tests (262 passed, 9 skipped), and 14 Python tests passed. API 30 captures passed at 360×640 in both themes at normal and 200% text, with no system animation at 200%. The small-phone test asserts three distinct cover columns in Compact mode and reaches the completed fixture through the Offline scope at both text sizes.
+
+All [seven focused device tests](evidence/forest/device-api30.log) passed after adding cleanup for the paused screenshot fixture. The first run found two chapters named `Chapter 2` because the screenshot and queue fixtures both contributed one. No production behavior or queue assertions changed for the rerun.
