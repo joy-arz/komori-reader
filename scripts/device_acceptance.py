@@ -107,6 +107,17 @@ def synthetic_png():
 PNG = synthetic_png()
 
 
+def find_ui_node(tree, label, package):
+    return next((node for node in tree.iter("node")
+                 if node.get("package") == package
+                 and label in (node.get("text"), node.get("content-desc"))), None)
+
+
+def offline_download_action(tree, package):
+    return next((node for label in ("Read offline", "Recovery fixture")
+                 if (node := find_ui_node(tree, label, package)) is not None), None)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adb", default="adb")
@@ -146,10 +157,19 @@ def main():
                 or re.findall(r"UserInfo\{(\d+):", shell("pm list users")) != ["0"]
                 or not installed or any(p.startswith("package:app.komori.reader") for p in installed)):
             raise SystemExit("Stable acceptance requires a fresh disposable emulator with only user 0")
-    run("root")
-    run("wait-for-device")
-    if shell("id -u") != "0":
-        raise SystemExit("A rootable disposable emulator is required.")
+    def root_ready():
+        try:
+            if shell("getprop ro.kernel.qemu") != "1":
+                return False
+            if shell("id -u") == "0":
+                return True
+            run("root")
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            # Restarting adbd can drop the transport before `adb root` returns.
+            pass
+        return False
+
+    wait_for(root_ready, "A rootable disposable emulator is required.", seconds=45)
     def restore_network():
         for service in ("wifi", "data"):
             subprocess.run([*adb, "shell", f"svc {service} enable"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
@@ -249,16 +269,18 @@ def main():
                 # Return no nodes so the existing bounded wait retries the capture.
                 return ET.Element("hierarchy")
 
+        def tap_node(node):
+            if node is None:
+                return False
+            x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
+            shell(f"input tap {(x1+x2)//2} {(y1+y2)//2}")
+            return True
+
         def tap(text):
-            for node in tree().iter("node"):
-                if node.get("text") == text or node.get("content-desc") == text:
-                    x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
-                    shell(f"input tap {(x1+x2)//2} {(y1+y2)//2}")
-                    return True
-            return False
+            return tap_node(find_ui_node(tree(), text, package))
 
         def visible(text):
-            return any(node.get("text") == text or node.get("content-desc") == text for node in tree().iter("node"))
+            return find_ui_node(tree(), text, package) is not None
 
         def confirm_fullscreen_tutorial():
             if shell("settings get secure immersive_mode_confirmations") == "confirmed":
@@ -293,9 +315,19 @@ def main():
         wait_for(library_ready, "Library fixture missing after upgrade")
         library_ms = round((time.monotonic() - start) * 1000)
         wait_for(lambda: tap("Downloads"), "Downloads action missing")
-        wait_for(lambda: visible("Read offline"), "Offline reading action missing")
+        def open_offline_download():
+            snapshot = tree()
+            action = offline_download_action(snapshot, package)
+            if action is None:
+                return False
+            if find_ui_node(snapshot, "Read offline", package) is None:
+                # Grouped Downloads opens the title before showing its chapter actions.
+                tap_node(action)
+                return False
+            return tap_node(action)
+
         start = time.monotonic()
-        wait_for(lambda: tap("Read offline"), "Offline reading action could not be tapped")
+        wait_for(open_offline_download, "Offline download could not be opened from its chapter action")
         confirm_fullscreen_tutorial()
         wait_for(lambda: visible("2 / 3"), "Saved page was not restored")
         reader_ms = round((time.monotonic() - start) * 1000)
