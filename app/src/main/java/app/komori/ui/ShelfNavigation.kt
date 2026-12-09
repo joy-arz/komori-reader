@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -34,7 +35,7 @@ private val DockShape = RoundedCornerShape(32.dp)
 private val DockPill = RoundedCornerShape(26.dp)
 private val DockPadding = 5.dp
 private const val ActiveWeight = 1.9f
-private const val DockMotionMillis = 240
+private const val DockMotionMillis = 150
 
 private val Destinations = listOf(
     Triple("Library", "Library", KomoriIcons.CollectionsBookmark),
@@ -90,7 +91,7 @@ internal fun ShelfNavigation(selected: Int, choose: (Int) -> Unit) {
                 .padding(DockPadding),
         ) {
             Box(
-                Modifier.offset(x = unit * indicatorIndex)
+                Modifier.offset { IntOffset((unit * indicatorIndex).roundToPx(), 0) }
                     .size(width = unit * activeWeight, height = ShelfSpacing.Target)
                     .clip(DockPill)
                     .background(colors.secondaryContainer)
@@ -99,13 +100,8 @@ internal fun ShelfNavigation(selected: Int, choose: (Int) -> Unit) {
             Row(Modifier.fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
                 Destinations.forEachIndexed { index, (name, shortName, icon) ->
                     val active = selected == index
-                    val weight by motion.animateFloat(
-                        transitionSpec = { tween(DockMotionMillis, easing = FastOutSlowInEasing) },
-                        label = "$name dock width",
-                    ) { if (it == index) activeWeight else 1f }
-                    val reveal = if (expanded) ((weight - 1.4f) / .5f).coerceIn(0f, 1f) else 0f
                     Row(
-                        Modifier.weight(weight)
+                        Modifier.weight(if (active) activeWeight else 1f)
                             .height(ShelfSpacing.Target)
                             .clip(DockPill)
                             .selectable(active, role = Role.Tab, onClick = { choose(index) })
@@ -118,11 +114,13 @@ internal fun ShelfNavigation(selected: Int, choose: (Int) -> Unit) {
                             icon, null, Modifier.size(20.dp),
                             tint = if (active) colors.primary else colors.onSurfaceVariant,
                         )
-                        if (active && reveal > 0f) {
+                        if (active && expanded) {
                             Spacer(Modifier.width(5.dp))
                             Text(
                                 shortName,
-                                Modifier.clearAndSetSemantics {}.graphicsLayer { alpha = reveal },
+                                Modifier.clearAndSetSemantics {}.graphicsLayer {
+                                    alpha = (1f - kotlin.math.abs(indicatorIndex - index) / .8f).coerceIn(0f, 1f)
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.onSurface,
                                 maxLines = 1,

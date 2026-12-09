@@ -6,11 +6,13 @@
 
 package app.komori.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -20,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -37,11 +40,20 @@ internal fun Downloads(vm: ReaderViewModel) {
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val manga by vm.library.collectAsStateWithLifecycle()
     var queueView by rememberSaveable { mutableStateOf("All") }
-    val visibleDownloads = downloads.filter {
+    var openTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    var groupByTitle by rememberSaveable { mutableStateOf(true) }
+    val titleId = openTitle
+    val titleOverview = groupByTitle && titleId == null
+    val scopedDownloads = remember(downloads, queueView) { downloads.filter {
         when (queueView) { "Queue" -> it.state != "Complete"; "Offline" -> it.state == "Complete"; else -> true }
+    } }
+    val visibleDownloads = remember(scopedDownloads, titleId) {
+        if (titleId == null) scopedDownloads else scopedDownloads.filter { it.mangaId == titleId }
     }
     val downloadIds = visibleDownloads.map { it.releaseId }
     val selection = rememberMultiSelection(downloadIds)
+    fun closeTitle() { openTitle = null; selection.clear() }
+    BackHandler(titleId != null) { closeTitle() }
     var deleting by remember { mutableStateOf<Download?>(null) }
     val active = downloads.count { it.state in DownloadPolicy.activeStates }
     val complete = downloads.count { it.state == "Complete" }
@@ -95,13 +107,19 @@ internal fun Downloads(vm: ReaderViewModel) {
             },
             confirmButton = { TextButton(onClick = { clearDialog = false }) { Text("Cancel") } },
         )
-    var groupByTitle by rememberSaveable { mutableStateOf(true) }
     val environment by remember(vm.app) { downloadEnvironment(vm.app) }.collectAsStateWithLifecycle(DownloadEnvironment())
     val mangaById = remember(manga) { manga.associateBy { it.id } }
-    val ordered = visibleDownloads.sortedWith(compareBy<Download> { it.state == "Complete" }.thenBy { it.queuePosition }.thenBy { it.releaseId })
-    val queuePositions = remember(ordered) { ordered.withIndex().associate { (index, item) -> item.releaseId to index + 1 } }
-    val groups = if (groupByTitle) ordered.groupBy { it.mangaId } else linkedMapOf("" to ordered)
+    val ordered = remember(visibleDownloads) { visibleDownloads.sortedWith(compareBy<Download> { it.state == "Complete" }.thenBy { it.queuePosition }.thenBy { it.releaseId }) }
+    val queuePositions = remember(scopedDownloads) {
+        scopedDownloads.sortedWith(compareBy<Download> { it.state == "Complete" }.thenBy { it.queuePosition }.thenBy { it.releaseId })
+            .withIndex().associate { (index, item) -> item.releaseId to index + 1 }
+    }
+    val groups = remember(ordered) { ordered.groupBy { it.mangaId } }
+    val summaries = remember(downloads) { downloads.groupBy { it.mangaId }.mapValues { (_, list) -> titleDownloadProgress(list) } }
+    val overviewScroll = rememberLazyListState()
+    val chapterScroll = key(titleId) { rememberLazyListState() }
     LazyColumn(
+        state = if (titleId == null) overviewScroll else chapterScroll,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = ShelfSpacing.Gutter,
@@ -111,7 +129,17 @@ internal fun Downloads(vm: ReaderViewModel) {
         ),
         verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
     ) {
-        item {
+        if (titleId != null) item(key = "title-header") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RoundControl(KomoriIcons.ArrowBack, "Back to download titles", ::closeTitle)
+                Column(Modifier.weight(1f)) {
+                    Text(mangaById[titleId]?.title ?: "Downloaded title",
+                        Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                    Text("$queueView · ${visibleDownloads.size} chapters",
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        } else item {
             DownloadHeading(active, complete) {
                 Box {
                     IconButton(
@@ -185,38 +213,25 @@ internal fun Downloads(vm: ReaderViewModel) {
                     )
                 }
             }
-            groups.forEach { (mangaId, chapters) ->
-                // A one-chapter group needs no separate selector: long-pressing its card selects the same item.
-                if (groupByTitle && chapters.size > 1) item(key = "title-$mangaId") {
-                    Box(
-                        Modifier.fillMaxWidth()
-                            .heightIn(min = ShelfSpacing.Target)
-                            .semantics { heading() }
-                            .combinedClickable(
-                                onLongClickLabel = "Select title downloads",
-                                onLongClick = {
-                                    selection.active = true
-                                    selection.ids = (selection.ids + chapters.map { it.releaseId }).distinct()
-                                },
-                                onClick = {
-                                    if (selection.active) {
-                                        val groupIds = chapters.map { it.releaseId }
-                                        selection.ids = if (groupIds.all { it in selection.ids }) selection.ids - groupIds.toSet()
-                                            else (selection.ids + groupIds).distinct()
-                                    }
-                                },
-                            )
-                            .padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Small),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        Text(
-                            mangaById[mangaId]?.title ?: "Downloaded title",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                    }
+            if (titleOverview) {
+                items(groups.keys.toList(), key = { "title-$it" }) { mangaId ->
+                    val groupIds = groups.getValue(mangaId).map { it.releaseId }
+                    val checked = groupIds.all { it in selection.ids }
+                    DownloadTitleCard(
+                        manga = mangaById[mangaId],
+                        progress = summaries.getValue(mangaId),
+                        checked = checked,
+                        selecting = selection.active,
+                        toggle = {
+                            selection.active = true
+                            selection.ids = if (checked) selection.ids - groupIds.toSet() else (selection.ids + groupIds).distinct()
+                        },
+                        open = { openTitle = mangaId },
+                    )
                 }
+            } else {
                 items(
-                    chapters,
+                    ordered,
                     key = { it.releaseId },
                 ) { download ->
                     val displayState = downloadDisplayState(download, environment, settings.wifi, download.releaseId in transfers)
@@ -235,13 +250,12 @@ internal fun Downloads(vm: ReaderViewModel) {
                         else -> "${download.done} / ${download.total} pages"
                     }
                     DownloadListRow(
-                        title = if (groupByTitle) download.label else mangaById[download.mangaId]?.title ?: download.label,
+                        title = if (titleId != null) download.label else mangaById[download.mangaId]?.title ?: download.label,
                         state = displayState,
-                        statusLabel = if (groupByTitle) displayState else "${download.label} · $displayState",
+                        statusLabel = if (titleId != null) displayState else "${download.label} · $displayState",
                         detail = detail,
                         error = download.error,
-                        cover = mangaById[download.mangaId],
-                        series = if (groupByTitle && chapters.size == 1) mangaById[download.mangaId]?.title else null,
+                        cover = if (titleId == null) mangaById[download.mangaId] else null,
                         checked = checked,
                         modifier = Modifier.combinedClickable(
                             onLongClickLabel = "Select download",
@@ -329,6 +343,59 @@ internal fun Downloads(vm: ReaderViewModel) {
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
         )
+    }
+}
+
+internal data class TitleDownloadProgress(
+    val complete: Int, val chapters: Int, val savedPages: Long, val totalPages: Long?,
+) {
+    val fraction: Float get() = totalPages?.let { savedPages.toFloat() / it }
+        ?: if (chapters == 0) 0f else complete.toFloat() / chapters
+}
+
+internal fun titleDownloadProgress(downloads: List<Download>): TitleDownloadProgress {
+    val complete = downloads.count { it.state == "Complete" }
+    val known = downloads.isNotEmpty() && downloads.all { it.total > 0 } && complete < downloads.size
+    return TitleDownloadProgress(
+        complete, downloads.size,
+        if (known) downloads.sumOf {
+            (if (it.state == "Complete") it.total else it.done.coerceIn(0, it.total)).toLong()
+        } else 0L,
+        if (known) downloads.sumOf { it.total.toLong() } else null,
+    )
+}
+
+@Composable
+private fun DownloadTitleCard(
+    manga: Manga?, progress: TitleDownloadProgress, checked: Boolean,
+    selecting: Boolean, toggle: () -> Unit, open: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    ShelfCard(selected = checked) {
+        Row(
+            Modifier.fillMaxWidth().combinedClickable(
+                role = Role.Button, onClickLabel = if (selecting) "Toggle title selection" else "View chapters",
+                onClick = if (selecting) toggle else open,
+                onLongClickLabel = "Select title downloads", onLongClick = toggle,
+            ).semantics { if (selecting) selected = checked }.padding(ShelfSpacing.Small),
+            horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (manga != null) MangaCover(manga, null, Modifier.size(44.dp, 63.dp).clip(MaterialTheme.shapes.extraSmall))
+            else Box(Modifier.size(44.dp, 63.dp), contentAlignment = Alignment.Center) {
+                Icon(KomoriIcons.MenuBook, null, tint = colors.onSurfaceVariant)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
+                Text(manga?.title ?: "Downloaded title", style = MaterialTheme.typography.titleSmall)
+                Text("${progress.complete} of ${progress.chapters} chapters downloaded",
+                    style = MaterialTheme.typography.labelMedium)
+                if (progress.totalPages != null) Text("${progress.savedPages} / ${progress.totalPages} pages",
+                    style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                LinearProgressIndicator(progress = { progress.fraction }, modifier = Modifier.fillMaxWidth())
+            }
+            if (selecting) Checkbox(checked, null)
+            else Icon(KomoriIcons.ChevronRight, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+        }
     }
 }
 
@@ -442,7 +509,6 @@ internal fun DownloadListRow(
     detail: String,
     error: String = "",
     cover: Manga? = null,
-    series: String? = null,
     checked: Boolean = false,
     modifier: Modifier = Modifier,
     checkbox: (@Composable () -> Unit)? = null,
@@ -462,12 +528,7 @@ internal fun DownloadListRow(
                     cover, null, Modifier.size(40.dp, 57.dp).clip(MaterialTheme.shapes.extraSmall),
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    if (series != null) Text(series, style = MaterialTheme.typography.titleSmall, color = textColor)
-                    Text(
-                        title,
-                        style = if (series == null) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelMedium,
-                        color = textColor,
-                    )
+                    Text(title, style = MaterialTheme.typography.titleSmall, color = textColor)
                     Text(
                         statusLabel,
                         style = MaterialTheme.typography.labelMedium,

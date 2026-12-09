@@ -381,13 +381,29 @@ internal fun Discover(vm: ReaderViewModel) {
         }
     }
     val sourceTabs = rememberLazyListState()
+    val discoverLabels = remember(results, library, shelf) {
+        val saved = shelf.asSequence().filter { it.saved }.map { it.mangaId }.toHashSet()
+        val byName = library.asSequence().filter { it.id in saved }
+            .groupBy { normalizedTitle(it.title) }
+        results.associate { title ->
+            val name = normalizedTitle(title.title)
+            title.id to when {
+                title.id in saved -> "In your library"
+                name.isNotEmpty() && byName[name]?.any { it.id != title.id } == true -> "Possible duplicate in library"
+                else -> ""
+            }
+        }
+    }
     val searchColors = MaterialTheme.colorScheme
     val showSearchLabel = LocalConfiguration.current.screenWidthDp >= 356 && LocalDensity.current.fontScale <= 1.3f
     val swipeThreshold = with(LocalDensity.current) { 72.dp.toPx() }
     val reverseSwipe = LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     LaunchedEffect(activeSource, sources) {
         val index = sources.indexOf(activeSource)
-        if (index >= 0) sourceTabs.animateScrollToItem(index)
+        if (index >= 0 && sourceTabs.layoutInfo.visibleItemsInfo.none {
+            it.index == index && it.offset >= sourceTabs.layoutInfo.viewportStartOffset &&
+                it.offset + it.size <= sourceTabs.layoutInfo.viewportEndOffset
+        }) sourceTabs.scrollToItem(index)
     }
     fun closeSearch() {
         searchExpanded = false
@@ -635,12 +651,7 @@ internal fun Discover(vm: ReaderViewModel) {
                     gridState = grid,
                     onOpen = { vm.open(it) },
                     onRead = { vm.open(it, true) },
-                    subtitle = { title ->
-                        if (shelf.any { it.mangaId == title.id && it.saved }) "In your library"
-                        else if (duplicateTitles(title, library, shelf).isNotEmpty())
-                            "Possible duplicate in library"
-                        else ""
-                    },
+                    subtitle = { title -> discoverLabels[title.id].orEmpty() },
                     footer = {
                         if (vm.canLoadMore && results.isNotEmpty())
                             TextButton(
@@ -760,12 +771,12 @@ internal fun MangaGrid(
                             }
                     }
                     Column(
-                        Modifier.fillMaxWidth().heightIn(min = ShelfSpacing.Target).combinedClickable(
+                        Modifier.fillMaxWidth().combinedClickable(
                             onClickLabel = if (selection.active) "Toggle selection" else "Open title details",
                             onLongClickLabel = "Select title",
                             onLongClick = { selection.toggle(title.id) },
                             onClick = { if (selection.active) selection.toggle(title.id) else onOpen(title) },
-                        ).padding(top = ShelfSpacing.Tight),
+                        ).padding(top = ShelfSpacing.Tight, bottom = 2.dp),
                     ) {
                         Text(
                             title.title,

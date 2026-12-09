@@ -131,7 +131,7 @@ internal fun Details(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = ShelfSpacing.Gutter,
-            top = ShelfSpacing.Medium,
+            top = ShelfSpacing.Small,
             end = ShelfSpacing.Gutter,
             bottom = ShelfSpacing.Section,
         ),
@@ -144,8 +144,8 @@ internal fun Details(
                 }?.label,
             )
             FlowRow(
-                Modifier.fillMaxWidth().padding(top = ShelfSpacing.Medium),
-                horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
+                Modifier.fillMaxWidth().padding(top = ShelfSpacing.Tight),
+                horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
             ) {
                 Button(
                     onClick = { vm.startReading() },
@@ -200,16 +200,25 @@ internal fun Details(
         }
         if (manga.description.isNotBlank() || metadata.isNotEmpty() || creators.isNotEmpty()) {
             item(key = "detail-about") {
-                HorizontalDivider()
-                TextButton(
-                    onClick = { aboutExpanded = !aboutExpanded },
-                    modifier = Modifier.heightIn(min = ShelfSpacing.Target)
-                        .semantics { stateDescription = if (aboutExpanded) "Expanded" else "Collapsed" },
-                    contentPadding = PaddingValues(end = ShelfSpacing.Medium),
-                ) {
-                    Text("About this title")
-                    Spacer(Modifier.width(ShelfSpacing.Small))
-                    Text(if (aboutExpanded) "−" else "+", Modifier.clearAndSetSemantics {})
+                ShelfCard(Modifier.padding(vertical = ShelfSpacing.Tight)) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = ShelfSpacing.Target)
+                            .clickable(role = Role.Button) { aboutExpanded = !aboutExpanded }
+                            .semantics { stateDescription = if (aboutExpanded) "Expanded" else "Collapsed" }
+                            .padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Small),
+                        horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("About this title", style = MaterialTheme.typography.titleSmall)
+                            if (!aboutExpanded && metadata.isNotEmpty()) Text(
+                                metadata.take(4).joinToString(" · ") { it.name },
+                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(if (aboutExpanded) "−" else "+", Modifier.clearAndSetSemantics {})
+                    }
                 }
             }
             if (aboutExpanded) {
@@ -304,16 +313,11 @@ internal fun Details(
                     style = MaterialTheme.typography.bodySmall,
                 )
             FlowRow(
-                Modifier.padding(top = ShelfSpacing.Small),
-                horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
+                Modifier.padding(top = ShelfSpacing.Tight),
+                horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
             ) {
                 listOf("All", "Unread", "Downloaded").forEach { label ->
-                    FilterChip(
-                        chapterFilter == label,
-                        { chapterFilter = label },
-                        label = { Text(label) },
-                        modifier = Modifier.heightIn(min = ShelfSpacing.Target),
-                    )
+                    ShelfPillTab(chapterFilter == label, { chapterFilter = label }) { Text(label) }
                 }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
@@ -539,11 +543,11 @@ internal fun Details(
 
 @Composable
 private fun EditorialTitleHeader(manga: Manga, resumeLabel: String?) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Gutter)) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium), verticalAlignment = Alignment.CenterVertically) {
         MangaCover(
             manga,
             null,
-            Modifier.size(92.dp, 132.dp)
+            Modifier.size(78.dp, 112.dp)
                 .clip(MaterialTheme.shapes.extraSmall)
                 .background(MaterialTheme.colorScheme.surfaceContainer),
             contentScale = ContentScale.Crop,
@@ -611,10 +615,12 @@ private fun EditorialChapterRow(
 ) {
     val stackActions = hasWideActions && LocalDensity.current.fontScale >= 1.5f
     val colors = MaterialTheme.colorScheme
+    ShelfCard(Modifier.padding(vertical = 2.dp), selected = selected) {
     Column(
-        Modifier.fillMaxWidth().background(if (selected) colors.secondaryContainer else colors.surface)
+        Modifier.fillMaxWidth()
             .combinedClickable(role = Role.Button, onClick = onOpen, onLongClick = onLongPress, onLongClickLabel = "Select chapter")
-            .semantics { stateDescription = if (read) "Read" else "Unread" },
+            .semantics { stateDescription = if (read) "Read" else "Unread" }
+            .padding(start = ShelfSpacing.Small),
     ) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = ShelfSpacing.Target),
@@ -623,12 +629,12 @@ private fun EditorialChapterRow(
             Icon(
                 if (read) KomoriIcons.CheckCircle else KomoriIcons.MenuBook,
                 null,
-                Modifier.size(ShelfSpacing.Icon),
+                Modifier.size(18.dp),
                 tint = if (read) colors.primary else colors.onSurfaceVariant,
             )
             Column(
-                Modifier.weight(1f).padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Small),
-                verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
+                Modifier.weight(1f).padding(horizontal = ShelfSpacing.Small, vertical = ShelfSpacing.Tight),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(chapter.label, style = MaterialTheme.typography.titleSmall)
                 if (chapter.title.isNotBlank() && chapter.title != chapter.label) Text(
@@ -660,7 +666,7 @@ private fun EditorialChapterRow(
             ) { actions() }
         }
     }
-    HorizontalDivider()
+    }
 }
 
 @Composable

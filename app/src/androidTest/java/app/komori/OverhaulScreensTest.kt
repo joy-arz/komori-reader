@@ -174,13 +174,20 @@ class OverhaulScreensTest {
             waitText("Works & manga")
             shot("authors")
             tab("Downloads")
-            waitText("Chapter 2")
+            waitText(rows[1].title)
             shot("downloads")
             // The completed card can be below the fold at 200% text.
             compose.onNodeWithText("Offline", useUnmergedTree = true).performClick()
+            waitText(book.title)
+            compose.onNodeWithText(book.title).performClick()
             waitText(chapter.label)
             tab("Settings")
             waitText("Settings")
+            val settingsTiles = listOf("Reading", "Sources", "App", "Support").map {
+                compose.onNodeWithContentDescription("Open $it settings")
+                    .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
+            }
+            check(settingsTiles.map { it.left }.distinct().size == 2 && settingsTiles.map { it.top }.distinct().size == 2)
             shot("settings")
             compose.runOnUiThread {
                 vm.selected.value = book

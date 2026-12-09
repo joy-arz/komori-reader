@@ -78,40 +78,53 @@ internal fun SettingsToggle(title: String, detail: String, checked: Boolean, cha
 
 @Composable
 internal fun SettingsNavigation(choose: (String) -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().padding(vertical = ShelfSpacing.Small),
-        verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
-    ) {
-        SettingsDestination("Reading", "Reader mode, chapter behavior and Library", KomoriIcons.MenuBook) { choose("Reading") }
-        SettingsDestination("Sources", "Enabled catalogs, order and diagnostics", KomoriIcons.Explore) { choose("Sources") }
-        SettingsDestination("App", "Appearance, downloads, storage and backups", KomoriIcons.Tune) { choose("App") }
-        SettingsDestination("Support", "Help and project information", KomoriIcons.PersonOutline) { choose("Support") }
+    val entries = listOf(
+        Triple("Reading", "Reader and Library", KomoriIcons.MenuBook),
+        Triple("Sources", "Catalogs and order", KomoriIcons.Explore),
+        Triple("App", "Theme, storage and backups", KomoriIcons.Tune),
+        Triple("Support", "Help and project info", KomoriIcons.PersonOutline),
+    )
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = ShelfSpacing.Medium)) {
+        val columns = if (maxWidth >= 272.dp) 2 else 1
+        Column(verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium)) {
+            entries.chunked(columns).forEach { entriesInRow ->
+                Row(
+                    Modifier.height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
+                ) {
+                    entriesInRow.forEach { (title, detail, icon) ->
+                        SettingsDestination(title, detail, icon, Modifier.weight(1f).fillMaxHeight()) { choose(title) }
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun SettingsDestination(title: String, detail: String, icon: ImageVector, open: () -> Unit) {
-    ShelfCard {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 62.dp)
+private fun SettingsDestination(title: String, detail: String, icon: ImageVector, modifier: Modifier, open: () -> Unit) {
+    ShelfCard(modifier) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(min = 116.dp)
                 .clickable(role = Role.Button, onClick = open)
                 .semantics { contentDescription = "Open $title settings" }
                 .padding(ShelfSpacing.Medium),
-            horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
         ) {
-            Box(
-                Modifier.size(36.dp).clip(MaterialTheme.shapes.extraSmall)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(36.dp).clip(MaterialTheme.shapes.extraSmall)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
+                Icon(KomoriIcons.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Column(Modifier.weight(1f)) {
+            Column {
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Icon(KomoriIcons.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
