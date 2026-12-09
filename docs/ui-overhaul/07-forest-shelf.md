@@ -8,3 +8,9 @@ The user's five-screen concept is the overall visual reference. Komori takes its
 - **Settings:** Start at a card directory for Reading, Sources, App and Support. The same controls remain in these sections; use the visible All settings action or Android Back to return to the directory. No accounts, avatars, promotional or premium cards.
 
 No images from the concept ship with the app. Verification art is synthetic, generated only by the test fixture. No data schema, settings keys, download contracts, signing, deep links, or reader position calculations changed.
+
+## Native previews
+
+[Library](evidence/forest/komori-360x640-dark-library.png) · [Discover](evidence/forest/komori-360x640-dark-discover.png) · [Authors](evidence/forest/komori-360x640-dark-authors.png) · [Downloads](evidence/forest/komori-360x640-dark-downloads.png) · [Settings](evidence/forest/komori-360x640-dark-settings.png) · [Light Library](evidence/forest/komori-360x640-light-library.png)
+
+Debug and instrumentation builds, debug lint, unit tests (262 passed, 9 skipped), and 14 Python tests passed. API 30 captures passed at 360×640 in both themes at normal and 200% text, with no system animation at 200%. The small-phone test asserts three distinct cover columns in Compact mode and reaches the completed fixture through the Offline scope at both text sizes.

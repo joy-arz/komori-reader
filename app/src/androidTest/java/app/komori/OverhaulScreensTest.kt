@@ -113,7 +113,8 @@ class OverhaulScreensTest {
         app.dao.putProgress(Progress(id, book.id, chapter.key, 0))
         repeat(2) { index -> pageFile(app, id, index).apply { parentFile?.mkdirs(); writeBytes(image) } }
         app.dao.putDownload(Download(id, book.id, chapter.label, 2, 2, "Complete"))
-        app.dao.putDownload(Download("capture-forest-paused", rows[1].id, "Chapter 2", 3, 0, "Paused"))
+        val pausedFixtureId = "capture-forest-paused"
+        app.dao.putDownload(Download(pausedFixtureId, rows[1].id, "Chapter 2", 3, 0, "Paused"))
         app.dao.putCreator(Creator("e4d54171-f15b-42bf-a2a1-2717ea99ad91", "Lea Santos", "author"))
         app.dao.putCreator(Creator("e4d54171-f15b-42bf-a2a1-2717ea99ad92", "Akira Moss", "author"))
         app.settings.choice("theme", if ("dark" in stamp) "dark" else "light")
@@ -203,6 +204,7 @@ class OverhaulScreensTest {
             })
         } finally {
             compose.runOnUiThread { vm.viewModelScope.cancel(); compose.activity.setContent {} }
+            app.dao.removeDownload(pausedFixtureId)
             app.settings.choice("theme", previous.theme)
             app.settings.libraryView(previous.libraryStart, default = true)
             app.settings.libraryView(previous.lastLibraryView)
