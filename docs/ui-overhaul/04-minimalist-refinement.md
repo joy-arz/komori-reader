@@ -30,3 +30,9 @@ Measured relative luminance ratios for opaque tokens:
 | Control outline on canvas | 3.78:1 | 5.50:1 |
 
 This pass changes presentation only. Earlier screenshots under `evidence/screens/` represent the first overhaul pass, not this refinement.
+
+## Verification
+
+The Android debug and test APKs, unit tests (262 passed, 9 skipped), release lint, and shrunk release build passed. The unsigned release APK is unchanged in size (2,883,804 bytes). The protected-file diff is empty. The [0.8.25 fixture seed](evidence/minimalist/upgrade-seed-api30.txt) and [in-place verification](evidence/minimalist/upgrade-verify-api30.txt) passed again on API 30 using the same debug signer.
+
+Native captures passed at 360×640, 411×891 and 800×1024 in both themes. Inspect the [light Library](evidence/minimalist/komori-360x640-light-library.png), [dark Library](evidence/minimalist/komori-360x640-dark-library.png), or [Discover](evidence/minimalist/komori-360x640-light-discover.png); the fixture uses synthetic covers. The [targeted device run](evidence/minimalist/device-regressions-api30.txt) passed 13 of 14 tests; Library membership removal hit its existing five-second wait on the concurrent-emulator run and [passed when rerun alone](evidence/minimalist/library-rerun-api30.txt). No assertion was weakened.
