@@ -6,7 +6,7 @@ import app.komori.data.*
 import coil.imageLoader
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import androidx.activity.compose.setContent
@@ -68,9 +68,17 @@ class AnimatedReaderGestureTest {
             compose.onAllNodesWithText("Retrying this page", substring = true).assertCountEquals(0)
             assertFalse("A final page file and valid image header are not completion",
                 checkNotNull(application.dao.progress(id)).completed)
-            coil.Coil.setImageLoader(originalLoader)
-            compose.runOnUiThread { requireNotNull(vm).page(0) }
-            withTimeout(5000) { while (application.dao.progress(id)?.completed != true) delay(30) }
+            val completed = async(kotlinx.coroutines.Dispatchers.IO) {
+                application.dao.observeProgressForManga(chapter.mangaId).first { rows ->
+                    rows.any { it.releaseId == id && it.completed }
+                }
+            }
+            try {
+                coil.Coil.setImageLoader(originalLoader)
+                compose.onNodeWithText("Retry").performClick()
+                compose.waitUntil(5000) { completed.isCompleted }
+                completed.await()
+            } finally { completed.cancel() }
         } finally {
             compose.runOnUiThread {
                 compose.activity.setContent {}

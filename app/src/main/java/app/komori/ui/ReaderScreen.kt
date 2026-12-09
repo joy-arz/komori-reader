@@ -57,8 +57,9 @@ private data class ReaderSaveTarget(val chapter: Release, val page: Int)
 fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
     val page by vm.readerPage.collectAsStateWithLifecycle()
     val count by vm.pageCount.collectAsStateWithLifecycle()
-    val file by vm.readerFile.collectAsStateWithLifecycle()
+    val frame by vm.readerFrame.collectAsStateWithLifecycle()
     val session by vm.readerSession.collectAsStateWithLifecycle()
+    val rendered = frame?.takeIf { it.session == session && it.releaseId == chapter.id && it.page == page }
     val error by vm.readerError.collectAsStateWithLifecycle()
     val retryAllowed by vm.readerRetryAllowed.collectAsStateWithLifecycle()
     val retryAt by vm.readerRetryAt.collectAsStateWithLifecycle()
@@ -166,7 +167,7 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
             } else
                 Box(
                     Modifier.weight(1f).fillMaxWidth().then(
-                        if (file == null || error != null) Modifier.readerCenterTap({ viewportBounds }, onTap = { controls = !controls })
+                        if (rendered == null || error != null) Modifier.readerCenterTap({ viewportBounds }, onTap = { controls = !controls })
                         else Modifier
                     ),
                     contentAlignment = Alignment.Center,
@@ -185,12 +186,12 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
                                 modifier = Modifier.heightIn(min = ShelfSpacing.Target),
                             ) { Text("Retry") }
                         }
-                    else if (file == null) CircularProgressIndicator()
+                    else if (rendered == null) CircularProgressIndicator()
                     else {
-                        val renderFile = file!!
-                        key(session, chapter.id, page, renderFile.path) {
+                        key(rendered) {
+                            val renderFile = rendered.file
                             fun currentImage() = vm.readerSession.value == session &&
-                                vm.readerPage.value == page && vm.readerFile.value === renderFile
+                                vm.readerPage.value == page && vm.readerFrame.value === rendered
                             fun reportRendered() {
                                 if (currentImage()) vm.completeRenderedPage(chapter, page, session)
                             }
@@ -301,8 +302,8 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
                         val endOfTitle = page + 1 >= count && vm.nextChapter(chapter) == null
                         ReaderPageNavigation(
                             rtl = mode == ReadingMode.RTL,
-                            previousEnabled = (page > 0 || vm.previousChapter(chapter) != null) && file != null,
-                            nextEnabled = file != null,
+                            previousEnabled = (page > 0 || vm.previousChapter(chapter) != null) && rendered != null,
+                            nextEnabled = rendered != null,
                             nextLabel = if (endOfTitle) "Read again" else if (page + 1 < count) "Next page" else "Next chapter",
                             onPrevious = { navigate(-1) },
                             onNext = { if (endOfTitle) vm.startReading(true) else navigate(1) },

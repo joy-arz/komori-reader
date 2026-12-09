@@ -268,7 +268,7 @@ class BacklogIntegrationTest {
             device.findObject(By.text("Continue")).click()
             waitUntil { vm.reader.value?.id == rows.last().id && vm.readerReady.value }
             assertTrue(device.wait(Until.hasObject(By.text("1 / 3")), 5000))
-            waitUntil { vm.readerFile.value != null && activity!!.hasWindowFocus() }
+            waitUntil { vm.readerFrame.value != null && activity!!.hasWindowFocus() }
             device.waitForIdle()
             val readingArea = device.wait(Until.findObject(By.desc("Reading area")), 5000) ?: throw AssertionError("Reader viewport missing")
             device.click(readingArea.visibleBounds.centerX(), readingArea.visibleBounds.centerY())

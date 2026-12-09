@@ -276,8 +276,11 @@ class ReliabilityAuditTest {
             withTimeout(5000) { vm.readerReady.first { it } }
             val session = vm.readerSession.value
             withContext(Dispatchers.Main) {
+                vm.setWebtoonCheckpoint(session) {
+                    vm.scrollChapterPosition(chapter, 0, 0.345f, session, flush = true)
+                }
                 vm.closeReader()
-                vm.scrollChapterPosition(chapter, 0, 0.345f, session, flush = true)
+                vm.scrollChapterPosition(chapter, 0, 0.9f, session, flush = true)
             }
             withTimeout(5000) { while (app.dao.progress(id)?.scroll != 0.345f) delay(25) }
             assertNull(vm.reader.value)

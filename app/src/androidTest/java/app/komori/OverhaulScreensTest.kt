@@ -233,7 +233,7 @@ class OverhaulScreensTest {
             compose.waitUntil(8_000) { compose.onAllNodesWithTag("title-cover-backdrop").fetchSemanticsNodes().size == 1 }
             shot("title")
             compose.runOnUiThread { vm.read(chapter) }
-            compose.waitUntil(8_000) { vm.readerReady.value && vm.readerFile.value != null }
+            compose.waitUntil(8_000) { vm.readerReady.value && vm.readerFrame.value != null }
             compose.onNodeWithContentDescription("Reading area").performTouchInput { click(center) }
             // Showing the chrome also reveals Android's system bars. Let the real
             // window-insets transition settle before checking the control bounds.

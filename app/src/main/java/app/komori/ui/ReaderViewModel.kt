@@ -99,7 +99,9 @@ class ReaderViewModel(
     private val imageFetch = Array(16) { Mutex() }
     private val imageConnections = Semaphore(2)
     val downloadTransfers = DownloadTransfers.progress
-    val readerFile = MutableStateFlow<File?>(null)
+    // Each successful load owns its callbacks, including a retry of the same disk path.
+    internal class ReaderFrame(val file: File, val releaseId: String, val page: Int, val session: Int)
+    internal val readerFrame = MutableStateFlow<ReaderFrame?>(null)
     val readerError = MutableStateFlow<String?>(null)
     private val pageRetries = PageRetryBudget()
     val readerRetryAt = MutableStateFlow(0L)
@@ -1219,7 +1221,7 @@ class ReaderViewModel(
         readerGapTarget.value = null
         readerSession.value += 1
         reader.value = chapter
-        readerFile.value = null
+        readerFrame.value = null
         readerError.value = null
         readerRetryAllowed.value = true
         readerRetryAt.value = 0L
@@ -1355,7 +1357,7 @@ class ReaderViewModel(
         if (previous.id != chapter.id) {
             reader.value = chapter
             pageCount.value = chapter.pages
-            readerFile.value = null
+            readerFrame.value = null
             readerError.value = null
             readerRetryAllowed.value = true
             readerRetryAt.value = 0L
@@ -1374,7 +1376,10 @@ class ReaderViewModel(
     suspend fun invalidateCachedPage(chapter: Release, page: Int) =
         withContext(Dispatchers.IO) {
             cachedReaderPage(chapter.id, page, settings.value.saver).delete()
-            if (sourceKey(chapter.mangaId) != "local") transientReaderRetries.add(chapter.id to page)
+            val key = chapter.id to page
+            if (!chapter.local && sourceKey(chapter.mangaId) != "local" && online())
+                transientReaderRetries.add(key)
+            else transientReaderRetries.remove(key)
             Unit
         }
 
@@ -1647,20 +1652,16 @@ class ReaderViewModel(
         val saver = dataSaver
         val useSaved = !ignoreDownload && (chapter.id to page) !in transientReaderRetries
         // Disk hits must never queue behind an unrelated slow network request.
-        val cached =
-            withContext(Dispatchers.IO) {
-                if (repairMarker(app, chapter.id, page).exists()) null
-                else {
-                    val offline = pageFile(app, chapter.id, page)
-                    val online = cachedReaderPage(chapter.id, page, saver)
-                    when {
-                        useSaved && validImage(offline) -> offline
-                        validImage(online) ->
-                            online.also { ReaderCacheAccess.touch(it) }
-                        else -> null
-                    }
-                }
+        val cached = withContext(Dispatchers.IO) {
+            if (repairMarker(app, chapter.id, page).exists()) return@withContext null
+            val offline = pageFile(app, chapter.id, page)
+            val cachedPage = cachedReaderPage(chapter.id, page, saver)
+            when {
+                useSaved && validImage(offline) -> offline
+                validImage(cachedPage) -> cachedPage.also { ReaderCacheAccess.touch(it) }
+                else -> null
             }
+        }
         if (cached != null) return cached
         val key = "${chapter.id}-$page"
         return imageFetch[(key.hashCode() and Int.MAX_VALUE) % imageFetch.size].withLock {
@@ -1670,7 +1671,7 @@ class ReaderViewModel(
                     return@withContext downloaded
                 }
                 // A missing or invalid file in a completed remote download is different from a transient decoder retry.
-                if (useSaved && !speculative && sourceKey(chapter.mangaId) != "local" &&
+                if (useSaved && !speculative && !chapter.local && sourceKey(chapter.mangaId) != "local" &&
                     dao.download(chapter.id)?.state == "Complete") {
                     ChapterFiles.locked(chapter.id) {
                         if (dao.download(chapter.id)?.state == "Complete" &&
@@ -1681,7 +1682,8 @@ class ReaderViewModel(
                     }
                 }
                 val repairVersion = ChapterFiles.version(chapter.id)
-                if (sourceKey(chapter.mangaId) == "local") throw ContentFailure("This local page is unavailable. Import the comic again to restore its files.")
+                if (chapter.local || sourceKey(chapter.mangaId) == "local")
+                    throw ContentFailure("This local page is unavailable. Import the comic again to restore its files.")
                 val cacheDir = File(app.cacheDir, "reader").apply { mkdirs() }
                 val target = cachedReaderPage(chapter.id, page, saver)
                 if (validImage(target) && !repairMarker(app, chapter.id, page).exists()) {
@@ -1763,7 +1765,7 @@ class ReaderViewModel(
 
     private suspend fun loadPage(chapter: Release, page: Int) {
         val session = readerSession.value
-        readerFile.value = null
+        readerFrame.value = null
         readerError.value = null
         readerRetryAllowed.value = true
         readerRetryAt.value = 0L
@@ -1778,12 +1780,13 @@ class ReaderViewModel(
             pageCount.value = authoritativeCount
             reader.value = chapter.copy(pages = authoritativeCount)
         }
-        if (session == readerSession.value && readerPage.value == page) readerFile.value = file
+        if (session != readerSession.value || reader.value?.id != chapter.id || readerPage.value != page) return
+        readerFrame.value = ReaderFrame(file, chapter.id, page, session)
         if (settings.value.detectWebtoon && preferences.value.none { it.mangaId == chapter.mangaId && it.readerMode.isNotEmpty() }) {
             val dimensions = withContext(Dispatchers.IO) {
                 android.graphics.BitmapFactory.Options().apply {
                     inJustDecodeBounds = true
-                    android.graphics.BitmapFactory.decodeFile(readerFile.value?.path, this)
+                    android.graphics.BitmapFactory.decodeFile(file.path, this)
                 }
             }
             if (dimensions.outWidth > 0 && dimensions.outHeight.toLong() > dimensions.outWidth * 3L)
@@ -1929,7 +1932,7 @@ class ReaderViewModel(
         transientReaderRetries.clear()
         reader.value = null
         ReaderCacheFiles.releaseGroup(readerCacheOwner); ChapterFiles.releaseReaders(readerCacheOwner)
-        readerFile.value = null
+        readerFrame.value = null
     }
 
     fun download(chapter: Release) = task {
