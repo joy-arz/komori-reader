@@ -2,7 +2,7 @@
 
 ## Komori native Android override — authoritative
 
-Compact, cover-led bookshelf: near-black forest `#08120D` with layered green-black panels and emerald `#52D998` at night; cool white `#F8F9F8` in the light theme. Use system sans, 48dp targets and 7:10 covers. Compact mode fits three covers at 360dp normal type; adaptive columns fall back to wider tiles when compact mode is off or type is large. Use shallow panel outlines for chips, download cards and Settings sections. Keep Komori’s released floating dock proportions, original icons and shared 240ms selection indicator. No live refraction or page-wide blur. Reader chrome stays dark; reader engine and persistence are out of scope. See the [forest reference pass](../../docs/ui-overhaul/07-forest-shelf.md) and [dock references](../../docs/ui-overhaul/06-modern-glass-dock.md).
+Compact, cover-led bookshelf: near-black forest `#040906` with layered green-black panels and emerald `#52D998` at night; cool white `#F8F9F8` in the light theme. Use system sans, 48dp targets and 7:10 covers. Compact mode fits three covers at 360dp normal type; adaptive columns fall back to wider tiles when compact mode is off or type is large. Use shallow panel outlines for chips, download cards and Settings sections. Keep Komori’s released floating dock proportions, original icons and shared 240ms selection indicator. No live refraction or page-wide blur. Reader chrome stays dark; reader engine and persistence are out of scope. See the [forest reference pass](../../docs/ui-overhaul/07-forest-shelf.md) and [dock references](../../docs/ui-overhaul/06-modern-glass-dock.md).
 
 The sections below are the raw generator result for provenance, not native implementation requirements.
 

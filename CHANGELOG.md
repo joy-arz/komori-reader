@@ -2,9 +2,10 @@
 
 ## 0.8.26
 
-- Give Library and Discover a quieter, cover-first layout with compact filters, a clearer Continue reading card, and more specific empty and source-error states.
-- Make title details easier to scan, explain Smart Chapters alongside chapter filters, and make queue status and offline reading actions clearer in Downloads.
-- Regroup Settings and restyle the dark reader controls without changing how pages are drawn or reading positions are stored. Keep existing libraries, settings, progress and downloaded files in place.
+- Give Library, Discover and Authors a cover-first layout, with three columns at typical phone widths in Compact mode, tighter filters, and a clearer Continue reading card.
+- Darken the forest theme while keeping emerald accents and the light theme. The familiar floating navigation bar now has a glass-like finish and a sliding active pill.
+- Make title details easier to scan, explain Smart Chapters alongside chapter filters, and show download covers, status and offline actions together in compact cards.
+- Organize Settings into Reading, Sources, App and Support. Refresh the dark reader controls without changing how pages are drawn or reading positions are stored. Existing libraries, settings, progress and downloads stay in place.
 
 ## 0.8.25
 
