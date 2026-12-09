@@ -1,6 +1,7 @@
 package app.komori
 
 import androidx.test.runner.AndroidJUnitRunner
+import androidx.test.platform.app.InstrumentationRegistry
 import app.komori.data.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -10,6 +11,12 @@ import java.io.File
 /** Existing integration fixtures exercise the explicitly enabled full catalog. */
 class KomoriTestRunner : AndroidJUnitRunner() {
     override fun onStart() {
+        // The APK upgrade probe must see installed preferences before the normal test bootstrap
+        // enables sources and grants consent. Only its explicit instrumentation invocation opts out.
+        if (InstrumentationRegistry.getArguments().getString("upgradePreservationPhase") in setOf("seed", "verify")) {
+            super.onStart()
+            return
+        }
         val app = targetContext.applicationContext as KomoriApp
         runBlocking {
             val initial = app.settings.flow.first()
