@@ -15,3 +15,9 @@
 Title details also reuses the foreground cover to create a low-opacity, softly blurred backdrop behind the hero. The effect fades into the normal theme and does not tint chapter rows, menus or the reader. No additional cover request or dependency is needed; if the cover isn't available as a bitmap, the solid theme remains.
 
 This is visual and navigation work only. No persisted keys, database schema, download progress contract, reader engine, signing, or release workflows changed. Frame-time improvement has not been benchmarked.
+
+## Verification
+
+The final 360×640 capture flow passed in both themes at normal and 200% text on API 30. In addition to checking the presence of the cover backdrop and the Settings tile positions, the normal-text capture deliberately moves the search cursor to the start, closes the field, and verifies that reopening puts it at the end.
+
+[Title Details](evidence/bento/title-backdrop-dark.png) · [Discover](evidence/bento/komori-360x640-dark-discover.png) · [Downloads](evidence/bento/komori-360x640-dark-downloads.png) · [Settings](evidence/bento/komori-360x640-dark-settings.png)

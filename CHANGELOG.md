@@ -1,5 +1,13 @@
 # Komori changelog
 
+## 0.8.28
+
+- Open Settings in a four-tile grid for Reading, Sources, App and Support.
+- Group Downloads by manga, with cover thumbnails and overall progress. Tap a title to see individual chapters and their download controls; the flat queue-order view is still available.
+- Reopen Discover search with the cursor at the end of the existing query. Make search icon-only, compact the custom Library chips and floating navigation, and round the edges of the main scrolling areas.
+- Shorten the navigation animation and reduce repeated title matching during Discover scrolling.
+- Give Title Details a compact layout with a subtle, blurred backdrop from the manga’s own cover. Chapter lists and reader pages keep their solid backgrounds.
+
 ## 0.8.27
 
 - Give Library, Discover and Authors a cover-first layout, with three columns at typical phone widths in Compact mode, tighter filters, and a clearer Continue reading card.
