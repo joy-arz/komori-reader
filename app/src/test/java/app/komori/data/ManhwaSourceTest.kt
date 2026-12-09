@@ -96,6 +96,58 @@ class ManhwaSourceTest {
         }
     }
 
+    @Test fun wwwFallbackKeepsRelativeLinksAndReportsActionableFailures() = runBlocking {
+        MockWebServer().use { server ->
+            val client = MangaDex.client().newBuilder().dns(object : okhttp3.Dns {
+                override fun lookup(hostname: String) = listOf(java.net.InetAddress.getByName("127.0.0.1"))
+            }).build()
+            val source = ManhwaSource("manhwa18", "http://manhwa18.com:${server.port}", client)
+            server.enqueue(MockResponse().setResponseCode(526))
+            server.enqueue(MockResponse().setBody(comCard()))
+            val title = source.browse("", 1, BrowseFilter()).titles.single()
+            server.enqueue(MockResponse().setResponseCode(526))
+            server.enqueue(MockResponse().setBody(
+                """<ul class='list-chapters'><a href='fixture/chapter-1'>Chapter 1</a></ul>"""
+            ))
+            assertEquals("/manga/fixture/chapter-1", sourcePath(source.chapters(title.id).single().id))
+            server.enqueue(MockResponse().setResponseCode(526))
+            server.enqueue(MockResponse().setBody("<title>Just a moment</title>"))
+            try {
+                source.details(title)
+                fail("Expected verification to be reported from the approved alias")
+            } catch (e: SourceVerificationRequired) {
+                assertEquals("manhwa18", e.source)
+            }
+        }
+    }
+
+    @Test fun ccRefinementKeepsVerifiedMatchesAndRetriesOnlyUncertainRows() = runBlocking {
+        MockWebServer().use { server ->
+            var retry = false
+            val valid = """<div class="genres-content"><a href="/webtoon-genre/action">Action</a></div>"""
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when (request.requestUrl!!.encodedPath) {
+                    "/search" -> MockResponse().setBody(ccCard("good") + ccCard("temporary") + ccCard("malformed"))
+                    "/webtoon/good" -> MockResponse().setBody(valid)
+                    "/webtoon/temporary" -> if (retry) MockResponse().setBody(valid) else MockResponse().setResponseCode(404)
+                    "/webtoon/malformed" -> MockResponse().setBody("""<div class="genres-content"><a href="/unknown">Action</a></div>""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            val source = ManhwaSource("manhwa18cc", server.url("/").toString().trimEnd('/'), MangaDex.client())
+            val filter = BrowseFilter(tags = setOf("/webtoon-genre/action"))
+            val page = source.browse("fixture", 1, filter)
+            assertEquals(listOf("/webtoon/good"), page.titles.map { sourcePath(it.id) })
+            assertEquals(listOf("/webtoon/temporary", "/webtoon/malformed"), page.incompleteMetadata.map { sourcePath(it.id) })
+            assertEquals(3, page.paginationIds.size)
+            retry = true
+            val recovered = source.refineMetadata(BrowsePage(page.incompleteMetadata, false), filter, "fixture")
+            assertEquals(listOf("/webtoon/temporary"), recovered.titles.map { sourcePath(it.id) })
+            assertEquals(listOf("/webtoon/malformed"), recovered.incompleteMetadata.map { sourcePath(it.id) })
+            assertEquals(6, server.requestCount)
+        }
+    }
+
     @Test fun wwwFallbackAppliesOnlyToManhwa18Origins() {
         assertEquals("https://www.manhwa18.com/manga/x", manhwaWwwUrl("https://manhwa18.com/manga/x"))
         assertEquals("https://www.manhwa18.cc/webtoon/x", manhwaWwwUrl("https://manhwa18.cc/webtoon/x"))

@@ -1,5 +1,12 @@
 # Komori changelog
 
+## 0.8.29
+
+- Keep saved pages intact when a replacement download fails. A chapter waiting to retry no longer blocks eligible downloads from other sources, and changing Wi-Fi-only settings preserves queue order and retry state.
+- Restore complete offline chapters without asking the source for a page count. Mark chapters complete after the final page renders, and preserve page positions and History when marking titles unread.
+- Restore the Downloaded Library view, including titles not in Saved. Improve Discover search and Back navigation, and make title and Library actions clearer.
+- Improve source verification and session reset behavior. The updater can try another eligible release if a newer listing is unusable, or download the APK again if Android removes the cached copy.
+
 ## 0.8.28
 
 - Open Settings in a four-tile grid for Reading, Sources, App and Support.

@@ -16,6 +16,7 @@ enum class DownloadChoice(
 
 object DownloadPolicy {
     val activeStates = setOf("Queued", "Downloading", "Retrying", "Waiting for storage")
+    private val existingStates = activeStates + "Complete"
     val stoppedStates = setOf("Paused", "Failed", "Verification required", "Needs repair", "Cancelled")
 
     /** [stoppedOnly] keeps active transfers in the queue; complete downloads are never cleared. */
@@ -25,7 +26,7 @@ object DownloadPolicy {
     fun range(releases: List<Release>, existing: Map<String, String>, first: Int, last: Int): List<Release> {
         val ordered = ChapterPolicy.readingOrder(releases).filter { it.readable }.distinctBy { it.id }
         if (first < 1 || last < first || last > ordered.size) return emptyList()
-        return ordered.subList(first - 1, last).filter { existing[it.id] !in activeStates + "Complete" }
+        return ordered.subList(first - 1, last).filter { existing[it.id] !in existingStates }
     }
 
     fun select(
@@ -38,7 +39,7 @@ object DownloadPolicy {
             .distinctBy { it.id }
             .filter {
                 it.readable &&
-                    existing[it.id] !in activeStates + "Complete" &&
+                    existing[it.id] !in existingStates &&
                     (!choice.unreadOnly || it.key !in readKeys)
             }
             .take(choice.limit)

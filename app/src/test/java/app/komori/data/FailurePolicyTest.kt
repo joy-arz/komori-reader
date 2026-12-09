@@ -48,6 +48,21 @@ class FailurePolicyTest {
         SourceCooldowns.check(request, now = 121_000)
     }
 
+    @Test fun approvedHttpsAliasesShareAnOriginCooldown() {
+        val www = Request.Builder().url("https://www.manhwa18.cc/webtoons/1").build()
+        val primary = Request.Builder().url("https://manhwa18.cc/webtoons/1").build()
+        val response = Response.Builder().request(www).protocol(Protocol.HTTP_1_1)
+            .code(429).message("Limited").header("Retry-After", "2").build()
+        httpFailure(response, "manhwa18cc", now = 1_000)
+        val deferred = assertThrows(SourceHttpException::class.java) {
+            SourceCooldowns.check(primary, "manhwa18cc", now = 2_000)
+        }
+        assertEquals("manhwa18cc", deferred.source)
+        assertTrue(deferred.deferred)
+        SourceCooldowns.check(primary.newBuilder().url("https://manhwa18.cc:444/webtoons/1").build(), now = 2_000)
+        SourceCooldowns.check(primary, now = 3_000)
+    }
+
     @Test
     fun permanentFailuresDoNotAutomaticallyRetry() {
         for (error in

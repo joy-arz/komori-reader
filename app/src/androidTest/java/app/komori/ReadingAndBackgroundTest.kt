@@ -49,6 +49,9 @@ class ReadingAndBackgroundTest {
             withContext(Dispatchers.Main) { vm.selected.value = book; vm.chapters.value = listOf(chapter.release().copy(local = true)); vm.read(vm.chapters.value.single()) }
             until { vm.readerReady.value }
             withContext(Dispatchers.Main) { vm.page(2) }
+            until { vm.readerFrame.value?.page == 2 }
+            assertFalse(app.dao.progress(id)!!.completed)
+            withContext(Dispatchers.Main) { vm.completeRenderedPage(vm.chapters.value.single(), 2, vm.readerSession.value) }.join()
             until { app.dao.progress(id)?.completed == true }
             assertEquals(2, app.dao.progress(id)!!.page)
             val previousSession = vm.readerSession.value
@@ -67,7 +70,7 @@ class ReadingAndBackgroundTest {
         }
     }
 
-    @Test fun foregroundRecoveryReplacesInterruptedWorkButPreservesRetryDelay() = runBlocking<Unit> {
+    @Test fun foregroundRecoveryPreservesRetryDelayEvenWhenTheRowWasLastDownloading() = runBlocking<Unit> {
         val manager = androidx.work.WorkManager.getInstance(app)
         val id = "recovery-${UUID.randomUUID()}"
         val name = "download-$id"
@@ -81,9 +84,8 @@ class ReadingAndBackgroundTest {
 
             app.dao.putDownload(Download(id, id, "Interrupted fixture", 0, state = "Downloading"))
             kickDownloadQueue(app, recoverInterrupted = true)
-            val old = manager.getWorkInfoById(delayed.id).get()
-            assertTrue(old == null || old.state == androidx.work.WorkInfo.State.CANCELLED)
-            assertTrue(manager.getWorkInfosForUniqueWork(name).get().any { it.id != delayed.id })
+            assertEquals(androidx.work.WorkInfo.State.ENQUEUED, manager.getWorkInfoById(delayed.id).get()!!.state)
+            assertEquals(listOf(delayed.id), manager.getWorkInfosForUniqueWork(name).get().filter { !it.state.isFinished }.map { it.id })
         } finally {
             manager.cancelUniqueWork(name).result.get()
             ChapterFiles.locked(id) { app.dao.removeDownload(id) }

@@ -105,8 +105,11 @@ internal fun retryAfterDeadline(header: String?, now: Long = System.currentTimeM
 internal object SourceCooldowns {
     private val deadlines = ConcurrentHashMap<String, Long>()
 
-    private fun origin(request: Request) =
-        "${request.url.scheme}://${request.url.host}:${request.url.port}"
+    private fun origin(request: Request): String {
+        val url = request.url
+        val host = if (isSecureSourceOrigin(url) && requestSourceForOrigin(url) != null) url.host.removePrefix("www.") else url.host
+        return "${url.scheme}://$host:${url.port}"
+    }
 
     fun check(request: Request, source: String = "source", now: Long = System.currentTimeMillis()) {
         deadlines.entries.removeIf { it.value <= now }

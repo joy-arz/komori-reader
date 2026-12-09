@@ -1,6 +1,5 @@
 package app.komori.data
 
-import android.graphics.BitmapFactory
 import app.komori.KomoriApp
 import app.komori.domain.DownloadPolicy
 import java.io.File
@@ -55,7 +54,7 @@ data class IntegrityReport(val checked: Int, val damaged: Int, val baselined: In
 class DownloadMaintenance(private val app: KomoriApp) {
     suspend fun storage(): DownloadStorage = withContext(Dispatchers.IO) {
         val rows = app.dao.observeDownloads().first()
-        DownloadStorage(rows.sumOf { directoryBytes(chapterDirectory(app, it.releaseId)) }, rows.size)
+        DownloadStorage(rows.sumOf { directoryBytes(chapterStorageRoot(app, it.releaseId)) }, rows.size)
     }
 
     suspend fun scan(onlyIds: Set<String>? = null, status: (String) -> Unit): IntegrityReport = withContext(Dispatchers.IO) {
@@ -65,36 +64,40 @@ class DownloadMaintenance(private val app: KomoriApp) {
             currentCoroutineContext().ensureActive()
             status("Checking chapter ${index + 1} of ${rows.size}…")
             if (row.state in DownloadPolicy.activeStates) { skipped++; continue }
-            ChapterFiles.locked(row.releaseId) {
+            try { ChapterFiles.locked(row.releaseId) {
                 val latest = app.dao.download(row.releaseId)
                 if (latest == null || latest.state in DownloadPolicy.activeStates || latest.total <= 0) { skipped++; return@locked }
-                checked++
+                val directory = chapterDirectory(app, row.releaseId)
                 var valid = 0
+                var signed = 0
                 val invalidPages = mutableListOf<Int>()
                 for (page in 0 until latest.total) {
                     currentCoroutineContext().ensureActive()
-                    val file = pageFile(app, row.releaseId, page)
+                    val file = File(directory, "$page.img")
                     val signature = File(file.parentFile, "${file.name}.sha256")
-                    val good = !repairMarker(app, row.releaseId, page).exists() && decodableImage(file) &&
+                    val good = !File(directory, "$page.img.repair").exists() && decodableImage(file) &&
                         (!signature.exists() || signature.length() == 64L && signature.readText() == imageDigest(file))
                     if (good) {
                         valid++
-                        if (!signature.exists()) { writePageDigest(file); baselined++ }
+                        if (!signature.exists()) { writePageDigest(file); signed++ }
                     } else {
-                        damaged++
                         invalidPages += page
                     }
                 }
                 withContext(kotlinx.coroutines.NonCancellable) {
                     ChapterFiles.invalidate(row.releaseId)
                     invalidPages.forEach { page ->
-                        val marker = repairMarker(app, row.releaseId, page)
-                        if (!marker.exists()) marker.writeText("")
+                        val marker = File(directory, "$page.img.repair")
+                        // The absent directory already proves all its pages are missing.
+                        if (directory.isDirectory && !marker.exists()) marker.writeText("")
                     }
-                    app.dao.putDownload(latest.copy(done = valid, state = if (valid == latest.total) "Complete" else "Needs repair",
-                        error = if (valid == latest.total) "" else "${latest.total - valid} pages failed the integrity scan. Other saved pages are retained."))
+                    app.dao.updateDownloadTransfer(row.releaseId, if (valid == latest.total) "Complete" else "Needs repair",
+                        latest.total, valid, if (valid == latest.total) "" else "${latest.total - valid} pages failed the integrity scan. Other saved pages are retained.")
                 }
-            }
+                checked++
+                damaged += invalidPages.size
+                baselined += signed
+            } } catch (_: IOException) { skipped++ }
         }
         IntegrityReport(checked, damaged, baselined, skipped)
     }
@@ -103,7 +106,7 @@ class DownloadMaintenance(private val app: KomoriApp) {
         val completed = app.dao.observeProgress().first().filter { it.completed }.map { it.releaseId }.toSet()
         val rows = app.dao.observeDownloads().first().filter { it.releaseId in completed && it.state !in DownloadPolicy.activeStates }
         val titles = rows.map { it.mangaId }.distinct().associateWith { app.dao.manga(it)?.title ?: "Unknown title" }
-        ReadDownloadPreview(rows, rows.sumOf { directoryBytes(chapterDirectory(app, it.releaseId)) }, titles)
+        ReadDownloadPreview(rows, rows.sumOf { directoryBytes(chapterStorageRoot(app, it.releaseId)) }, titles)
     }
 
     suspend fun deleteRead(preview: ReadDownloadPreview): Int = withContext(Dispatchers.IO) {
@@ -116,7 +119,7 @@ class DownloadMaintenance(private val app: KomoriApp) {
                 withContext(kotlinx.coroutines.NonCancellable) {
                     ChapterFiles.requireNotReading(row.releaseId)
                     ChapterFiles.invalidate(row.releaseId)
-                    val directory = chapterDirectory(app, row.releaseId)
+                    val directory = chapterStorageRoot(app, row.releaseId)
                     if (directory.exists() && !directory.deleteRecursively()) throw IOException("Could not delete ${row.label}. Retry after checking storage.")
                     app.dao.removeDownload(row.releaseId)
                     OfflineTitleAssets.removeIfUnused(app, row.mangaId)

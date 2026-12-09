@@ -25,14 +25,21 @@ class KomoriApp : Application(), ImageLoaderFactory {
         startupRecovery = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default).launch {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { AppUpdates.recoverTemporaryFiles(this@KomoriApp) }
-                app.komori.ui.ReaderCacheFiles.clean(java.io.File(cacheDir, "reader"))
-                LocalFiles.recoverInterrupted(this@KomoriApp)
+                runCatching { app.komori.ui.ReaderCacheFiles.clean(java.io.File(cacheDir, "reader")) }
+                runCatching { LocalFiles.recoverInterrupted(this@KomoriApp) }
             }
             val current = settings.flow.first()
-            LibraryCheckScheduler.schedule(this@KomoriApp, current)
-            BackupScheduler.schedule(this@KomoriApp, current)
-            kickDownloadQueue(this@KomoriApp)
+            if (!current.preferencesUnavailable) {
+                runCatching { LibraryCheckScheduler.schedule(this@KomoriApp, current) }.onFailure(::logStartupFailure)
+                runCatching { BackupScheduler.schedule(this@KomoriApp, current) }.onFailure(::logStartupFailure)
+                runCatching { kickDownloadQueue(this@KomoriApp) }.onFailure(::logStartupFailure)
+            }
         }
+    }
+
+    private fun logStartupFailure(failure: Throwable) {
+        if (failure is kotlinx.coroutines.CancellationException) throw failure
+        android.util.Log.w("KomoriStartup", "Background recovery could not complete", failure)
     }
 
     val database by lazy {

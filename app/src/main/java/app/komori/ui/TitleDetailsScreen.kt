@@ -6,6 +6,7 @@
 
 package app.komori.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -26,13 +27,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.komori.data.*
+import app.komori.domain.ChapterPolicy
 import app.komori.domain.Release
 import org.json.JSONArray
 
@@ -51,10 +52,16 @@ internal fun Details(
     val loading by vm.loading.collectAsStateWithLifecycle()
     val preferences by vm.preferences.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val progress by vm.progress.collectAsStateWithLifecycle()
-    val downloads by vm.downloads.collectAsStateWithLifecycle()
+    val dao = vm.app.dao
+    val progress: List<Progress>? by key(manga.id) {
+        remember(dao, manga.id) { dao.observeProgressForManga(manga.id) }
+            .collectAsStateWithLifecycle(initialValue = null)
+    }
+    val downloadsSnapshot: List<Download>? by remember(dao) { dao.observeDownloads() }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val downloads = downloadsSnapshot.orEmpty()
     val library by vm.library.collectAsStateWithLifecycle()
-    val duplicates = duplicateTitles(manga, library, shelf)
+    val duplicates = remember(manga, library, shelf) { duplicateTitles(manga, library, shelf) }
     var showLibraries by remember(manga.id) { mutableStateOf(false) }
     if (showLibraries) CategoryAssignmentDialog(vm, listOf(manga.id), listOf(manga)) { showLibraries = false }
     var confirmDuplicate by remember(manga.id) { mutableStateOf(false) }
@@ -81,33 +88,38 @@ internal fun Details(
                 TextButton(onClick = { confirmDuplicate = false }) { Text("Cancel") }
             },
         )
-    val entry = shelf.find { it.mangaId == manga.id }
-    val pref = preferences.find { it.mangaId == manga.id }
-    val selected = remember(raw, preferences, settings, shelf) { vm.selectedChapters() }
+    val entry = remember(shelf, manga.id) { shelf.find { it.mangaId == manga.id } }
+    val pref = remember(preferences, manga.id) { preferences.find { it.mangaId == manga.id } }
+    val readingLanguage = vm.chapterLanguage()
+    val selected = remember(manga.id, raw, pref, entry?.lastRelease, readingLanguage, settings.smart, settings.showUnavailable) {
+        vm.selectedChapters()
+    }
     var showBulkDownloads by remember { mutableStateOf(false) }
     val bulkStatus by vm.bulkStatus.collectAsStateWithLifecycle()
     if (showBulkDownloads) BulkDownloadDialog(vm) { showBulkDownloads = false }
     var showLanguages by remember { mutableStateOf(false) }
-    var chapterFilter by remember(manga.id) { mutableStateOf("All") }
-    val visibleChapters =
-        (if (chapterFilter == "Downloaded")
-                app.komori.domain.ChapterPolicy.readingOrder(
-                    raw.filter { chapter ->
-                        downloads.any { it.releaseId == chapter.id && it.state == "Complete" }
-                    }
-                )
-            else selected)
-            .filter { chapter ->
-                when (chapterFilter) {
-                    "Unread" -> progress.none { it.chapterKey == chapter.key && it.completed }
-                    "Downloaded" ->
-                        downloads.any { it.releaseId == chapter.id && it.state == "Complete" }
-                    else -> true
-                }
-            }
-            .let { if (settings.newestFirst) it.reversed() else it }
-    val chapterIds = visibleChapters.map { it.id }
-    val chapterSelection = rememberMultiSelection(chapterIds)
+    var chapterFilter by rememberSaveable(manga.id) { mutableStateOf("All") }
+    val completed = remember(progress) { progress.orEmpty().filter { it.completed }.mapTo(mutableSetOf()) { it.chapterKey } }
+    val downloadsByRelease = remember(downloads) { downloads.associateBy { it.releaseId } }
+    val visibleChapters = remember(raw, selected, completed, downloadsByRelease, chapterFilter, settings.newestFirst) {
+        val visible = when (chapterFilter) {
+            "Downloaded" -> ChapterPolicy.readingOrder(raw.filter { downloadsByRelease[it.id]?.state == "Complete" })
+            "Unread" -> selected.filter { it.key !in completed }
+            else -> selected
+        }
+        if (settings.newestFirst) visible.reversed() else visible
+    }
+    val chapterIds = remember(visibleChapters) { visibleChapters.map { it.id } }
+    val selectionReady = !loading &&
+        (chapterFilter != "Downloaded" || downloadsSnapshot != null) &&
+        (chapterFilter != "Unread" || progress != null)
+    val chapterScope = remember(manga.id, chapterFilter, readingLanguage, pref, settings.smart, settings.showUnavailable) {
+        listOf(
+            manga.id, chapterFilter, readingLanguage, pref?.groupId.orEmpty(), (pref?.strict == true).toString(),
+            settings.smart.toString(), settings.showUnavailable.toString(),
+        ).joinToString("") { "${it.length}:$it" }
+    }
+    val chapterSelection = rememberMultiSelection(chapterIds.takeIf { selectionReady }, scope = chapterScope)
     var showGroups by remember { mutableStateOf(false) }
     var alternateFor by remember { mutableStateOf<Release?>(null) }
     var showMigration by remember { mutableStateOf(false) }
@@ -123,10 +135,11 @@ internal fun Details(
                 .distinctBy { it.id }
         }
     val metadata = remember(manga.tagsJson) { manga.metadata() }
-    val currentRelease = remember(raw, entry?.lastRelease) { raw.find { it.id == entry?.lastRelease } }
-    val completed = remember(progress) { progress.filter { it.completed }.mapTo(mutableSetOf()) { it.chapterKey } }
-    val downloadsByRelease = remember(downloads) { downloads.associateBy { it.releaseId } }
-    val releaseCountByKey = remember(raw) { raw.groupingBy { it.key }.eachCount() }
+    val start = remember(selected, entry?.lastRelease, completed, progress != null) {
+        if (progress == null) null else detailReadingAction(selected, entry?.lastRelease, completed)
+    }
+    val canReadFirst = remember(selected) { selected.any { it.readable } }
+    val releasesByKey = remember(raw) { raw.groupBy { it.key } }
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = ShelfSpacing.Gutter).roundedScrollViewport(),
         contentPadding = PaddingValues(
@@ -137,9 +150,7 @@ internal fun Details(
         item(key = "detail-title") {
             EditorialTitleHeader(
                 manga = manga,
-                resumeLabel = currentRelease?.takeIf { release ->
-                    release.key !in completed && selected.any { it.id == release.id && it.readable }
-                }?.label,
+                resumeLabel = start?.resumeLabel,
             )
             FlowRow(
                 Modifier.fillMaxWidth().padding(top = ShelfSpacing.Tight),
@@ -147,13 +158,13 @@ internal fun Details(
             ) {
                 Button(
                     onClick = { vm.startReading() },
-                    enabled = selected.any { it.readable } && !loading,
+                    enabled = start != null && !loading,
                     modifier = Modifier.heightIn(min = ShelfSpacing.Target).align(Alignment.CenterVertically),
                     shape = MaterialTheme.shapes.extraSmall,
                 ) {
                     Icon(KomoriIcons.PlayArrow, null, Modifier.size(ShelfSpacing.Icon))
                     Spacer(Modifier.width(ShelfSpacing.Small))
-                    Text(if (entry?.lastRelease != null) "Continue" else "Start reading")
+                    Text(start?.label ?: "Start reading")
                 }
                 Row(Modifier.align(Alignment.CenterVertically)) {
                     IconButton(
@@ -192,7 +203,7 @@ internal fun Details(
                 }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
-                DetailTextAction("Read from first chapter", onClick = { vm.startReading(true) })
+                DetailTextAction("Read from first chapter", onClick = { vm.startReading(true) }, enabled = canReadFirst && !loading)
                 DetailTextAction(entry?.status ?: "Set status", onClick = { showStatus = true })
             }
         }
@@ -239,11 +250,7 @@ internal fun Details(
                                 )
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small)) {
                                     entries.forEach { tag ->
-                                        AssistChip(
-                                            onClick = { browseTag(tag) },
-                                            label = { Text(tag.name) },
-                                            modifier = Modifier.heightIn(min = ShelfSpacing.Target),
-                                        )
+                                        DetailMetadataTag(tag.name) { browseTag(tag) }
                                     }
                                 }
                             }
@@ -293,7 +300,7 @@ internal fun Details(
                 }
             }
             Text(
-                "${visibleChapters.size} shown / ${raw.size} releases found · ${languageName(vm.chapterLanguage())}",
+                "${visibleChapters.size} shown / ${raw.size} releases found · ${languageName(readingLanguage)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -339,11 +346,7 @@ internal fun Details(
         if (visibleChapters.isEmpty())
             item {
                 Text(
-                    if (loading) "Loading chapters…"
-                    else if (raw.isEmpty())
-                        "No chapters are available for this language. Check the refresh status above, or choose another language. Smart Chapters cannot restore source-removed chapters."
-                    else
-                        "Chapters are hidden by your filters. Choose All, disable Only preferred group, or show unavailable chapters in Filters.",
+                    detailChapterEmptyMessage(chapterFilter, !selectionReady, raw.isEmpty(), selected.isEmpty()),
                     Modifier.padding(vertical = ShelfSpacing.Medium),
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -351,7 +354,7 @@ internal fun Details(
         if (chapterSelection.active) stickyHeader {
             SelectionBar(
                 chapterSelection,
-                chapterIds,
+                if (selectionReady) chapterIds else emptyList(),
                 listOf(
                     BatchAction("Download selected") { ids ->
                         vm.downloadBatch(visibleChapters.filter { it.id in ids })
@@ -370,11 +373,12 @@ internal fun Details(
         }
         items(visibleChapters, key = { it.id }, contentType = { "chapter" }) { chapter ->
             val downloaded = downloadsByRelease[chapter.id]
-            val alternatives = (releaseCountByKey[chapter.key] ?: 0) > 1
+            val alternatives = releasesByKey[chapter.key].orEmpty().size > 1
             EditorialChapterRow(
                 chapter = chapter,
                 download = downloaded,
                 read = chapter.key in completed,
+                selecting = chapterSelection.active,
                 selected = chapter.id in chapterSelection.ids,
                 hasWideActions = !chapterSelection.active &&
                     (alternatives || downloaded?.state in listOf("Paused", "Verification required", "Needs repair", "Failed")),
@@ -393,8 +397,8 @@ internal fun Details(
                     if (chapterSelection.active) {
                         Checkbox(
                             chapter.id in chapterSelection.ids,
-                            { chapterSelection.toggle(chapter.id) },
-                            Modifier.size(ShelfSpacing.Target).semantics { contentDescription = "Select ${chapter.label}" },
+                            onCheckedChange = null,
+                            modifier = Modifier.size(ShelfSpacing.Target),
                         )
                     } else {
                         if (alternatives) DetailTextAction("Releases", onClick = { alternateFor = chapter })
@@ -445,7 +449,7 @@ internal fun Details(
         )
     if (showMigration) MigrationDialog(vm, manga, dismiss = { showMigration = false })
     alternateFor?.let { chosen ->
-        val alternatives = raw.filter { it.key == chosen.key }
+        val alternatives = releasesByKey[chosen.key].orEmpty()
         AlertDialog(onDismissRequest = { alternateFor = null }, title = { Text("${chosen.label} releases") },
             text = { Column {
                 Text(
@@ -539,6 +543,51 @@ internal fun Details(
         }
 }
 
+internal data class DetailReadingAction(val label: String, val resumeLabel: String? = null)
+
+/** Match startReading's chapter policy; the actual read still resolves live progress in the VM. */
+internal fun detailReadingAction(chapters: List<Release>, last: String?, completed: Set<String>): DetailReadingAction? {
+    val next = ChapterPolicy.start(chapters, last, completed, reread = true) ?: return null
+    return when {
+        next.key in completed -> DetailReadingAction("Read again")
+        next.id == last -> DetailReadingAction("Continue", next.label)
+        last != null -> DetailReadingAction("Read next unread")
+        else -> DetailReadingAction("Start reading")
+    }
+}
+
+internal fun detailChapterEmptyMessage(scope: String, loading: Boolean, noReleases: Boolean, noEligible: Boolean): String = when {
+    loading -> "Loading chapters…"
+    scope == "Downloaded" -> "No completed downloads for this title. Choose All to see chapters you can download."
+    scope == "Unread" && !noEligible -> "No unread chapters in this list. Choose All to see chapters you’ve read."
+    scope == "Unread" -> "No unread chapters match your language and chapter filters. Choose All to see the chapter list."
+    noReleases -> "No chapters are available for this language. Check the refresh status above, or choose another language. Smart Chapters cannot restore source-removed chapters."
+    else -> "Chapters are hidden by your filters. Disable Only preferred group, or show unavailable chapters in Filters."
+}
+
+@Composable
+private fun DetailMetadataTag(label: String, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier.sizeIn(minWidth = ShelfSpacing.Target, minHeight = ShelfSpacing.Target)
+            .clip(MaterialTheme.shapes.small)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = colors.surfaceContainerLow,
+            border = BorderStroke(1.dp, colors.outlineVariant),
+        ) {
+            Text(
+                label,
+                Modifier.padding(horizontal = ShelfSpacing.Small, vertical = 2.dp),
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+    }
+}
+
 @Composable
 private fun EditorialTitleHeader(manga: Manga, resumeLabel: String?) {
     var backdrop by remember(manga.id, manga.cover) { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -610,6 +659,7 @@ private fun EditorialChapterRow(
     chapter: Release,
     download: Download?,
     read: Boolean,
+    selecting: Boolean = false,
     selected: Boolean,
     hasWideActions: Boolean,
     onOpen: () -> Unit,
@@ -621,7 +671,10 @@ private fun EditorialChapterRow(
     ShelfCard(Modifier.padding(vertical = 2.dp), selected = selected) {
     Column(
         Modifier.fillMaxWidth()
-            .combinedClickable(role = Role.Button, onClick = onOpen, onLongClick = onLongPress, onLongClickLabel = "Select chapter")
+            .then(
+                if (selecting) Modifier.toggleable(selected, role = Role.Checkbox, onValueChange = { onOpen() })
+                else Modifier.combinedClickable(role = Role.Button, onClick = onOpen, onLongClick = onLongPress, onLongClickLabel = "Select chapter"),
+            )
             .semantics { stateDescription = if (read) "Read" else "Unread" }
             .padding(start = ShelfSpacing.Small),
     ) {

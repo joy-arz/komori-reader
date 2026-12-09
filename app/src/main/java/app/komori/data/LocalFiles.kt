@@ -8,6 +8,7 @@ import app.komori.KomoriApp
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
@@ -33,7 +34,7 @@ fun naturalFileKey(name: String): String = Regex("\\d+").replace(name.lowercase(
     "${digits.length.toString().padStart(4, '0')}:$digits"
 }
 
-private suspend fun copyLocalBytes(input: InputStream, output: OutputStream, limit: Long): Long {
+private suspend fun copyLocalBytes(input: InputStream, output: OutputStream, limit: Long, digest: MessageDigest? = null): Long {
     val buffer = ByteArray(32 * 1024)
     var total = 0L
     while (true) {
@@ -42,6 +43,7 @@ private suspend fun copyLocalBytes(input: InputStream, output: OutputStream, lim
         if (count < 0) break
         total += count
         if (total > limit) throw ContentFailure("Local file exceeds its import/export size limit.")
+        digest?.update(buffer, 0, count)
         storageOperation { output.write(buffer, 0, count) }
     }
     return total
@@ -175,7 +177,6 @@ object LocalFiles {
                 if (!stage.renameTo(destination)) throw StorageFailure("Could not publish imported pages.")
                 app.database.withTransaction {
                     app.dao.putManga(manga)
-                    app.dao.putChapters(listOf(chapter))
                     app.dao.saveFeed(mangaId, "en", listOf(chapter))
                     app.dao.putShelf(Shelf(mangaId, saved = true, touched = System.currentTimeMillis()))
                     app.dao.putDownload(Download(chapterId, mangaId, "Imported comic", pages.size, pages.size, "Complete"))
@@ -207,8 +208,18 @@ object LocalFiles {
                         if (repairMarker(app, current.releaseId, index).exists() || !validImage(page)) throw ContentFailure("A downloaded page needs repair before export.")
                         val extension = ImageFormats.info(page)?.mime?.let(ImageFormats::exportExtension)
                             ?: throw ContentFailure("This image format cannot be exported as CBZ.")
+                        val signature = File(page.parentFile, "${page.name}.sha256")
+                        // Legacy unsigned pages pass image checks as before; do not create
+                        // new trust metadata just because they were exported.
+                        val digest = if (signature.exists()) MessageDigest.getInstance("SHA-256") else null
+                        val expected = digest?.let {
+                            signature.takeIf { it.length() == 64L }?.readText()
+                                ?: throw ContentFailure("A downloaded page needs repair before export.")
+                        }
                         zip.putNextEntry(ZipEntry("${(index + 1).toString().padStart(5, '0')}.$extension"))
-                        total += page.inputStream().use { copyLocalBytes(it, zip, minOf(MAX_IMAGE_BYTES, LOCAL_LIMIT - total)) }
+                        total += page.inputStream().use { copyLocalBytes(it, zip, minOf(MAX_IMAGE_BYTES, LOCAL_LIMIT - total), digest) }
+                        if (digest != null && digest.digest().joinToString("") { "%02x".format(it) } != expected)
+                            throw ContentFailure("A downloaded page needs repair before export.")
                         zip.closeEntry()
                         progress("Exporting ${index + 1} / ${current.total} pages")
                     }
@@ -217,8 +228,18 @@ object LocalFiles {
                     DocumentsContract.createDocument(app.contentResolver, DocumentsContract.buildDocumentUriUsingTree(folder, DocumentsContract.getTreeDocumentId(folder)),
                         "application/vnd.comicbook+zip", exportName(download))
                 } ?: throw ContentFailure("Choose an export document or folder.")
-                val output = app.contentResolver.openOutputStream(destination, "wt") ?: throw StorageFailure("Could not open the export destination.")
-                output.use { target -> archive.inputStream().use { copyLocalBytes(it, target, ARCHIVE_LIMIT) } }
+                var copied = false
+                try {
+                    val output = app.contentResolver.openOutputStream(destination, "wt") ?: throw StorageFailure("Could not open the export destination.")
+                    output.use { target -> archive.inputStream().use { copyLocalBytes(it, target, ARCHIVE_LIMIT) } }
+                    currentCoroutineContext().ensureActive()
+                    copied = true
+                } finally {
+                    // Only a document created by this operation is ours to delete.
+                    if (!copied && uri == null) withContext(NonCancellable) {
+                        runCatching { DocumentsContract.deleteDocument(app.contentResolver, destination) }
+                    }
+                }
             } finally { OwnedTemporaryFiles.discard(archive) }
         }
     }

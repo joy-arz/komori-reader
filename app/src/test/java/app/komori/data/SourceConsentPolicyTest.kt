@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SourceConsentPolicyTest {
+    @Test fun toolsRequireBothApprovalAndEnablementForAdultSources() {
+        val unapproved = Settings(enabledSources = "zap", adultSourcesConfirmed = false)
+        assertFalse(SourceConsentPolicy.canUseSourceTools("zap", unapproved))
+        val previouslyApproved = unapproved.copy(enabledSources = "demonic", adultSourcesConfirmed = true)
+        assertFalse(SourceConsentPolicy.canUseSourceTools("zap", previouslyApproved))
+        assertTrue(SourceConsentPolicy.canUseSourceTools("zap", previouslyApproved.copy(enabledSources = "zap")))
+        assertTrue(SourceConsentPolicy.canUseSourceTools("weeb", previouslyApproved))
+        assertFalse(SourceConsentPolicy.canUseSourceTools("unknown", previouslyApproved))
+    }
     @Test fun freshInstallsEnableOnlyGeneralSources() {
         val initial = SourceConsentPolicy.initial(null, false, null)
         assertEquals("asura,hive,demonic,weeb,atsu", initial.enabled)

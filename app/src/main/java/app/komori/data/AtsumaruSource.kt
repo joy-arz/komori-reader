@@ -46,7 +46,8 @@ class AtsumaruSource(private val key: String, private val client: OkHttpClient,
 
     private suspend fun json(path: String, parameters: Map<String, String> = emptyMap()): JSONObject = withContext(Dispatchers.IO) {
         val url = "$base$path".toHttpUrl().newBuilder().apply { parameters.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
-        client.newCall(Request.Builder().url(url).header("Referer", "$base/").build()).readResponse { response ->
+        client.newCall(Request.Builder().url(url).header("Referer", "$base/")
+            .tag(SourceRequestContext::class.java, SourceRequestContext(key)).build()).readResponse { response ->
             if (!response.isSuccessful) throw httpFailure(response, key)
             if (response.header("cf-mitigated") == "challenge") throw SourceVerificationRequired(key)
             val body = response.body?.source() ?: throw IOException("Empty Atsumaru response.")

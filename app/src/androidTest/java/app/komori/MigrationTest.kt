@@ -169,7 +169,13 @@ class MigrationTest {
             execSQL("INSERT INTO chapter_preferences(mangaId,groupId,strict,readerMode) VALUES('book','group',1,'rtl')")
             execSQL("INSERT INTO progress(releaseId,mangaId,chapterKey,page,completed,scroll) VALUES('release','book','book|en|?|1',3,1,0.5)")
             val json = """{"id":"release","attributes":{"chapter":"1","translatedLanguage":"en","pages":10},"relationships":[{"id":"book","type":"manga"}]}"""
-            execSQL("INSERT INTO chapters(id,mangaId,json) VALUES(?,?,?)", arrayOf("release","book",json))
+             execSQL("INSERT INTO chapters(id,mangaId,json) VALUES(?,?,?)", arrayOf("release","book",json))
+             execSQL("INSERT INTO chapters(id,mangaId,json) VALUES(?,?,?)",
+                 arrayOf("retired", "book", json.replace("\"release\"", "\"retired\"").replace("\"1\"", "\"2\"")))
+             execSQL("INSERT INTO chapter_feeds(mangaId,language,releaseIds,fetchedAt) VALUES(?,?,?,?)",
+                 arrayOf<Any>("book", "en", """["release"]""", 1L))
+             execSQL("INSERT INTO chapters(id,mangaId,json) VALUES(?,?,?)",
+                 arrayOf("legacy", "other", json.replace("\"release\"", "\"legacy\"").replace("\"book\"", "\"other\"")))
             execSQL("INSERT INTO chapters(id,mangaId,json) VALUES('broken','book','not-json')")
             close()
         }
@@ -177,9 +183,16 @@ class MigrationTest {
             db.query("SELECT groupId,readerMode,language FROM chapter_preferences WHERE mangaId='book'").use {
                 assertTrue(it.moveToFirst()); assertEquals("group",it.getString(0)); assertEquals("rtl",it.getString(1)); assertEquals("",it.getString(2))
             }
-            db.query("SELECT chapterKey,active FROM chapter_index WHERE releaseId='release'").use {
+             db.query("SELECT chapterKey,active FROM chapter_index WHERE releaseId='release'").use {
                 assertTrue(it.moveToFirst()); assertEquals("book|en|?|1",it.getString(0)); assertEquals(1,it.getInt(1))
-            }
+             }
+             db.query("SELECT active FROM chapter_index WHERE releaseId='retired'").use {
+                 assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0))
+             }
+             db.query("SELECT active FROM chapter_index WHERE releaseId='legacy'").use {
+                 assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0))
+             }
+             db.query("SELECT id FROM chapters WHERE id='retired'").use { assertTrue(it.moveToFirst()) }
             db.query("SELECT page,completed,scroll FROM progress WHERE releaseId='release'").use {
                 assertTrue(it.moveToFirst()); assertEquals(3,it.getInt(0)); assertEquals(1,it.getInt(1)); assertEquals(0.5f,it.getFloat(2),0f)
             }

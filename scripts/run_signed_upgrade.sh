@@ -3,8 +3,21 @@ set -euo pipefail
 
 mkdir -p device-diagnostics
 status=0
+if [[ -n "${CANDIDATE_APK:-}" ]]; then
+  # These hashes come from the signing job, not from the downloaded artifact.
+  python3 scripts/release_apk.py hash --candidate "$BASELINE_APK" --expected "$BASELINE_SHA256"
+  python3 scripts/release_apk.py hash --candidate "$CANDIDATE_APK" --expected "$CANDIDATE_SHA256"
+  baseline=("$BASELINE_APK")
+  candidate=("$CANDIDATE_APK")
+  fixture=(--stable-fixture --metrics device-diagnostics/signed-release-smoke.json)
+else
+  # Historical published-pair diagnostic, not the automated release gate.
+  baseline=(baseline/*.apk)
+  candidate=(candidate/*.apk)
+  fixture=()
+fi
 python3 scripts/device_acceptance.py --serial emulator-5554 --package app.komori.reader \
-  --baseline baseline/*.apk --candidate candidate/*.apk --seed-disposable-fixture \
+  --baseline "${baseline[@]}" --candidate "${candidate[@]}" --seed-disposable-fixture "${fixture[@]}" \
   2>&1 | tee device-diagnostics/acceptance.log || status=$?
 
 # Capture while android-emulator-runner still owns a live device; never wait forever.

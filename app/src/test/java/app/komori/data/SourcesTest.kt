@@ -280,6 +280,92 @@ class SourcesTest {
     }
 
     @Test
+    fun wellFormedGalleryReaderLinksMustBelongToTheRequestedTitle() = runBlocking {
+        val fixtures = listOf(
+            Triple("zap", "/gallery/9/", "zap-gallery"),
+            Triple("imhentai", "/gallery/9/", "imhentai-gallery"),
+            Triple("nhentai", "/g/10/", "nhentai-gallery"),
+        )
+        for ((key, path, html) in fixtures) MockWebServer().use { server ->
+            val source = WebSource(key, server.url("/").toString().trimEnd('/'), MangaDex.client())
+            server.enqueue(MockResponse().setBody(fixture(html)))
+            try {
+                source.chapters(sourceId(key, path))
+                fail("Expected a gallery identity failure")
+            } catch (e: ContentFailure) {
+                assertTrue(e.message.orEmpty().contains("different gallery"))
+            }
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test
+    fun galleryManifestUsesRequestedIdentityAcrossRedirectsAndBackLinks() = runBlocking {
+        MockWebServer().use { server ->
+            val base = server.url("/").toString().trimEnd('/')
+            val zap = WebSource("zap", base, MangaDex.client())
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/g/7/1/"))
+            server.enqueue(MockResponse().setBody(fixture("zap-reader")))
+            try {
+                zap.pages(sourceId("zap", "/g/8/1/"))
+                fail("Expected the final reader URL to be checked")
+            } catch (e: ContentFailure) {
+                assertTrue(e.message.orEmpty().contains("different gallery"))
+            }
+            server.enqueue(MockResponse().setBody(
+                """<link rel="canonical" href="/gallery/7/">""" + fixture("zap-reader")
+            ))
+            try {
+                zap.pages(sourceId("zap", "/g/8/1/"))
+                fail("Expected a declared gallery identity to agree with the reader URL")
+            } catch (e: ContentFailure) {
+                assertTrue(e.message.orEmpty().contains("different gallery"))
+            }
+            val nhentai = WebSource("nhentai", base, MangaDex.client())
+            server.enqueue(MockResponse().setBody(fixture("nhentai-reader")))
+            try {
+                nhentai.pages(sourceId("nhentai", "/g/8/1/"))
+                fail("Expected a manifest paired with the requested gallery")
+            } catch (e: ContentFailure) {
+                assertTrue(e.message.orEmpty().contains("requested gallery"))
+            }
+        }
+    }
+
+    @Test
+    fun weebOnlyContinuesForTheNextSearchFragment() = runBlocking {
+        MockWebServer().use { server ->
+            val source = WebSource("weeb", server.url("/").toString().trimEnd('/'), MangaDex.client())
+            server.enqueue(MockResponse().setBody(fixture("weeb-search-continuation")))
+            server.enqueue(MockResponse().setBody(fixture("weeb-search-continuation")))
+            server.enqueue(MockResponse().setBody("<button>Search options</button>"))
+            assertTrue(source.browse("fixture", 1, BrowseFilter()).hasMore)
+            assertFalse(source.browse("fixture", 2, BrowseFilter()).hasMore)
+            assertFalse(source.browse("fixture", 3, BrowseFilter()).hasMore)
+        }
+    }
+
+    @Test
+    fun zapStopsQueryingAnExhaustedSupplementalStream() = runBlocking {
+        MockWebServer().use { server ->
+            val source = WebSource("zap", server.url("/").toString().trimEnd('/'), MangaDex.client())
+            server.enqueue(MockResponse().setBody(fixture("zap-browse")))
+            server.enqueue(MockResponse().setBody("<section class='hz-gallery-results'></section>"))
+            server.enqueue(MockResponse().setBody(fixture("zap-browse").replace("/gallery/7/", "/gallery/17/")
+                .replace("rel=\"next\"", "").replace("class=\"next\"", "").replace("page=2", "page=1")))
+            val owner = Creator(sourceId("zap", "/artist/fixture/"), "Fixture", "artist")
+            val one = source.browse("", 1, BrowseFilter(), owner)
+            assertTrue(one.hasMore)
+            val two = source.browse("", 2, BrowseFilter(), owner, continuation = checkNotNull(one.continuation))
+            assertEquals("/gallery/17/", sourcePath(two.titles.single().id))
+            assertFalse(two.hasMore)
+            assertEquals(3, server.requestCount)
+            assertEquals(listOf("/artist/fixture/", "/search/", "/artist/fixture/"),
+                List(3) { server.takeRequest().requestUrl!!.encodedPath })
+        }
+    }
+
+    @Test
     fun galleryKeysPreserveLegacyOrderAndImageReferers() {
         val keys = listOf("zap", "imhentai", "nhentai")
         assertTrue(keys.all { Regex("[a-z0-9]+").matches(it) })

@@ -10,6 +10,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MangaDexTest {
+    @Test fun browseContinuationUsesApiEnvelopeForShortAndFullPages() = runBlocking {
+        MockWebServer().use { server ->
+            fun title(id: Int) = """{"id":"title$id","attributes":{"title":{"en":"Example"}},"relationships":[]}"""
+            server.enqueue(MockResponse().setBody("""{"data":[${title(1)}],"offset":0,"limit":30,"total":60}"""))
+            val full = (31..60).joinToString(",") { title(it) }
+            server.enqueue(MockResponse().setBody("""{"data":[$full],"offset":30,"limit":30,"total":60}"""))
+            val source = MangaDex(MangaDex.client(), server.url("/").toString().trimEnd('/'))
+            assertTrue(source.browsePage("", 0, null, BrowseFilter()).hasMore)
+            val last = source.browsePage("", 30, null, BrowseFilter())
+            assertEquals(30, last.titles.size)
+            assertFalse(last.hasMore)
+        }
+    }
     @Test fun browseAndDetailsRetainTagsForAuthorsAndRefreshLegacyMetadata() = runBlocking {
         MockWebServer().use { server ->
             val title = """{"id":"title","attributes":{"title":{"en":"Example"},"originalLanguage":"ja","tags":[{"id":"fantasy","attributes":{"name":{"en":"Fantasy"}}}]},"relationships":[]}"""

@@ -51,8 +51,9 @@ class CoverLanguageInteractionTest {
             assertTrue(device.hasObject(By.text("ch")))
             device.executeShellCommand("screencap -p /data/local/tmp/komori-language-grid.png")
             device.findObject(By.text("English fixture")).longClick()
-            assertTrue(device.wait(Until.hasObject(By.desc("Select English fixture")), 3000))
-            assertTrue(device.hasObject(By.desc("Language: English")))
+            // Selection belongs to the whole tile; its decorative checkbox has no separate label.
+            assertTrue(device.wait(Until.hasObject(By.text("1 selected")), 3000))
+            assertTrue(device.hasObject(By.descContains("Language: English")))
             device.executeShellCommand("screencap -p /data/local/tmp/komori-language-selection.png")
             instrumentation.runOnMainSync { vm.selected.value = fixtures.first() }
             assertTrue(device.wait(Until.hasObject(By.text("Title details")), 3000))

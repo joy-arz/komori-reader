@@ -32,25 +32,38 @@ internal class MultiSelection(active: Boolean = false, ids: List<String> = empty
         active = false
         ids = emptyList()
     }
+
+    fun validIds(available: Collection<String>, requested: List<String> = ids): List<String> {
+        if (!active || available.isEmpty()) return emptyList()
+        val current = available.toHashSet()
+        val selected = if (requested === ids) current else ids.toHashSet()
+        return requested.filter { it in current && it in selected }
+    }
 }
 
+/** null is a provisional dataset, not evidence that restored IDs no longer exist. */
 @Composable
-internal fun rememberMultiSelection(available: List<String>): MultiSelection {
+internal fun rememberMultiSelection(available: List<String>?, scope: String = ""): MultiSelection {
     val selection =
         rememberSaveable(
+            scope,
             saver =
-                listSaver(
+                listSaver<MultiSelection, String>(
                     // Very large selections must not be written to the saved-state Bundle.
                     save = {
-                        if (it.active && it.ids.size <= MAX_SAVED_SELECTION) listOf("1") + it.ids
-                        else listOf("0")
+                        if (it.active && it.ids.size <= MAX_SAVED_SELECTION) listOf(scope) + it.ids
+                        else emptyList()
                     },
-                    restore = { if (it.firstOrNull() == "1") MultiSelection(true, it.drop(1)) else MultiSelection() },
+                    restore = {
+                        if (it.firstOrNull() == scope) MultiSelection(true, it.drop(1)) else MultiSelection()
+                    },
                 )
         ) {
             MultiSelection()
         }
-    LaunchedEffect(available) { selection.ids = selection.ids.filter { it in available } }
+    LaunchedEffect(selection, available) {
+        if (available != null) selection.ids = selection.validIds(available)
+    }
     BackHandler(selection.active) { selection.clear() }
     return selection
 }
@@ -68,8 +81,9 @@ internal fun SelectionBar(
     actions: List<BatchAction>,
 ) {
     if (!selection.active) return
-    var menu by remember { mutableStateOf(false) }
-    var pending by remember { mutableStateOf<Pair<BatchAction, List<String>>?>(null) }
+    val selected = remember(selection, available, selection.ids) { selection.validIds(available) }
+    var menu by remember(selection) { mutableStateOf(false) }
+    var pending by remember(selection) { mutableStateOf<Pair<String, List<String>>?>(null) }
     Row(
         Modifier.fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceContainer)
@@ -80,19 +94,20 @@ internal fun SelectionBar(
             Icon(KomoriIcons.Close, null)
         }
         Text(
-            "${selection.ids.size} selected",
+            "${selected.size} selected",
             Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
             style = MaterialTheme.typography.labelLarge,
         )
         TextButton(
+            enabled = available.isNotEmpty(),
             onClick = {
-                selection.ids = if (selection.ids.size == available.size) emptyList() else available
+                selection.ids = if (selection.validIds(available).size == available.size) emptyList() else available
             }
         ) {
-            Text(if (selection.ids.size == available.size && available.isNotEmpty()) "Clear" else "Select all")
+            Text(if (selected.size == available.size && available.isNotEmpty()) "Clear" else "Select all")
         }
         Box {
-            TextButton(enabled = selection.ids.isNotEmpty(), onClick = { menu = true }) {
+            TextButton(enabled = selected.isNotEmpty(), onClick = { menu = true }) {
                 Text("Actions")
             }
             DropdownMenu(menu, { menu = false }) {
@@ -101,8 +116,9 @@ internal fun SelectionBar(
                         text = { Text(action.label) },
                         onClick = {
                             menu = false
-                            val ids = selection.ids.toList()
-                            if (action.destructive) pending = action to ids
+                            val ids = selection.validIds(available)
+                            if (ids.isEmpty()) return@DropdownMenuItem
+                            if (action.destructive) pending = action.label to ids
                             else {
                                 action.run(ids)
                                 selection.clear()
@@ -114,15 +130,19 @@ internal fun SelectionBar(
         }
 
     }
-    pending?.let { (action, ids) ->
+    pending?.let { (label, ids) ->
+        val action = actions.firstOrNull { it.label == label && it.destructive }
+        val valid = selection.validIds(available, ids)
         AlertDialog(
             onDismissRequest = { pending = null },
-            title = { Text(action.label) },
-            text = { Text("Apply to ${ids.size} selected items?") },
+            title = { Text(label) },
+            text = { Text(if (valid.isEmpty()) "These items are no longer available." else "Apply to ${valid.size} selected items?") },
             confirmButton = {
                 TextButton(
+                    enabled = action != null && valid.isNotEmpty(),
                     onClick = {
-                        action.run(ids)
+                        val current = selection.validIds(available, ids)
+                        if (current.isNotEmpty()) action?.run?.invoke(current)
                         pending = null
                         selection.clear()
                     }

@@ -13,6 +13,7 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -28,6 +29,9 @@ import org.json.JSONObject
 
 const val UPDATE_REPO = "https://github.com/joy-arz/komori-reader"
 private const val MAX_APK_SIZE = 80L * 1024 * 1024
+internal const val RELEASE_PAGE_SIZE = 30
+internal const val MAX_RELEASE_PAGES = 5
+private const val MAX_MANIFEST_ATTEMPTS = 8
 
 data class AppUpdate(
     val version: String,
@@ -127,6 +131,62 @@ object UpdatePolicy {
     }
 }
 
+internal data class UpdateReleasePage(val releases: JSONArray, val hasNext: Boolean)
+
+/** The best usable offer in a bounded listing, not necessarily the latest published tag. */
+internal suspend fun findUpdateOffer(
+    installedVersion: String,
+    installedCode: Long,
+    channel: String,
+    listing: suspend (Int) -> UpdateReleasePage,
+    manifest: suspend (String) -> JSONObject,
+): AppUpdate? {
+    val releases = mutableListOf<JSONObject>()
+    var unavailable: Exception? = null
+    for (page in 1..MAX_RELEASE_PAGES) {
+        currentCoroutineContext().ensureActive()
+        val batch = try {
+            listing(page)
+        } catch (error: CancellationException) { throw error }
+        catch (error: Exception) { unavailable = error; break }
+        val validRows = (0 until batch.releases.length()).mapNotNull(batch.releases::optJSONObject)
+        if (validRows.size != batch.releases.length()) unavailable = IOException("The release listing contains invalid entries.")
+        releases += validRows
+        if (!batch.hasNext) break
+        if (page == MAX_RELEASE_PAGES) unavailable = IOException("The release listing is incomplete.")
+    }
+    val candidates = releases.filter { release ->
+        val tag = release.optString("tag_name")
+        tag.startsWith("v") && !release.optBoolean("draft") &&
+            UpdatePolicy.acceptsChannel(tag, release.optBoolean("prerelease"), channel) &&
+            runCatching { UpdatePolicy.compareVersions(tag, installedVersion) > 0 }.getOrDefault(false)
+    }.distinctBy { it.optString("tag_name") }.sortedWith { a, b ->
+        UpdatePolicy.compareVersions(b.optString("tag_name"), a.optString("tag_name"))
+    }
+    var attempts = 0
+    for (release in candidates) {
+        currentCoroutineContext().ensureActive()
+        val assets = release.optJSONArray("assets")
+        if (assets == null || (0 until assets.length()).none { assets.optJSONObject(it)?.optString("name") == "update.json" }) {
+            unavailable = IOException("A newer release is missing update metadata.")
+            continue
+        }
+        if (attempts++ >= MAX_MANIFEST_ATTEMPTS) {
+            unavailable = IOException("Some newer releases could not be checked.")
+            break
+        }
+        val tag = release.optString("tag_name")
+        val update = try {
+            UpdatePolicy.manifest(manifest(tag), tag)
+        } catch (error: CancellationException) { throw error }
+        catch (error: Exception) { unavailable = error; continue }
+        // Version codes are CI run order, not SemVer order. Try the next tag.
+        if (update.code > installedCode) return update.copy(releaseNotes = release.optString("body").take(32768))
+    }
+    if (unavailable != null) throw IOException("Couldn't verify release metadata. Try again later.", unavailable)
+    return null
+}
+
 private object UpdateNetwork {
     private var shared: OkHttpClient? = null
     @Synchronized fun client(context: Context): OkHttpClient = shared ?: (
@@ -179,7 +239,7 @@ open class AppUpdates(private val context: Context, private val transport: OkHtt
     private val directory
         get() = File(context.cacheDir, "updates").apply { mkdirs() }
 
-    private suspend fun text(url: String, maxBytes: Long): String {
+    private suspend fun text(url: String, maxBytes: Long): Pair<String, Boolean> {
         return client
             .newCall(
                 Request.Builder()
@@ -197,52 +257,26 @@ open class AppUpdates(private val context: Context, private val transport: OkHtt
                 val body = response.body ?: throw IOException("Empty update response")
                 val source = body.source()
                 if (source.request(maxBytes + 1)) throw IOException("Update response is too large")
-                source.readUtf8()
+                source.readUtf8() to response.headers("Link").any { it.contains("rel=\"next\"") }
             }
     }
 
     override suspend fun check(): AppUpdate? =
         withContext(Dispatchers.IO) {
             val (selectedChannel, revision) = synchronized(UpdateSelection.lock) { channel() to preferences.getLong("selectionRevision", 0) }
-            val releases =
-                JSONArray(
-                    text(
-                        "https://api.github.com/repos/joy-arz/komori-reader/releases?per_page=30",
+            findUpdateOffer(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong(), selectedChannel,
+                listing = { page ->
+                    val (body, hasNext) = text(
+                        "https://api.github.com/repos/joy-arz/komori-reader/releases?per_page=$RELEASE_PAGE_SIZE&page=$page",
                         2 * 1024 * 1024,
                     )
-                )
-            val candidate =
-                releases
-                    .objects()
-                    .filter { !it.optBoolean("draft") && UpdatePolicy.acceptsChannel(it.optString("tag_name"), it.optBoolean("prerelease"), selectedChannel) }
-                    .filter { release ->
-                        runCatching {
-                                UpdatePolicy.compareVersions(
-                                    release.getString("tag_name"),
-                                    BuildConfig.VERSION_NAME,
-                                ) > 0
-                            }
-                            .getOrDefault(false)
-                    }
-                    .filter {
-                        it.getJSONArray("assets").objects().any { asset ->
-                            asset.optString("name") == "update.json"
-                        }
-                    }
-                    .maxWithOrNull { a, b ->
-                        UpdatePolicy.compareVersions(
-                            a.getString("tag_name"),
-                            b.getString("tag_name"),
-                        )
-                    } ?: return@withContext null.also { remember(null, revision) }
-            val tag = candidate.getString("tag_name")
-            val update =
-                UpdatePolicy.manifest(
-                    JSONObject(text("$UPDATE_REPO/releases/download/$tag/update.json", 16 * 1024)),
-                    tag,
-                )
-            if (update.code <= BuildConfig.VERSION_CODE) return@withContext null.also { remember(null, revision) }
-            update.copy(releaseNotes = candidate.optString("body").take(32768)).also { remember(it, revision) }
+                    val releases = JSONArray(body)
+                    UpdateReleasePage(releases, hasNext || releases.length() == RELEASE_PAGE_SIZE)
+                },
+                manifest = { tag ->
+                    JSONObject(text("$UPDATE_REPO/releases/download/$tag/update.json", 16 * 1024).first)
+                }
+            ).also { remember(it, revision) }
         }
 
     override fun unmetered(): Boolean {
@@ -352,14 +386,19 @@ open class AppUpdates(private val context: Context, private val transport: OkHtt
         }
     }
 
-    fun installIntent(file: File): Intent =
-        Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(
-                FileProvider.getUriForFile(context, "${context.packageName}.updates", file),
-                "application/vnd.android.package-archive",
-            )
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    suspend fun installIntent(file: File, update: AppUpdate): Intent = UpdateSelection.transfers.withLock {
+        withContext(Dispatchers.IO) {
+            require(file == File(directory, "update-${update.code}.apk")) { "Unexpected update cache location." }
+            verify(file, update)
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(
+                    FileProvider.getUriForFile(context, "${context.packageName}.updates", file),
+                    "application/vnd.android.package-archive",
+                )
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
+    }
 
     fun permissionIntent() =
         Intent(

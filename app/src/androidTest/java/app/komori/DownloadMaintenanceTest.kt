@@ -3,6 +3,7 @@ package app.komori
 import android.graphics.Bitmap
 import androidx.test.platform.app.InstrumentationRegistry
 import app.komori.data.*
+import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -78,6 +79,70 @@ class DownloadMaintenanceTest {
             ids.forEach { chapterDirectory(app, it).deleteRecursively(); app.dao.removeDownload(it); app.dao.resetProgress(it)
                 app.database.openHelper.writableDatabase.execSQL("DELETE FROM shelf WHERE mangaId = ?", arrayOf(it))
                 app.database.openHelper.writableDatabase.execSQL("DELETE FROM manga WHERE id = ?", arrayOf(it)) }
+        }
+    }
+
+    @Test fun scanContinuesAfterAnEntireChapterDirectoryIsMissing() = runBlocking {
+        val token = UUID.randomUUID()
+        val missing = "scan-a-$token"
+        val healthy = "scan-b-$token"
+        try {
+            app.dao.putDownload(Download(missing, missing, "Missing", 2, 2, "Complete"))
+            image(healthy, 0)
+            app.dao.putDownload(Download(healthy, healthy, "Healthy", 1, 1, "Complete", queuePosition = 1))
+            val result = DownloadMaintenance(app).scan(setOf(missing, healthy)) {}
+            assertEquals(IntegrityReport(2, 2, 1, 0), result)
+            assertEquals("Needs repair", app.dao.download(missing)!!.state)
+            assertFalse(chapterDirectory(app, missing).exists())
+            assertEquals("Complete", app.dao.download(healthy)!!.state)
+        } finally {
+            listOf(missing, healthy).forEach { chapterStorageRoot(app, it).deleteRecursively(); app.dao.removeDownload(it) }
+        }
+    }
+
+    @Test fun exportRejectsDecodableDigestMismatchBeforeTouchingDestinationAndAllowsUnsignedLegacy() = runBlocking {
+        val id = "export-${UUID.randomUUID()}"
+        val destination = File(app.cacheDir, "$id.cbz").apply { writeText("do not truncate") }
+        try {
+            image(id, 0)
+            writePageDigest(pageFile(app, id, 0))
+            image(id, 0, -1)
+            val row = Download(id, id, "Export fixture", 1, 1, "Complete")
+            app.dao.putDownload(row)
+            val uri = android.net.Uri.fromFile(destination)
+            val failure = runCatching { LocalFiles.export(app, row, uri, null) {} }.exceptionOrNull()
+            assertTrue(failure is ContentFailure)
+            assertEquals("do not truncate", destination.readText())
+            assertTrue(File(chapterDirectory(app, id), "0.img.sha256").delete())
+            LocalFiles.export(app, row, uri, null) {}
+            java.util.zip.ZipFile(destination).use { assertEquals(1, it.size()) }
+            assertFalse(File(chapterDirectory(app, id), "0.img.sha256").exists())
+        } finally {
+            destination.delete()
+            chapterStorageRoot(app, id).deleteRecursively()
+            app.dao.removeDownload(id)
+        }
+    }
+
+    @Test fun longSourceRoutesGetStableBoundedDirectoriesWithoutRenamingLegacyChapters() {
+        val token = UUID.randomUUID()
+        val long = sourceId("weebcentral", "/chapter/$token/${"long-title-".repeat(40)}")
+        val short = sourceId("local", "/chapter/$token/")
+        val legacy = File(app.filesDir, "chapters/$short")
+        try {
+            legacy.mkdirs()
+            File(legacy, "0.img").writeText("legacy")
+            assertEquals("legacy", pageFile(app, short, 0).readText())
+            assertTrue(long.toByteArray().size > 255)
+            val directory = chapterStorageRoot(app, long)
+            assertTrue(directory.name.length <= 255)
+            assertNotEquals(directory, chapterStorageRoot(app, "$long-x"))
+            assertTrue(directory.mkdirs())
+            pageFile(app, long, 0).writeText("new path")
+            assertEquals("new path", pageFile(app, long, 0).readText())
+        } finally {
+            legacy.deleteRecursively()
+            chapterStorageRoot(app, long).deleteRecursively()
         }
     }
 }

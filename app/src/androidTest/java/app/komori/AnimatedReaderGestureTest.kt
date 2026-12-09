@@ -6,7 +6,9 @@ import app.komori.data.*
 import coil.imageLoader
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -18,6 +20,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.test.platform.app.InstrumentationRegistry
 import app.komori.ui.AnimatedReaderView
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
 import org.junit.Rule
@@ -31,8 +34,12 @@ class AnimatedReaderGestureTest {
         val application = instrument.targetContext.applicationContext as KomoriApp
         val previous = application.settings.flow.first()
         application.settings.set("webtoon", false)
-        val file = File.createTempFile("animation-failure-", ".img", application.cacheDir)
+        val id = "animation-failure-${UUID.randomUUID()}"
+        val chapter = app.komori.domain.Release(id, "$id-title", "1", null, "", "en", emptyList(), "", 1, local = true)
+        chapterDirectory(application, id).mkdirs()
+        val file = pageFile(application, id, 0)
         instrument.context.assets.open("images/animated.gif").use { input -> file.outputStream().use { input.copyTo(it) } }
+        application.dao.putDownload(Download(id, chapter.mangaId, chapter.label, 1, 1, "Complete"))
         val originalLoader = application.imageLoader
         val failingLoader = coil.ImageLoader.Builder(application).components {
             add(object : coil.intercept.Interceptor {
@@ -46,8 +53,11 @@ class AnimatedReaderGestureTest {
             compose.runOnUiThread {
                 val model = app.komori.ui.ReaderViewModel(application) { _, _, _ -> app.komori.data.BrowsePage(emptyList(), false) }
                 vm = model
-                model.readerFile.value = file; model.readerReady.value = true; model.pageCount.value = 1
-                val chapter = app.komori.domain.Release("animation-failure", "animation-title", "1", null, "", "en", emptyList(), "", 1)
+            }
+            withTimeout(5000) { requireNotNull(vm).settings.first { !it.webtoon } }
+            compose.runOnUiThread {
+                val model = requireNotNull(vm)
+                model.read(chapter)
                 compose.activity.setContent { MaterialTheme { app.komori.ui.ReaderScreen(model, chapter) } }
             }
             compose.waitUntil(5000) { vm?.readerError?.value?.contains("animation") == true }
@@ -56,12 +66,34 @@ class AnimatedReaderGestureTest {
             assertEquals(0L, requireNotNull(vm).readerRetryAt.value)
             compose.onNodeWithText("Retry").assertExists()
             compose.onAllNodesWithText("Retrying this page", substring = true).assertCountEquals(0)
+            assertFalse("A final page file and valid image header are not completion",
+                checkNotNull(application.dao.progress(id)).completed)
+            val completed = async(kotlinx.coroutines.Dispatchers.IO) {
+                application.dao.observeProgressForManga(chapter.mangaId).first { rows ->
+                    rows.any { it.releaseId == id && it.completed }
+                }
+            }
+            try {
+                coil.Coil.setImageLoader(originalLoader)
+                compose.onNodeWithText("Retry").performClick()
+                compose.waitUntil(5000) { completed.isCompleted }
+                completed.await()
+            } finally { completed.cancel() }
         } finally {
-            compose.runOnUiThread { compose.activity.setContent {}; vm?.viewModelScope?.cancel() }
+            compose.runOnUiThread {
+                compose.activity.setContent {}
+                vm?.closeReader()
+                vm?.viewModelScope?.cancel()
+            }
+            vm?.viewModelScope?.coroutineContext?.get(kotlinx.coroutines.Job)?.join()
             compose.waitForIdle()
             coil.Coil.setImageLoader(originalLoader); failingLoader.shutdown()
             application.settings.set("webtoon", previous.webtoon)
-            file.delete()
+            chapterDirectory(application, id).deleteRecursively()
+            application.dao.removeDownload(id)
+            val database = application.database.openHelper.writableDatabase
+            for (table in listOf("progress", "shelf"))
+                database.execSQL("DELETE FROM $table WHERE mangaId = ?", arrayOf(chapter.mangaId))
         }
     }
 

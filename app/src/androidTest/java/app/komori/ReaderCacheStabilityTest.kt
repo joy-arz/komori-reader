@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.test.platform.app.InstrumentationRegistry
 import app.komori.domain.Release
 import app.komori.ui.ReaderCacheAccess
+import app.komori.ui.ReaderCacheFiles
 import app.komori.ui.ReaderViewModel
 import app.komori.ui.WebtoonStripCache
 import java.io.File
@@ -65,5 +66,40 @@ class ReaderCacheStabilityTest {
             assertNotSame(original, replacement)
             assertEquals(android.graphics.Color.RED, replacement.getPixel(0, 0))
         } finally { file.delete() }
+    }
+
+    @Test fun replacementRevisionDoesNotDependOnTimestampOrLength() = runBlocking<Unit> {
+        val file = File(app.cacheDir, "reader/same-stats-${UUID.randomUUID()}.img")
+        try {
+            writeImage(file, android.graphics.Color.BLUE)
+            val decoded = WebtoonStripCache.load(file, 0, 64, 32, 32)
+            val key = WebtoonStripCache.key(file, 0, 64, 32)
+            WebtoonStripCache.revision(file, replacement = 17L)
+            assertNotEquals(key, WebtoonStripCache.key(file, 0, 64, 32))
+            assertNotSame(decoded, WebtoonStripCache.load(file, 0, 64, 32, 32))
+        } finally { file.delete() }
+    }
+
+    @Test fun budgetReductionAndLastLeaseReleaseConvergeWithoutNewWrites() = runBlocking<Unit> {
+        val directory = File(app.cacheDir, "cache-trim-${UUID.randomUUID()}").apply { mkdirs() }
+        val visible = File(directory, "visible.img").apply { writeBytes(ByteArray(100)) }
+        val unpinned = File(directory, "unpinned.img").apply { writeBytes(ByteArray(100)) }
+        val first = Any()
+        val second = Any()
+        try {
+            ReaderCacheFiles.pin(first, listOf(visible))
+            ReaderCacheFiles.pin(second, listOf(visible))
+            ReaderCacheFiles.trim(directory, 64)
+            assertFalse(unpinned.exists())
+            assertTrue("A visible page can temporarily exceed the new budget", visible.exists())
+            ReaderCacheFiles.release(first)
+            assertTrue("Remaining lease protects the visible file", visible.exists())
+            ReaderCacheFiles.release(second)
+            withTimeout(5000) { while (visible.exists()) delay(20) }
+        } finally {
+            ReaderCacheFiles.release(first)
+            ReaderCacheFiles.release(second)
+            directory.deleteRecursively()
+        }
     }
 }

@@ -104,7 +104,14 @@ class MangaDex(val client: OkHttpClient, private val baseUrl: String = "https://
         offset: Int,
         creator: Creator?,
         filter: BrowseFilter,
-    ): List<Manga> {
+    ): List<Manga> = browsePage(query, offset, creator, filter).titles
+
+    internal suspend fun browsePage(
+        query: String,
+        offset: Int,
+        creator: Creator?,
+        filter: BrowseFilter,
+    ): BrowsePage {
         val params =
             mutableListOf(
                 "limit" to "30",
@@ -126,7 +133,14 @@ class MangaDex(val client: OkHttpClient, private val baseUrl: String = "https://
         if (filter.status.isNotEmpty()) params += "status[]" to filter.status
         if (query.isNotBlank()) params += "title" to query
         creator?.let { params += (if (it.role == "artist") "artists[]" else "authors[]") to it.id }
-        return json("manga", params).getJSONArray("data").objects().map(::parseManga)
+        val envelope = json("manga", params)
+        val titles = envelope.getJSONArray("data").objects().map(::parseManga)
+        val total = envelope.optLong("total", -1)
+        val responseOffset = envelope.optLong("offset", offset.toLong())
+        val limit = envelope.optLong("limit", 30)
+        val hasMore = if (total >= 0 && responseOffset == offset.toLong() && limit in 1..30)
+            responseOffset + limit < total else titles.size == 30
+        return BrowsePage(titles, hasMore)
     }
 
     suspend fun details(manga: Manga): Manga =

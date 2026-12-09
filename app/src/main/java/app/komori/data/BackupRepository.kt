@@ -61,11 +61,11 @@ class BackupRepository(private val database: LibraryDatabase) {
     suspend fun preview(backup: MetadataBackup): BackupPreview =
         database.withTransaction {
             checkOwners(backup)
-            val titles = dao.allMangaIds().toSet()
-            val shelves = dao.backupShelf().map { it.mangaId }.toSet()
-            val progress = dao.backupProgress().map { it.releaseId }.toSet()
-            val creators = dao.backupCreators().map { it.id }.toSet()
-            val preferences = dao.backupPreferences().map { it.mangaId }.toSet()
+            val titles = matching(backup.manga, Manga::id, dao::matchingMangaIds)
+            val shelves = matching(backup.shelf, Shelf::mangaId, dao::matchingShelfIds)
+            val progress = matching(backup.progress, Progress::releaseId, dao::matchingProgressIds)
+            val creators = matching(backup.creators, Creator::id, dao::matchingCreatorIds)
+            val preferences = matching(backup.preferences, TitlePreferences::mangaId, dao::matchingPreferenceIds)
             BackupPreview(
                 backup,
                 backup.manga.count { it.id in titles },
@@ -79,15 +79,14 @@ class BackupRepository(private val database: LibraryDatabase) {
     suspend fun restore(backup: MetadataBackup, useBackupValues: Boolean) =
         withContext(Dispatchers.IO) {
             // Do not rely on a prior preview or a URI that could have changed since it was opened.
-            val checked = BackupCodec.decode(BackupCodec.encode(backup))
+            val checked = BackupCodec.normalize(backup)
             database.withTransaction {
-                checkOwners(checked)
-                val titles = dao.allMangaIds().toSet()
-                val shelves = dao.backupShelf().map { it.mangaId }.toSet()
-                val chapters = dao.chapterOwners().map { it.id }.toSet()
-                val positions = dao.backupProgress().map { it.releaseId }.toSet()
-                val creators = dao.backupCreators().map { it.id }.toSet()
-                val preferences = dao.backupPreferences().map { it.mangaId }.toSet()
+                val chapters = checkOwners(checked)
+                val titles = if (useBackupValues) emptySet() else matching(checked.manga, Manga::id, dao::matchingMangaIds)
+                val shelves = if (useBackupValues) emptySet() else matching(checked.shelf, Shelf::mangaId, dao::matchingShelfIds)
+                val positions = if (useBackupValues) emptySet() else matching(checked.progress, Progress::releaseId, dao::matchingProgressIds)
+                val creators = if (useBackupValues) emptySet() else matching(checked.creators, Creator::id, dao::matchingCreatorIds)
+                val preferences = if (useBackupValues) emptySet() else matching(checked.preferences, TitlePreferences::mangaId, dao::matchingPreferenceIds)
                 checked.manga
                     .filter { useBackupValues || it.id !in titles }
                     .forEach { dao.putManga(it) }
@@ -101,10 +100,11 @@ class BackupRepository(private val database: LibraryDatabase) {
                 checked.creators
                     .filter { useBackupValues || it.id !in creators }
                     .forEach { dao.putCreator(it) }
-                val categoryIds = dao.backupCategories().map { it.id }.toSet()
+                val categoryIds = if (useBackupValues) emptySet() else matching(checked.categories, LibraryCategory::id, dao::matchingCategoryIds)
                 checked.categories.filter { useBackupValues || it.id !in categoryIds }.forEach { dao.putCategory(it) }
                 checked.memberships.forEach { dao.putMembership(it) }
-                val links = dao.backupLinks().map { it.fromId to it.toId }.toSet()
+                val links = if (useBackupValues) emptySet() else checked.links.map { it.fromId }.distinct()
+                    .chunked(400).flatMap { ids -> dao.matchingLinks(ids) }.map { it.fromId to it.toId }.toSet()
                 checked.links.filter { useBackupValues || (it.fromId to it.toId) !in links }.forEach { dao.putLink(it) }
                 checked.preferences
                     .filter { useBackupValues || it.mangaId !in preferences }
@@ -112,24 +112,23 @@ class BackupRepository(private val database: LibraryDatabase) {
             }
         }
 
-    private suspend fun checkOwners(backup: MetadataBackup) {
-        val chapters = dao.chapterOwners().associate { it.id to it.mangaId }
-        val positions = dao.backupProgress().associate { it.releaseId to it.mangaId }
-        val downloads = dao.downloadOwners().associate { it.id to it.mangaId }
-        val shelves = dao.backupShelf().filter { it.lastRelease != null }.groupBy { it.lastRelease }
-        for ((id, owner) in
-            backup.chapters.map { it.id to it.mangaId } +
-                backup.progress.map { it.releaseId to it.mangaId } +
-                backup.shelf.mapNotNull { row -> row.lastRelease?.let { it to row.mangaId } }) {
-            if (
-                chapters[id]?.let { it != owner } == true ||
-                    positions[id]?.let { it != owner } == true ||
-                    downloads[id]?.let { it != owner } == true ||
-                    shelves[id].orEmpty().any { it.mangaId != owner }
-            )
-                throw InvalidBackup(
+    private suspend fun <T> matching(rows: List<T>, id: (T) -> String, query: suspend (List<String>) -> List<String>): Set<String> =
+        rows.map(id).distinct().chunked(400).flatMap { query(it) }.toSet()
+
+    private suspend fun checkOwners(backup: MetadataBackup): Set<String> {
+        val expected = (backup.chapters.map { it.id to it.mangaId } +
+            backup.progress.map { it.releaseId to it.mangaId } +
+            backup.shelf.mapNotNull { row -> row.lastRelease?.let { it to row.mangaId } }).groupBy({ it.first }, { it.second })
+        val chapters = mutableSetOf<String>()
+        // Each ID is bound four times by the UNION query. Stay below SQLite's older 999 limit.
+        for (ids in expected.keys.chunked(200)) {
+            for (owner in dao.backupReleaseOwners(ids)) {
+                if (expected.getValue(owner.id).any { it != owner.mangaId }) throw InvalidBackup(
                     "A chapter identifier already belongs to another title on this device. Nothing was restored."
                 )
+                if (owner.isChapter) chapters += owner.id
+            }
         }
+        return chapters
     }
 }

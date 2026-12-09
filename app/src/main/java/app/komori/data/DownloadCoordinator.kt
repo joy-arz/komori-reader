@@ -8,31 +8,44 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /** Owns user queue mutations, separately from reader and discovery state. */
 internal class DownloadCoordinator(private val app: KomoriApp) {
     data class BulkDeleteResult(val removed: Int, val skipped: Int, val failed: Int)
 
+    suspend fun setWifiOnly(value: Boolean) = withContext(NonCancellable) {
+        withDownloadQueueMutation {
+            if (app.settings.flow.first().preferencesUnavailable)
+                throw ContentFailure("Settings are unavailable. Wi-Fi preferences were not changed.")
+            app.settings.set("wifi", value)
+            scheduleDownloadQueue(app, reconcileAll = true)
+        }
+    }
+
     suspend fun stop(download: Download, state: String) {
         withDownloadQueueMutation {
             withContext(Dispatchers.IO) { WorkManager.getInstance(app).cancelUniqueWork("download-${download.releaseId}").result.get() }
             ChapterFiles.locked(download.releaseId) {
                 ChapterFiles.invalidate(download.releaseId)
-                app.dao.download(download.releaseId)?.let { if (it.state != "Complete") app.dao.putDownload(it.copy(state = state)) }
+                app.dao.download(download.releaseId)?.let { if (it.state != "Complete")
+                    app.dao.updateDownloadTransfer(it.releaseId, state, it.total, it.done, it.error) }
             }
         }
         kickDownloadQueue(app)
     }
 
     suspend fun move(download: Download, step: Int?) {
-        app.database.withTransaction {
-            val rows = app.dao.orderedQueue().toMutableList()
-            val index = rows.indexOfFirst { it.releaseId == download.releaseId }
-            if (index >= 0) {
-                val target = if (step == null) 0 else (index + step).coerceIn(0, rows.lastIndex)
-                rows.add(target, rows.removeAt(index))
-                rows.forEachIndexed { rank, row -> app.dao.queuePosition(row.releaseId, rank.toLong()) }
+        withDownloadQueueMutation {
+            app.database.withTransaction {
+                val rows = app.dao.orderedQueue().toMutableList()
+                val index = rows.indexOfFirst { it.releaseId == download.releaseId }
+                if (index >= 0) {
+                    val target = if (step == null) 0 else (index + step).coerceIn(0, rows.lastIndex)
+                    rows.add(target, rows.removeAt(index))
+                    rows.forEachIndexed { rank, row -> app.dao.queuePosition(row.releaseId, rank.toLong()) }
+                }
             }
         }
         kickDownloadQueue(app)
@@ -45,7 +58,7 @@ internal class DownloadCoordinator(private val app: KomoriApp) {
                 ChapterFiles.locked(download.releaseId) {
                     ChapterFiles.requireNotReading(download.releaseId)
                     ChapterFiles.invalidate(download.releaseId)
-                    val directory = chapterDirectory(app, download.releaseId)
+                    val directory = chapterStorageRoot(app, download.releaseId)
                     if (directory.exists() && !directory.deleteRecursively()) throw IOException("Could not delete the downloaded chapter. Please retry.")
                     app.dao.removeDownload(download.releaseId)
                     OfflineTitleAssets.removeIfUnused(app, download.mangaId)
@@ -99,7 +112,7 @@ internal class DownloadCoordinator(private val app: KomoriApp) {
                                             continue
                                         }
                                         ChapterFiles.invalidate(candidate.releaseId)
-                                        val directory = chapterDirectory(app, candidate.releaseId)
+                                        val directory = chapterStorageRoot(app, candidate.releaseId)
                                         if (directory.exists() && !directory.deleteRecursively()) {
                                             failed++
                                             continue
@@ -133,15 +146,14 @@ internal class DownloadCoordinator(private val app: KomoriApp) {
 
     private suspend fun cancelDeletedWork(deletedIds: Set<String>) {
         val manager = WorkManager.getInstance(app)
-        val head = app.dao.queueHead()
         val remainingActive = app.dao.orderedQueue().any { it.releaseId !in deletedIds }
         withContext(Dispatchers.IO) {
-            if (head != null && head.releaseId in deletedIds) {
-                manager.cancelUniqueWork("download-${head.releaseId}").result.get()
-            }
             if (!remainingActive) {
                 manager.cancelUniqueWork("download-queue-recovery").result.get()
                 manager.cancelAllWorkByTag(DOWNLOAD_QUEUE_TAG).result.get()
+            } else {
+                val active = app.dao.orderedQueue().map { it.releaseId }.toSet()
+                deletedIds.filter { it in active }.forEach { manager.cancelUniqueWork("download-$it").result.get() }
             }
         }
     }

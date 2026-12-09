@@ -7,10 +7,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.*
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.test.platform.app.InstrumentationRegistry
 import app.komori.data.*
@@ -28,6 +29,7 @@ class AuthorsFilterActionTest {
         app.dao.putCreator(creator)
         lateinit var vm: ReaderViewModel
         compose.runOnUiThread {
+            ViewModelProvider(compose.activity)[UpdateViewModel::class.java].dismiss()
             vm = ReaderViewModel(app) { _, _, _ -> BrowsePage(emptyList(), false) }
             vm.currentTab.value = 2
             compose.activity.setContent {
@@ -44,9 +46,11 @@ class AuthorsFilterActionTest {
             compose.onNode(primary).assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).assertIsNotSelected().performClick()
             compose.onNodeWithText("Title or creator").performTextInput("forest")
             compose.onNodeWithText("Title or creator").assertTextContains("forest")
-            compose.onNodeWithText("Apply").performClick()
-            compose.waitUntil(5000) { vm.authorFeed.value.filter.query == "forest" }
+            // Exercise filter application independently of a moving IME window. The dialog's
+            // native touch targets with the keyboard open are exercised separately.
+            compose.onNode(hasText("Apply") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
             compose.onNode(primary).assertIsSelected()
+            compose.waitUntil(5000) { vm.authorFeed.value.filter.query == "forest" }
             compose.onNodeWithText("Reset filters").assertHasClickAction()
             compose.onNodeWithContentDescription("Sort author works").performClick()
             compose.onNodeWithText("Alphabetical").performClick()
@@ -65,14 +69,12 @@ class AuthorsFilterActionTest {
             androidx.test.uiautomator.UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
                 .takeScreenshot(java.io.File(app.getExternalFilesDir(null), "authors-filter-after-large-rtl.png"))
         } catch (error: Throwable) {
-            val appContext = compose.activity.applicationContext
-            val device = androidx.test.uiautomator.UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-            compose.onRoot(useUnmergedTree = true).printToLog("KomoriAuthorsFilter")
-            device.executeShellCommand("screencap -p /data/local/tmp/komori-author-filter-failure.png")
-            val state = java.io.File(appContext.getExternalFilesDir(null), "author-filter-failure.json")
-            state.writeText(org.json.JSONObject().put("filter", vm.authorFeed.value.filter.encode())
-                .put("loading", vm.authorFeed.value.loading).put("contextSize", vm.authorFeed.value.context.size).toString())
-            device.executeShellCommand("cp ${state.absolutePath} /data/local/tmp/komori-author-filter-failure.json")
+            runCatching {
+                val roots = compose.onAllNodes(isRoot(), useUnmergedTree = true)
+                repeat(roots.fetchSemanticsNodes().size) { roots[it].printToLog("KomoriAuthorsFilter") }
+            }
+            val feed = vm.authorFeed.value
+            android.util.Log.e("KomoriAuthorsFilter", "filter=${feed.filter.encode()}, loading=${feed.loading}, creators=${feed.context.size}", error)
             throw error
         } finally { compose.runOnUiThread { vm.viewModelScope.cancel() }; app.dao.removeCreator(creator.id) }
     }

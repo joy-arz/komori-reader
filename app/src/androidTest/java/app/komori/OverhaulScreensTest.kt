@@ -150,6 +150,11 @@ class OverhaulScreensTest {
         }
         try {
             waitText(book.title)
+            compose.onNodeWithContentDescription("Library updates").assertDoesNotExist()
+            val search = compose.onNodeWithContentDescription("Search library").assertWidthIsAtLeast(48.dp)
+            val refresh = compose.onNodeWithContentDescription("Refresh library")
+            assertTrue(search.fetchSemanticsNode().boundsInRoot.left >= refresh.fetchSemanticsNode().boundsInRoot.right ||
+                stamp.endsWith("-large") && search.fetchSemanticsNode().boundsInRoot.top > refresh.fetchSemanticsNode().boundsInRoot.top)
             if (stamp.startsWith("360x640") && !stamp.endsWith("-large") && previous.compact) {
                 val coverColumns = rows.map { title ->
                     compose.onNodeWithContentDescription(title.title).fetchSemanticsNode().boundsInRoot.left
@@ -228,7 +233,7 @@ class OverhaulScreensTest {
             compose.waitUntil(8_000) { compose.onAllNodesWithTag("title-cover-backdrop").fetchSemanticsNodes().size == 1 }
             shot("title")
             compose.runOnUiThread { vm.read(chapter) }
-            compose.waitUntil(8_000) { vm.readerReady.value && vm.readerFile.value != null }
+            compose.waitUntil(8_000) { vm.readerReady.value && vm.readerFrame.value != null }
             compose.onNodeWithContentDescription("Reading area").performTouchInput { click(center) }
             // Showing the chrome also reveals Android's system bars. Let the real
             // window-insets transition settle before checking the control bounds.

@@ -3,9 +3,15 @@ package app.komori.data
 import android.content.Context
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
+import androidx.datastore.core.CorruptionException
+import java.io.IOException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.retryWhen
 
 private val Context.settingsStore by preferencesDataStore("settings")
 
@@ -55,11 +61,13 @@ data class Settings(
     val adultSourcesConfirmed: Boolean = false,
     val libraryStart: String = "last",
     val lastLibraryView: String = "collection:Saved",
+    val preferencesUnavailable: Boolean = false,
 )
 
 class SettingsStore(context: Context, private val legacyInstall: Boolean = false,
     private val preferences: androidx.datastore.core.DataStore<Preferences> = context.settingsStore) {
     private suspend fun initializeSources() {
+        if (preferences.data.first()[intPreferencesKey("sourceConsentVersion")] == 1) return
         preferences.edit { p ->
             if (p[intPreferencesKey("sourceConsentVersion")] == 1) return@edit
             val initial = SourceConsentPolicy.initial(p[stringPreferencesKey("enabledSources")], legacyInstall,
@@ -122,6 +130,15 @@ class SettingsStore(context: Context, private val legacyInstall: Boolean = false
                 lastLibraryView = p[stringPreferencesKey("lastLibraryView")] ?: "collection:Saved",
             )
         })
+    }.retryWhen { failure, attempt ->
+        if (failure is IOException && failure !is CorruptionException && attempt < 3) {
+            delay(250L * (attempt + 1))
+            true
+        } else false
+    }.catch { failure ->
+        if (failure !is IOException) throw failure
+        // Never replace the stored preferences or enable sources from an unreadable file.
+        emit(Settings(enabledSources = "", autoUpdateDownload = false, preferencesUnavailable = true))
     }
 
     suspend fun set(key: String, value: Boolean) {

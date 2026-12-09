@@ -17,18 +17,27 @@ data class AuthorWorkFilter(
     val active get() = this != AuthorWorkFilter()
     val nativeLanguage get() = when (coverLanguage(language)?.code) { "jp" -> "ja"; "sp" -> "es"; "kr" -> "ko"; "ch" -> "zh"; else -> language }
 
+    fun includesSource(id: String): Boolean = sources.isEmpty() || sourceKey(id) in sources
+
+    /** Managing a followed creator can open them even when the feed excludes their source. */
+    fun forCreator(id: String): AuthorWorkFilter = if (includesSource(id)) this else copy(sources = emptySet())
+
     fun matches(title: Manga, owners: Collection<Creator>): Boolean {
-        if (sources.isNotEmpty() && sourceKey(title.id) !in sources) return false
-        if (query.isNotBlank() && !title.title.contains(query.trim(), true) && owners.none { it.name.contains(query.trim(), true) }) return false
-        val metadata = title.metadata()
+        if (!includesSource(title.id)) return false
+        if (searchTerm.isNotEmpty() && !title.title.contains(searchTerm, true) && owners.none { it.name.contains(searchTerm, true) }) return false
         if (language.isNotBlank()) {
-            val code = coverLanguage(language)?.code ?: language
-            if (sourceKey(title.id) != "mangadex" && title.coverLanguages().none { it.code == code }) return false
+            if (sourceKey(title.id) != "mangadex" && title.coverLanguages().none { it.code == languageCode }) return false
         }
-        if (category.isNotBlank() && metadata.none { it.type == "category" && it.name.contains(category.trim(), true) }) return false
-        val requested = tags.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-        return requested.all { tag -> metadata.any { it.name.contains(tag, true) } }
+        if (categoryTerm.isEmpty() && requestedTags.isEmpty()) return true
+        val metadata = title.metadata()
+        if (categoryTerm.isNotEmpty() && metadata.none { it.type == "category" && it.name.contains(categoryTerm, true) }) return false
+        return requestedTags.all { tag -> metadata.any { it.name.contains(tag, true) } }
     }
+
+    private val searchTerm = query.trim()
+    private val categoryTerm = category.trim()
+    private val requestedTags = tags.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    private val languageCode = coverLanguage(language)?.code ?: language
 
     fun matchesLibrary(shelf: Shelf?): Boolean = when (library) {
         "Saved" -> shelf?.saved == true

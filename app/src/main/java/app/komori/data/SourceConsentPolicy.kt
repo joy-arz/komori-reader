@@ -14,4 +14,9 @@ object SourceConsentPolicy {
 
     fun needsConfirmation(source: String, enabled: Boolean, confirmed: Boolean) =
         enabled && source in adultSources && !confirmed
+
+    /** This gates catalog diagnostics and browser launch, not access to saved titles. */
+    fun canUseSourceTools(source: String, settings: Settings): Boolean =
+        !settings.preferencesUnavailable && source in sourceNames && (source !in adultSources ||
+            settings.adultSourcesConfirmed && source in settings.enabledSources.split(','))
 }
