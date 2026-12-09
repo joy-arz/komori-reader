@@ -1,73 +1,32 @@
 @file:OptIn(
     androidx.compose.material3.ExperimentalMaterial3Api::class,
     androidx.compose.foundation.ExperimentalFoundationApi::class,
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
 )
 
 package app.komori.ui
 
-import android.app.Activity
-import android.content.Intent
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.komori.BuildConfig
-import app.komori.SourceVerificationActivity
 import app.komori.data.*
-import app.komori.domain.DownloadChoice
 import app.komori.domain.DownloadPolicy
-import coil.compose.AsyncImage
-import org.json.JSONArray
 
 @Composable
 internal fun Downloads(vm: ReaderViewModel) {
@@ -96,7 +55,7 @@ internal fun Downloads(vm: ReaderViewModel) {
     var backgroundDialog by remember { mutableStateOf(false) }
     if (backgroundDialog) AlertDialog(onDismissRequest = { backgroundDialog = false },
         title = { Text("Background downloads") },
-        text = { BackgroundDownloadSettings() },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) { BackgroundDownloadSettings() } },
         confirmButton = { TextButton(onClick = { backgroundDialog = false }) { Text("Done") } })
     var storageDialog by remember { mutableStateOf(false) }
     if (storageDialog) DownloadMaintenanceDialog({ storageDialog = false })
@@ -105,7 +64,10 @@ internal fun Downloads(vm: ReaderViewModel) {
             onDismissRequest = { clearDialog = false },
             title = { Text("Clear download queue") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
+                ) {
                     Text("Removes queue entries and their saved pages from this device. Completed downloads, Library entries and reading progress are kept.")
                     if (stoppedCount > 0)
                         OutlinedButton(
@@ -137,22 +99,24 @@ internal fun Downloads(vm: ReaderViewModel) {
     val ordered = visibleDownloads.sortedWith(compareBy<Download> { it.state == "Complete" }.thenBy { it.queuePosition }.thenBy { it.releaseId })
     val queuePositions = remember(ordered) { ordered.withIndex().associate { (index, item) -> item.releaseId to index + 1 } }
     val groups = if (groupByTitle) ordered.groupBy { it.mangaId } else linkedMapOf("" to ordered)
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("Downloads", style = MaterialTheme.typography.titleLarge)
-                if (downloads.isNotEmpty())
-                    Text(
-                        "$active in queue · $complete ready offline",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-            }
-            Box {
-                    RoundControl(KomoriIcons.More, "Queue options", { queueMenu = true })
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = ShelfSpacing.Gutter,
+            end = ShelfSpacing.Gutter,
+            top = ShelfSpacing.Medium,
+            bottom = ShelfSpacing.Section,
+        ),
+    ) {
+        item {
+            DownloadHeading(active, complete) {
+                Box {
+                    IconButton(
+                        onClick = { queueMenu = true },
+                        modifier = Modifier.size(ShelfSpacing.Target),
+                    ) {
+                        Icon(KomoriIcons.More, "Queue options", Modifier.size(ShelfSpacing.Icon))
+                    }
                     DropdownMenu(queueMenu, { queueMenu = false }) {
                         DropdownMenuItem(text = { Text("Background downloads") }, onClick = { queueMenu = false; backgroundDialog = true })
                         DropdownMenuItem(text = { Text("Storage & integrity") }, onClick = { queueMenu = false; storageDialog = true })
@@ -184,32 +148,30 @@ internal fun Downloads(vm: ReaderViewModel) {
                             )
                     }
                 }
-        }
-        LazyRow(Modifier.fillMaxWidth().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(listOf("All", "Queue", "Offline")) { label ->
-                val count = when (label) { "Queue" -> downloads.size - complete; "Offline" -> complete; else -> downloads.size }
-                FilterChip(queueView == label, { queueView = label; selection.clear() }, label = { Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Text(label); Text(count.toString(), color = MaterialTheme.colorScheme.onSurfaceVariant) } })
             }
-            item { FilterChip(groupByTitle, { groupByTitle = !groupByTitle }, label = { Text("Group titles") }) }
-        }
-        if (queueView != "Offline" && (active > 0 || canResume)) Row(Modifier.padding(horizontal = 18.dp)) {
-            if (active > 0) TextButton(onClick = vm::pauseAll) { Text("Pause queue") }
-            if (canResume) TextButton(onClick = vm::resumeAll) { Text("Resume / retry") }
-        }
-        if (visibleDownloads.isEmpty())
-            EmptyState(
-                KomoriIcons.Download,
-                if (queueView == "Queue") "Queue is clear" else "Take a few chapters with you",
-                "Download from a title's chapter list. Finished downloads remain available offline.",
+            Spacer(Modifier.height(ShelfSpacing.Small))
+            DownloadFilters(
+                view = queueView,
+                total = downloads.size,
+                complete = complete,
+                grouped = groupByTitle,
+                choose = { queueView = it; selection.clear() },
+                toggleGrouping = { groupByTitle = !groupByTitle },
             )
-        else
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (selection.active) stickyHeader {
-                    SelectionBar(
+            if (queueView != "Offline" && (active > 0 || canResume)) {
+                DownloadActions {
+                    if (active > 0) DownloadAction("Pause queue", vm::pauseAll)
+                    if (canResume) DownloadAction("Resume / retry", vm::resumeAll)
+                }
+            }
+            HorizontalDivider(Modifier.padding(top = ShelfSpacing.Small))
+        }
+        if (visibleDownloads.isEmpty()) {
+            item { DownloadEmptyState(queueView == "Queue") }
+        } else {
+            if (selection.active) {
+                stickyHeader(key = "download-selection") {
+                    DownloadSelectionBar(
                         selection,
                         downloadIds,
                         listOf(
@@ -222,21 +184,36 @@ internal fun Downloads(vm: ReaderViewModel) {
                         ),
                     )
                 }
-                groups.forEach { (mangaId, chapters) ->
+            }
+            groups.forEach { (mangaId, chapters) ->
                 if (groupByTitle) item(key = "title-$mangaId") {
-                    Text(mangaById[mangaId]?.title ?: "Downloaded title", style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).combinedClickable(
-                            onLongClick = {
-                                selection.active = true
-                                selection.ids = (selection.ids + chapters.map { it.releaseId }).distinct()
-                            },
-                            onClick = {
-                                if (selection.active) {
-                                    val groupIds = chapters.map { it.releaseId }
-                                    selection.ids = if (groupIds.all { it in selection.ids }) selection.ids - groupIds.toSet()
-                                        else (selection.ids + groupIds).distinct()
-                                }
-                            }).padding(top = 8.dp))
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .heightIn(min = ShelfSpacing.Target)
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .semantics { heading() }
+                            .combinedClickable(
+                                onLongClickLabel = "Select title downloads",
+                                onLongClick = {
+                                    selection.active = true
+                                    selection.ids = (selection.ids + chapters.map { it.releaseId }).distinct()
+                                },
+                                onClick = {
+                                    if (selection.active) {
+                                        val groupIds = chapters.map { it.releaseId }
+                                        selection.ids = if (groupIds.all { it in selection.ids }) selection.ids - groupIds.toSet()
+                                            else (selection.ids + groupIds).distinct()
+                                    }
+                                },
+                            )
+                            .padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Small),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            mangaById[mangaId]?.title ?: "Downloaded title",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
                 }
                 items(
                     chapters,
@@ -244,134 +221,94 @@ internal fun Downloads(vm: ReaderViewModel) {
                 ) { download ->
                     val displayState = downloadDisplayState(download, environment, settings.wifi, download.releaseId in transfers)
                     var itemMenu by remember { mutableStateOf(false) }
-                    OutlinedCard(
-                        modifier =
-                            Modifier.fillMaxWidth().combinedClickable(
-                                onLongClick = { selection.toggle(download.releaseId) },
-                                onClick = {
-                                    if (selection.active) selection.toggle(download.releaseId)
-                                },
-                            ),
-                        colors =
-                            CardDefaults.outlinedCardColors(
-                                containerColor = if (download.releaseId in selection.ids) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
-                            ),
-                        border = BorderStroke(1.dp, if (download.releaseId in selection.ids) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        Column(Modifier.padding(16.dp)) {
-                            if (selection.active)
+                    val checked = download.releaseId in selection.ids
+                    val transfer = transfers[download.releaseId]?.takeIf { download.state == "Downloading" }
+                    val detail = when {
+                        transfer?.resolving == true -> "Finding chapter images…"
+                        transfer != null ->
+                            "Page ${transfer.page} · ${transfer.bytes / 1024} KB" +
+                                if (transfer.totalBytes > 0) " / ${transfer.totalBytes / 1024} KB"
+                                else " received"
+                        displayState.startsWith("Waiting") -> displayState
+                        download.state == "Queued" -> "Queued · position ${queuePositions[download.releaseId] ?: 0}"
+                        download.state == "Retrying" -> "Retry scheduled · ${download.done} pages saved"
+                        else -> "${download.done} / ${download.total} pages"
+                    }
+                    DownloadListRow(
+                        title = if (groupByTitle) download.label else mangaById[download.mangaId]?.title ?: download.label,
+                        state = displayState,
+                        statusLabel = if (groupByTitle) displayState else "${download.label} · $displayState",
+                        detail = detail,
+                        error = download.error,
+                        checked = checked,
+                        modifier = Modifier.combinedClickable(
+                            onLongClickLabel = "Select download",
+                            onLongClick = { selection.toggle(download.releaseId) },
+                            onClick = { if (selection.active) selection.toggle(download.releaseId) },
+                        ).semantics { if (selection.active) selected = checked },
+                        checkbox = if (selection.active) {
+                            {
                                 Checkbox(
-                                    download.releaseId in selection.ids,
+                                    checked,
                                     { selection.toggle(download.releaseId) },
-                                    Modifier.semantics {
+                                    Modifier.size(ShelfSpacing.Target).semantics {
                                         contentDescription = "Select download ${download.label}"
                                     },
                                 )
-                            Text(
-                                if (groupByTitle) download.label else mangaById[download.mangaId]?.title ?: download.label,
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(
-                                if (groupByTitle) displayState else "${download.label} · $displayState",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            val transfer = transfers[download.releaseId]
-                            val receiving = download.state == "Downloading" && transfer != null
-                            if (download.state != "Complete") {
-                                if (
-                                    receiving && (transfer!!.resolving || transfer.totalBytes <= 0)
-                                ) {
-                                    LinearProgressIndicator(
-                                        Modifier.fillMaxWidth().padding(vertical = 12.dp)
-                                    )
+                            }
+                        } else null,
+                        progress = if (download.state != "Complete") {
+                            {
+                                if (transfer != null && (transfer.resolving || transfer.totalBytes <= 0)) {
+                                    LinearProgressIndicator(Modifier.fillMaxWidth())
                                 } else {
                                     LinearProgressIndicator(
                                         progress = {
-                                            val fraction =
-                                                if (receiving && transfer!!.totalBytes > 0)
-                                                    (transfer.bytes.toFloat() / transfer.totalBytes)
-                                                        .coerceIn(0f, 1f)
-                                                else 0f
+                                            val fraction = if (transfer != null && transfer.totalBytes > 0)
+                                                (transfer.bytes.toFloat() / transfer.totalBytes).coerceIn(0f, 1f)
+                                            else 0f
                                             if (download.total == 0) 0f
-                                            else
-                                                (((if (receiving) transfer!!.completedPages
-                                                    else download.done) + fraction) /
-                                                        download.total)
-                                                    .coerceIn(0f, 1f)
+                                            else (((transfer?.completedPages ?: download.done) + fraction) / download.total)
+                                                .coerceIn(0f, 1f)
                                         },
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
                             }
-                            Text(
-                                when {
-                                    receiving && transfer!!.resolving -> "Finding chapter images…"
-                                    receiving ->
-                                        "Page ${transfer!!.page} · ${transfer.bytes / 1024} KB" +
-                                            if (transfer.totalBytes > 0)
-                                                " / ${transfer.totalBytes / 1024} KB"
-                                            else " received"
-                                    displayState.startsWith("Waiting") -> displayState
-                                    download.state == "Queued" -> "Queued · position ${queuePositions[download.releaseId] ?: 0}"
-                                    download.state == "Retrying" ->
-                                        "Retry scheduled · ${download.done} pages saved"
-                                    else -> "${download.done} / ${download.total} pages"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                            if (download.error.isNotEmpty())
-                                Text(
-                                    download.error,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
+                        } else null,
+                        actions = {
                             if (download.state == "Verification required")
                                 VerifySourceButton(vm, sourceKey(download.mangaId))
-                            Row {
-                                if (
-                                    download.state in
-                                        listOf(
-                                            "Paused",
-                                            "Failed",
-                                            "Verification required",
-                                            "Needs repair",
-                                            "Cancelled",
-                                        )
-                                )
-                                    TextButton(onClick = { vm.resume(download) }) {
-                                        Text(
-                                            if (download.state == "Needs repair") "Repair"
-                                            else "Resume"
-                                        )
-                                    }
-                                else if (download.state != "Complete")
-                                    TextButton(onClick = { vm.pause(download) }) { Text("Pause") }
-                                if (download.done > 0)
-                                    TextButton(onClick = { vm.readOffline(download) }) {
-                                        Text(
-                                            if (download.state == "Complete") "Read offline"
-                                            else "Read saved pages"
-                                        )
-                                    }
-                                Box {
-                                    TextButton(onClick = { itemMenu = true }) { Text("More") }
-                                    DropdownMenu(itemMenu, { itemMenu = false }) {
-                                        if (download.state in DownloadPolicy.activeStates) {
-                                            DropdownMenuItem(text = { Text("Download now") }, onClick = { vm.moveDownload(download); itemMenu = false })
-                                            DropdownMenuItem(text = { Text("Move up") }, onClick = { vm.moveDownload(download, -1); itemMenu = false })
-                                            DropdownMenuItem(text = { Text("Move down") }, onClick = { vm.moveDownload(download, 1); itemMenu = false })
-                                            DropdownMenuItem(text = { Text("Cancel, keep pages") }, onClick = { vm.cancelDownload(download); itemMenu = false })
-                                        }
-                                        if (download.state == "Complete") DropdownMenuItem(text = { Text("Export CBZ") }, onClick = { exportComic(download); itemMenu = false })
-                                        DropdownMenuItem(text = { Text("Delete downloads") }, onClick = { deleting = download; itemMenu = false })
-                                    }
+                            if (download.state in listOf("Paused", "Failed", "Verification required", "Needs repair", "Cancelled")) {
+                                DownloadAction(if (download.state == "Needs repair") "Repair" else "Resume") {
+                                    vm.resume(download)
+                                }
+                            } else if (download.state != "Complete") {
+                                DownloadAction("Pause") { vm.pause(download) }
+                            }
+                            if (download.done > 0) {
+                                DownloadAction(if (download.state == "Complete") "Read offline" else "Read saved pages") {
+                                    vm.readOffline(download)
                                 }
                             }
-                        }
-                    }
-                }
+                            Box {
+                                DownloadAction("More") { itemMenu = true }
+                                DropdownMenu(itemMenu, { itemMenu = false }) {
+                                    if (download.state in DownloadPolicy.activeStates) {
+                                        DropdownMenuItem(text = { Text("Download now") }, onClick = { vm.moveDownload(download); itemMenu = false })
+                                        DropdownMenuItem(text = { Text("Move up") }, onClick = { vm.moveDownload(download, -1); itemMenu = false })
+                                        DropdownMenuItem(text = { Text("Move down") }, onClick = { vm.moveDownload(download, 1); itemMenu = false })
+                                        DropdownMenuItem(text = { Text("Cancel, keep pages") }, onClick = { vm.cancelDownload(download); itemMenu = false })
+                                    }
+                                    if (download.state == "Complete") DropdownMenuItem(text = { Text("Export CBZ") }, onClick = { exportComic(download); itemMenu = false })
+                                    DropdownMenuItem(text = { Text("Delete downloads") }, onClick = { deleting = download; itemMenu = false })
+                                }
+                            }
+                        },
+                    )
                 }
             }
+        }
     }
     deleting?.let { item ->
         AlertDialog(
@@ -389,6 +326,201 @@ internal fun Downloads(vm: ReaderViewModel) {
                 }
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+internal fun DownloadHeading(active: Int, complete: Int, options: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
+            Text("Downloads", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
+            Text(
+                "$active in queue · $complete ready offline",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        options()
+    }
+}
+
+@Composable
+internal fun DownloadFilters(
+    view: String,
+    total: Int,
+    complete: Int,
+    grouped: Boolean,
+    choose: (String) -> Unit,
+    toggleGrouping: () -> Unit,
+) {
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
+    ) {
+        listOf("All" to total, "Queue" to total - complete, "Offline" to complete).forEach { (label, count) ->
+            FilterChip(
+                selected = view == label,
+                onClick = { choose(label) },
+                label = {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
+                        Text(label)
+                        Text(count.toString())
+                    }
+                },
+            )
+        }
+        FilterChip(grouped, toggleGrouping, label = { Text("Group titles") })
+    }
+}
+
+@Composable
+private fun DownloadSelectionBar(selection: MultiSelection, available: List<String>, actions: List<BatchAction>) {
+    var menu by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<Pair<BatchAction, List<String>>?>(null) }
+    val allSelected = selection.ids.size == available.size
+    FlowRow(
+        Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(horizontal = ShelfSpacing.Tight),
+        horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = selection::clear, modifier = Modifier.size(ShelfSpacing.Target)) {
+                Icon(KomoriIcons.Close, "End selection", Modifier.size(ShelfSpacing.Icon))
+            }
+            Text(
+                "${selection.ids.size} selected",
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+        DownloadAction(if (allSelected && available.isNotEmpty()) "Clear" else "Select all") {
+            selection.ids = if (allSelected) emptyList() else available
+        }
+        Box {
+            TextButton(enabled = selection.ids.isNotEmpty(), onClick = { menu = true },
+                modifier = Modifier.heightIn(min = ShelfSpacing.Target)) {
+                Text("Actions")
+            }
+            DropdownMenu(menu, { menu = false }) {
+                actions.forEach { action ->
+                    DropdownMenuItem(
+                        text = { Text(action.label) },
+                        onClick = {
+                            menu = false
+                            val ids = selection.ids.toList()
+                            if (action.destructive) pending = action to ids
+                            else {
+                                action.run(ids)
+                                selection.clear()
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+    pending?.let { (action, ids) ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text(action.label) },
+            text = { Text("Apply to ${ids.size} selected items?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    action.run(ids)
+                    pending = null
+                    selection.clear()
+                }) { Text("Confirm") }
+            },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+internal fun DownloadListRow(
+    title: String,
+    state: String,
+    statusLabel: String,
+    detail: String,
+    error: String = "",
+    checked: Boolean = false,
+    modifier: Modifier = Modifier,
+    checkbox: (@Composable () -> Unit)? = null,
+    progress: (@Composable () -> Unit)? = null,
+    actions: @Composable () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val textColor = if (checked) colors.onSecondaryContainer else colors.onSurface
+    Column(
+        Modifier.fillMaxWidth()
+            .background(if (checked) colors.secondaryContainer else colors.surface)
+            .then(modifier)
+            .padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Small),
+        verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            checkbox?.invoke()
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = textColor)
+        }
+        Text(
+            statusLabel,
+            style = MaterialTheme.typography.labelLarge,
+            color = when {
+                checked -> colors.onSecondaryContainer
+                state in listOf("Failed", "Needs repair", "Verification required") -> colors.error
+                state == "Complete" || state == "Downloading" -> colors.primary
+                else -> colors.onSurfaceVariant
+            },
+        )
+        if (detail != statusLabel) {
+            Text(detail, style = MaterialTheme.typography.bodySmall,
+                color = if (checked) colors.onSecondaryContainer else colors.onSurfaceVariant)
+        }
+        if (progress != null) {
+            Box(Modifier.padding(vertical = ShelfSpacing.Tight)) { progress() }
+        }
+        if (error.isNotEmpty()) {
+            Text(error, style = MaterialTheme.typography.bodySmall, color = if (checked) textColor else colors.error)
+        }
+        DownloadActions(actions)
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun DownloadActions(content: @Composable () -> Unit) {
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
+        content()
+    }
+}
+
+@Composable
+internal fun DownloadAction(label: String, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.heightIn(min = ShelfSpacing.Target),
+        contentPadding = PaddingValues(horizontal = ShelfSpacing.Small, vertical = ShelfSpacing.Small),
+    ) { Text(label) }
+}
+
+@Composable
+internal fun DownloadEmptyState(queue: Boolean) {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = ShelfSpacing.Section, horizontal = ShelfSpacing.Medium),
+        verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
+    ) {
+        Icon(KomoriIcons.Download, null, Modifier.size(ShelfSpacing.Icon), tint = MaterialTheme.colorScheme.primary)
+        Text(
+            if (queue) "Queue is clear" else "Take a few chapters with you",
+            Modifier.semantics { heading() },
+            style = MaterialTheme.typography.titleLarge,
+        )
+        Text(
+            "Download from a title's chapter list. Finished downloads remain available offline.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
