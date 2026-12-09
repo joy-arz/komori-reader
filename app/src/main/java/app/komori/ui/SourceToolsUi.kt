@@ -48,16 +48,21 @@ internal fun SourceDiagnostics(vm: ReaderViewModel) {
     Text("Native source and image requests use Cloudflare encrypted DNS, with device DNS as a connectivity fallback. Browser verification uses your device's network settings. HTTPS certificate checks remain enabled.", style = MaterialTheme.typography.bodySmall)
     Text("Toggles control Discover and automatic checks. Existing Library titles remain accessible.", style = MaterialTheme.typography.bodySmall)
     sourceNames.forEach { (key, name) ->
-        Text(name, style = MaterialTheme.typography.titleSmall)
-        if (!SourceConsentPolicy.canUseSourceTools(key, settings)) {
-            Text("Confirm and enable this source in Settings to use its diagnostics.", style = MaterialTheme.typography.bodySmall)
-            return@forEach
-        }
-        Text("${sourceSearchTypes(key).joinToString()} · ${vm.app.source.sorts(key).joinToString()}", style = MaterialTheme.typography.bodySmall)
-        Text(statuses[key] ?: "Native access has not been checked in this session.", style = MaterialTheme.typography.bodySmall)
-        Row {
-            TextButton(onClick = { vm.testSource(key) }) { Text("Test access") }
-            VerifySourceButton(vm, key)
+        key(key) {
+            // Keep a stable layout child for each provider as consent adds or removes its controls.
+            Column(verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
+                Text(name, style = MaterialTheme.typography.titleSmall)
+                if (SourceConsentPolicy.canUseSourceTools(key, settings)) {
+                    Text("${sourceSearchTypes(key).joinToString()} · ${vm.app.source.sorts(key).joinToString()}", style = MaterialTheme.typography.bodySmall)
+                    Text(statuses[key] ?: "Native access has not been checked in this session.", style = MaterialTheme.typography.bodySmall)
+                    Row {
+                        TextButton(onClick = { vm.testSource(key) }) { Text("Test access") }
+                        VerifySourceButton(vm, key)
+                    }
+                } else {
+                    Text("Confirm and enable this source in Settings to use its diagnostics.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
         }
     }
 }

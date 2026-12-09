@@ -1,7 +1,6 @@
 package app.komori
 
 import android.content.res.Configuration
-import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.compose.setContent
@@ -67,36 +66,11 @@ class AuthorFilterAccessibilityTest {
 
     private val actionLabels = listOf("Apply", "Cancel", "Reset filters")
 
-    private fun nativeActions(windows: List<AccessibilityWindowInfo>): Map<String, Rect> {
-        val bounds = mutableMapOf<String, Rect>()
-        val packageName = instrumentation.targetContext.packageName
-        fun visit(node: AccessibilityNodeInfo, depth: Int) {
-            val label = node.text?.toString()
-            if (label != null && label in actionLabels && node.isVisibleToUser &&
-                node.packageName?.toString() == packageName
-            ) {
-                val rect = Rect().also(node::getBoundsInScreen)
-                if (!rect.isEmpty) bounds.putIfAbsent(label, rect)
-            }
-            if (depth < 30 && bounds.size < actionLabels.size) {
-                for (index in 0 until node.childCount) node.getChild(index)?.let { visit(it, depth + 1) }
-            }
-        }
-        // Compose exports its nodes virtually. Walk the same window snapshot for all three
-        // labels rather than relying on findAccessibilityNodeInfosByText on the provider.
-        windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-            .forEach { it.root?.let { root -> visit(root, 0) } }
-        return bounds
-    }
-
-    private fun requireKeyboardAndActions(): Map<String, Rect> {
-        var previousBounds: Map<String, Rect>? = null
-        var stableSince = 0L
+    private fun requireKeyboardAndActions() {
         var onboardingHandled = false
-        compose.waitUntil(5000) {
-            val windows = instrumentation.uiAutomation.windows
+        compose.waitUntil(10_000) {
             // Gboard reports its painted first-run bubble as invisible on API 26, so By.text omits it.
-            val keyboardWindows = windows.filter { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            val keyboardWindows = instrumentation.uiAutomation.windows.filter { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
             val onboarding = !onboardingHandled && keyboardWindows.any { hasKeyboardOnboarding(it.root) }
             if (onboarding) {
                 onboardingHandled = true
@@ -106,30 +80,20 @@ class AuthorFilterAccessibilityTest {
                     instrumentation.uiAutomation.windows.none { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
                 }
                 compose.onNodeWithText("Title or creator").performClick()
-                previousBounds = null
                 return@waitUntil false
             }
-            val bounds = if (keyboardWindows.isNotEmpty()) nativeActions(windows) else emptyMap()
-            if (bounds.size != actionLabels.size) {
-                previousBounds = null
-                return@waitUntil false
+            // Viewport visibility comes from the owning Compose hierarchy, not UiAutomation's
+            // eventually consistent copy of the virtual button nodes.
+            keyboardWindows.isNotEmpty() && actionLabels.all { label ->
+                runCatching { compose.onNode(hasText(label) and hasClickAction()).assertIsDisplayed() }.isSuccess
             }
-            val now = android.os.SystemClock.uptimeMillis()
-            if (bounds != previousBounds) {
-                previousBounds = bounds
-                stableSince = now
-                false
-            } else now - stableSince >= 100L
         }
         compose.onNodeWithText("Title or creator").assertHeightIsAtLeast(48.dp)
         for (label in actionLabels) compose.onNodeWithText(label).assertIsDisplayed().assertHasClickAction()
-        return checkNotNull(previousBounds)
     }
 
-    private fun tapAction(bounds: Map<String, Rect>, label: String) {
-        val target = bounds.getValue(label)
-        assertTrue("Could not inject touch for $label", device.click(target.centerX(), target.centerY()))
-    }
+    private fun tapAction(label: String) =
+        compose.onNode(hasText(label) and hasClickAction()).performTouchInput { click() }
 
     private fun showFilter(initial: AuthorWorkFilter, result: AtomicReference<AuthorWorkFilter>) {
         val activity = compose.activity
@@ -207,11 +171,12 @@ class AuthorFilterAccessibilityTest {
             }
             showFilter(AuthorWorkFilter(query = "active"), result)
             compose.onNodeWithText("Title or creator").performClick()
-            val bounds = requireKeyboardAndActions()
+            requireKeyboardAndActions()
             device.takeScreenshot(java.io.File(instrumentation.targetContext.getExternalFilesDir(null), "authors-filters-landscape-rtl.png"))
-            tapAction(bounds, "Reset filters")
+            tapAction("Reset filters")
             compose.onNodeWithText("Title or creator").assert(!hasText("active", substring = false))
-            tapAction(requireKeyboardAndActions(), "Apply")
+            requireKeyboardAndActions()
+            tapAction("Apply")
             compose.waitUntil(5000) { result.get() != null }
             assertEquals(AuthorWorkFilter(), result.get())
         } catch (error: Throwable) {
@@ -236,7 +201,8 @@ class AuthorFilterAccessibilityTest {
             compose.onNodeWithText("Title or creator").performClick()
             requireKeyboardAndActions()
             compose.onNodeWithText("Title or creator").performTextInput("forest")
-            tapAction(requireKeyboardAndActions(), "Apply")
+            requireKeyboardAndActions()
+            tapAction("Apply")
             compose.waitUntil(5000) { result.get() != null }
             assertEquals("forest", result.get()!!.query)
         } catch (error: Throwable) {
