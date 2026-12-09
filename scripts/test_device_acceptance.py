@@ -2,11 +2,23 @@ from contextlib import closing
 import json
 import sqlite3
 import unittest
+from xml.etree import ElementTree as ET
 
-from device_acceptance import BOOK, CHAPTER, CHAPTER_KEY, ROOT, continue_preference, seed_room, seeded_preferences
+from device_acceptance import (BOOK, CHAPTER, CHAPTER_KEY, ROOT, continue_preference,
+                               offline_download_action, seed_room, seeded_preferences)
 
 
 class DeviceAcceptanceFixtureTest(unittest.TestCase):
+    def test_offline_download_opens_group_then_prefers_chapter_action(self):
+        package = "app.komori.reader"
+        tree = ET.fromstring(f"""<hierarchy>
+            <node text="Read offline" package="android" />
+            <node text="Recovery fixture" package="{package}" />
+        </hierarchy>""")
+        self.assertEqual("Recovery fixture", offline_download_action(tree, package).get("text"))
+        action = ET.SubElement(tree, "node", {"content-desc": "Read offline", "package": package})
+        self.assertIs(action, offline_download_action(tree, package))
+
     def test_seeds_data_store_without_discarding_existing_map_entries(self):
         existing = b"\x0a\x09\x0a\x03key\x12\x02\x08\x01"
         self.assertIsNone(continue_preference(existing))
