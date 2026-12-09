@@ -153,7 +153,7 @@ internal fun SettingsScreen(vm: ReaderViewModel, settings: Settings) {
     )
     Column(Modifier.fillMaxSize()) {
         if (section.isEmpty()) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = ShelfSpacing.Gutter)) {
+            Column(Modifier.fillMaxSize().padding(horizontal = ShelfSpacing.Gutter).roundedScrollViewport().verticalScroll(rememberScrollState())) {
                 SettingsNavigation { section = it }
             }
             return@Column
@@ -169,10 +169,8 @@ internal fun SettingsScreen(vm: ReaderViewModel, settings: Settings) {
         key(section) {
             if (section == "Support") SupportPage()
             else LazyColumn(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).padding(horizontal = ShelfSpacing.Gutter).roundedScrollViewport(),
                 contentPadding = PaddingValues(
-                    start = ShelfSpacing.Gutter,
-                    end = ShelfSpacing.Gutter,
                     top = ShelfSpacing.Medium,
                     bottom = ShelfSpacing.Section,
                 ),

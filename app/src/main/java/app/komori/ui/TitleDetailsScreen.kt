@@ -128,11 +128,9 @@ internal fun Details(
     val downloadsByRelease = remember(downloads) { downloads.associateBy { it.releaseId } }
     val releaseCountByKey = remember(raw) { raw.groupingBy { it.key }.eachCount() }
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().padding(horizontal = ShelfSpacing.Gutter).roundedScrollViewport(),
         contentPadding = PaddingValues(
-            start = ShelfSpacing.Gutter,
             top = ShelfSpacing.Small,
-            end = ShelfSpacing.Gutter,
             bottom = ShelfSpacing.Section,
         ),
     ) {
@@ -543,33 +541,38 @@ internal fun Details(
 
 @Composable
 private fun EditorialTitleHeader(manga: Manga, resumeLabel: String?) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium), verticalAlignment = Alignment.CenterVertically) {
-        MangaCover(
-            manga,
-            null,
-            Modifier.size(78.dp, 112.dp)
-                .clip(MaterialTheme.shapes.extraSmall)
-                .background(MaterialTheme.colorScheme.surfaceContainer),
-            contentScale = ContentScale.Crop,
-        )
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
-            Text(
-                manga.title,
-                Modifier.semantics { heading() },
-                style = MaterialTheme.typography.headlineSmall,
+    var backdrop by remember(manga.id, manga.cover) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    Box(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)) {
+        TitleCoverBackdrop(backdrop, Modifier.matchParentSize())
+        Row(
+            Modifier.fillMaxWidth().padding(ShelfSpacing.Small),
+            horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MangaCover(
+                manga,
+                null,
+                Modifier.size(78.dp, 112.dp)
+                    .clip(MaterialTheme.shapes.extraSmall)
+                    .background(MaterialTheme.colorScheme.surfaceContainer),
+                contentScale = ContentScale.Crop,
+                onCoverLoaded = { backdrop = sampleTitleCover(it) },
             )
-            Text(sourceName(manga.id), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (manga.status.isNotBlank()) Text(
-                manga.status.replaceFirstChar { it.uppercase() },
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.labelLarge,
-            )
-            if (resumeLabel != null) Text(
-                "Resume · $resumeLabel",
-                Modifier.padding(top = ShelfSpacing.Tight),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
+                Text(manga.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+                Text(sourceName(manga.id), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (manga.status.isNotBlank()) Text(
+                    manga.status.replaceFirstChar { it.uppercase() },
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                if (resumeLabel != null) Text(
+                    "Resume · $resumeLabel",
+                    Modifier.padding(top = ShelfSpacing.Tight),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
         }
     }
 }

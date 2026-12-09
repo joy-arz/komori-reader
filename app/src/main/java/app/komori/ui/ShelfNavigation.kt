@@ -31,8 +31,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-private val DockShape = RoundedCornerShape(32.dp)
-private val DockPill = RoundedCornerShape(26.dp)
+private val DockShape = RoundedCornerShape(24.dp)
+private val DockPill = RoundedCornerShape(20.dp)
 private val DockPadding = 5.dp
 private const val ActiveWeight = 1.9f
 private const val DockMotionMillis = 150
@@ -54,10 +54,11 @@ internal fun ShelfNavigation(selected: Int, choose: (Int) -> Unit) {
         Modifier.fillMaxWidth()
             .background(Brush.verticalGradient(listOf(Color.Transparent, colors.background)))
             .navigationBarsPadding()
-            .padding(vertical = 10.dp),
+            .padding(vertical = 5.dp),
         contentAlignment = Alignment.Center,
     ) {
         val inset = when {
+            maxWidth >= 348.dp -> 24.dp
             maxWidth >= 286.dp -> 18.dp
             maxWidth >= 258.dp -> 4.dp
             else -> 0.dp
@@ -75,7 +76,7 @@ internal fun ShelfNavigation(selected: Int, choose: (Int) -> Unit) {
 
         Box(
             Modifier.width(innerWidth + DockPadding * 2)
-                .shadow(8.dp, DockShape)
+                .shadow(5.dp, DockShape)
                 .clip(DockShape)
                 .background(colors.surfaceContainer.copy(alpha = .93f))
                 .background(
@@ -88,11 +89,11 @@ internal fun ShelfNavigation(selected: Int, choose: (Int) -> Unit) {
                     Brush.verticalGradient(listOf(colors.outline.copy(alpha = .65f), colors.outlineVariant)),
                     DockShape,
                 )
-                .padding(DockPadding),
+                .padding(horizontal = DockPadding),
         ) {
             Box(
-                Modifier.offset { IntOffset((unit * indicatorIndex).roundToPx(), 0) }
-                    .size(width = unit * activeWeight, height = ShelfSpacing.Target)
+                Modifier.offset { IntOffset((unit * indicatorIndex).roundToPx(), 5.dp.roundToPx()) }
+                    .size(width = unit * activeWeight, height = 38.dp)
                     .clip(DockPill)
                     .background(colors.secondaryContainer)
                     .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = .10f), Color.Transparent))),

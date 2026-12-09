@@ -23,6 +23,8 @@ import app.komori.ui.KomoriScreen
 import app.komori.ui.Day
 import app.komori.ui.Night
 import app.komori.ui.ReaderViewModel
+import app.komori.ui.TitleBackdropTopScrim
+import app.komori.ui.titleBackdropOpacity
 import java.io.IOException
 import java.util.Base64
 import kotlinx.coroutines.cancel
@@ -56,6 +58,14 @@ class OverhaulScreensTest {
             check(colors.primary, colors.surfaceContainerLow, 4.5f)
             check(colors.onErrorContainer, colors.errorContainer, 4.5f)
             check(colors.outline, colors.background, 3f)
+            for (cover in listOf(Color.Black, Color.White)) {
+                val canvas = colors.background
+                val brightestOverlay = canvas.copy(alpha = TitleBackdropTopScrim)
+                    .compositeOver(cover.copy(alpha = titleBackdropOpacity(canvas)).compositeOver(canvas))
+                check(colors.onSurface, brightestOverlay, 4.5f)
+                check(colors.onSurfaceVariant, brightestOverlay, 4.5f)
+                check(colors.primary, brightestOverlay, 4.5f)
+            }
             // The shared dock indicator can pass under either active or muted ink.
             val pillHighlight = Color.White.copy(alpha = .10f).compositeOver(colors.secondaryContainer)
             for (stop in listOf(colors.surfaceContainerHighest, colors.secondaryContainer, pillHighlight)) {
@@ -160,7 +170,26 @@ class OverhaulScreensTest {
             }
             tab("Discover")
             waitText("Discover")
+            compose.onNodeWithText("Browse titles").assertDoesNotExist()
             shot("discover")
+            if (!stamp.endsWith("-large")) {
+                compose.runOnUiThread { vm.searchQuery.value = "one" }
+                val openSearch = compose.onNodeWithContentDescription("Open search")
+                openSearch.assertWidthIsAtLeast(48.dp).performClick()
+                val editor = compose.onNode(hasSetTextAction())
+                editor.assertTextContains("one")
+                editor.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetSelection) {
+                    it(0, 0, false)
+                }
+                compose.onNodeWithContentDescription("Close search").performClick()
+                openSearch.performClick()
+                editor.assert(SemanticsMatcher.expectValue(
+                    androidx.compose.ui.semantics.SemanticsProperties.TextSelectionRange,
+                    androidx.compose.ui.text.TextRange(3),
+                ))
+                compose.onNodeWithContentDescription("Close search").performClick()
+                compose.runOnUiThread { vm.searchQuery.value = "" }
+            }
             compose.runOnUiThread {
                 vm.results.value = emptyList()
                 vm.error.value = "MangaDex could not connect. Check your connection and try again."
@@ -196,6 +225,7 @@ class OverhaulScreensTest {
                     chapter.copy(id = "$id-future", number = "8", unavailable = true))
             }
             waitText(book.title)
+            compose.waitUntil(8_000) { compose.onAllNodesWithTag("title-cover-backdrop").fetchSemanticsNodes().size == 1 }
             shot("title")
             compose.runOnUiThread { vm.read(chapter) }
             compose.waitUntil(8_000) { vm.readerReady.value && vm.readerFile.value != null }

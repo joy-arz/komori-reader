@@ -120,10 +120,8 @@ internal fun Downloads(vm: ReaderViewModel) {
     val chapterScroll = key(titleId) { rememberLazyListState() }
     LazyColumn(
         state = if (titleId == null) overviewScroll else chapterScroll,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().padding(horizontal = ShelfSpacing.Gutter).roundedScrollViewport(),
         contentPadding = PaddingValues(
-            start = ShelfSpacing.Gutter,
-            end = ShelfSpacing.Gutter,
             top = ShelfSpacing.Medium,
             bottom = ShelfSpacing.Section,
         ),

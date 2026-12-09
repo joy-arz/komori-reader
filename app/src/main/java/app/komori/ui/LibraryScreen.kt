@@ -220,7 +220,7 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                 LibraryTab(label, filter == label, count) { filter = label }
             }
         } else Row(
-            Modifier.fillMaxWidth().padding(start = ShelfSpacing.Gutter, end = ShelfSpacing.Small),
+            Modifier.fillMaxWidth().padding(start = ShelfSpacing.Gutter, end = ShelfSpacing.Small, bottom = ShelfSpacing.Tight),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             LazyRow(
@@ -229,14 +229,14 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
             ) {
                 items(categoryNames, key = { it.id }) { library ->
-                    FilterChip(
+                    ShelfPillTab(
                         selected = filters.category == library.id,
                         onClick = {
                             filters = filters.copy(category = nextLibrarySelection(filters.category, library.id))
                         },
-                        label = { Text(library.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.widthIn(max = 200.dp).heightIn(min = ShelfSpacing.Target),
-                    )
+                        modifier = Modifier.widthIn(max = 200.dp),
+                        compact = true,
+                    ) { Text(library.name, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                 }
             }
             IconButton(
@@ -292,7 +292,7 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
         }
     }, body = body@{
         if (imagesSection) {
-            SavedImagesSection(vm, Modifier.fillMaxSize())
+            SavedImagesSection(vm, Modifier.fillMaxSize().roundedScrollViewport())
             return@body
         }
         run {

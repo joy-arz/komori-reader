@@ -48,7 +48,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -61,7 +60,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -261,15 +262,22 @@ internal fun MangaCover(
     modifier: Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     showSource: Boolean = false,
+    onCoverLoaded: ((android.graphics.drawable.Drawable?) -> Unit)? = null,
 ) {
-    val request = coverRequest(manga)
+    val baseRequest = coverRequest(manga)
+    val wantsBackdrop = onCoverLoaded != null
+    val request = remember(baseRequest, wantsBackdrop) {
+        if (wantsBackdrop) baseRequest.newBuilder().allowHardware(false).build() else baseRequest
+    }
     var coverState by remember(manga.id, manga.cover, request.data) {
         mutableIntStateOf(if (request.data.toString().isEmpty()) 2 else 0)
     }
     val languages = remember(manga.tagsJson) { manga.coverLanguages() }
     Box(modifier.clipToBounds()) {
         AsyncImage(request, description, Modifier.matchParentSize(), contentScale = contentScale,
-            onLoading = { coverState = 0 }, onSuccess = { coverState = 1 }, onError = { coverState = 2 })
+            onLoading = { coverState = 0; onCoverLoaded?.invoke(null) },
+            onSuccess = { coverState = 1; onCoverLoaded?.invoke(it.result.drawable) },
+            onError = { coverState = 2; onCoverLoaded?.invoke(null) })
         if (coverState != 1) {
             Icon(
                 KomoriIcons.Image,
@@ -356,10 +364,12 @@ internal fun Discover(vm: ReaderViewModel) {
     var showFilters by remember { mutableStateOf(false) }
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
     val canNavigateBack by vm.canNavigateBack.collectAsStateWithLifecycle()
-    var query by rememberSaveable(activeSource) { mutableStateOf(searchQuery) }
+    var query by rememberSaveable(activeSource, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(searchQuery, TextRange(searchQuery.length)))
+    }
     var submittedQuery by rememberSaveable(activeSource) { mutableStateOf(searchQuery) }
     LaunchedEffect(searchQuery) {
-        query = searchQuery
+        if (query.text != searchQuery) query = TextFieldValue(searchQuery, TextRange(searchQuery.length))
         submittedQuery = searchQuery
     }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
@@ -395,7 +405,6 @@ internal fun Discover(vm: ReaderViewModel) {
         }
     }
     val searchColors = MaterialTheme.colorScheme
-    val showSearchLabel = LocalConfiguration.current.screenWidthDp >= 356 && LocalDensity.current.fontScale <= 1.3f
     val swipeThreshold = with(LocalDensity.current) { 72.dp.toPx() }
     val reverseSwipe = LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     LaunchedEffect(activeSource, sources) {
@@ -411,8 +420,8 @@ internal fun Discover(vm: ReaderViewModel) {
         keyboard?.hide()
     }
     fun submitSearch() {
-        submittedQuery = query
-        vm.submitSearch(query)
+        submittedQuery = query.text
+        vm.submitSearch(query.text)
         closeSearch()
     }
     BackHandler(searchExpanded && !canNavigateBack) { closeSearch() }
@@ -478,20 +487,22 @@ internal fun Discover(vm: ReaderViewModel) {
                     )
                 }
                 Box(
-                    Modifier.size(if (showSearchLabel) 88.dp else ShelfSpacing.Target, ShelfSpacing.Target)
-                        .clickable(role = Role.Button) { searchExpanded = true }
+                    Modifier.size(ShelfSpacing.Target)
+                        .clickable(role = Role.Button) {
+                            query = query.copy(selection = TextRange(query.text.length), composition = null)
+                            searchExpanded = true
+                        }
                         .semantics { contentDescription = "Open search" },
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(shape = MaterialTheme.shapes.small, color = searchColors.surfaceContainer,
                         border = BorderStroke(1.dp, searchColors.outlineVariant)) {
                         Row(
-                            Modifier.height(34.dp).width(if (showSearchLabel) 84.dp else 34.dp),
+                            Modifier.size(32.dp),
                             horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(KomoriIcons.Search, null, Modifier.size(16.dp), tint = searchColors.primary)
-                            if (showSearchLabel) Text("Search", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -513,7 +524,7 @@ internal fun Discover(vm: ReaderViewModel) {
                         DropdownMenuItem(
                             text = { Text("Reset search") },
                             onClick = {
-                                query = ""
+                                query = TextFieldValue()
                                 submittedQuery = ""
                                 vm.submitSearch("")
                                 sourceMenu = false
@@ -538,7 +549,8 @@ internal fun Discover(vm: ReaderViewModel) {
         }
         if (results.isNotEmpty()) {
             HorizontalDivider(Modifier.padding(horizontal = ShelfSpacing.Medium))
-            ShelfSection(if (submittedQuery.isEmpty()) "Browse titles" else "Search results")
+            if (submittedQuery.isBlank()) Spacer(Modifier.height(ShelfSpacing.Small))
+            else ShelfSection("Search results")
         }
         if (searchExpanded && activeSource in listOf("zap", "nhentai", "imhentai")) {
             Row(
@@ -715,8 +727,8 @@ internal fun MangaGrid(
         LazyVerticalGrid(
             GridCells.Adaptive(if (tightGrid) ShelfSpacing.CompactCoverMin else ShelfSpacing.CoverMin),
             state = gridState,
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(gridEdge, ShelfSpacing.Tight, gridEdge, ShelfSpacing.Section),
+            modifier = Modifier.weight(1f).padding(horizontal = gridEdge).roundedScrollViewport(),
+            contentPadding = PaddingValues(bottom = ShelfSpacing.Medium),
             horizontalArrangement = Arrangement.spacedBy(if (tightGrid) ShelfSpacing.Small else ShelfSpacing.Medium),
             verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
         ) {

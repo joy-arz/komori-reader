@@ -191,7 +191,7 @@ internal fun Authors(vm: ReaderViewModel) {
                 shape = RoundedCornerShape(24.dp),
                 colors = ShelfSearchColors(),
             )
-            LazyColumn {
+            LazyColumn(Modifier.roundedScrollViewport()) {
                 items(visible, key = { it.id }) { creator ->
                     AuthorManagementRow(creator, selecting, creator.id in selectedCreators,
                         toggle = { creatorSelection.toggle(creator.id) },

@@ -241,6 +241,7 @@ internal fun ShelfPillTab(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
     content: @Composable RowScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -261,7 +262,7 @@ internal fun ShelfPillTab(
                         .background(colors.surfaceContainer)
                         .background(fill)
                         .border(1.dp, if (selected) colors.primary.copy(alpha = .42f) else colors.outlineVariant, CircleShape)
-                        .heightIn(min = 32.dp)
+                        .heightIn(min = if (compact) 28.dp else 32.dp)
                         .padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Tight),
                     horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
                     verticalAlignment = Alignment.CenterVertically,
@@ -271,6 +272,8 @@ internal fun ShelfPillTab(
         }
     }
 }
+
+internal fun Modifier.roundedScrollViewport(): Modifier = clip(RoundedCornerShape(12.dp))
 
 @Composable
 internal fun ShelfCard(
