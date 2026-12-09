@@ -150,6 +150,11 @@ class OverhaulScreensTest {
         }
         try {
             waitText(book.title)
+            compose.onNodeWithContentDescription("Library updates").assertDoesNotExist()
+            val search = compose.onNodeWithContentDescription("Search library").assertWidthIsAtLeast(48.dp)
+            val refresh = compose.onNodeWithContentDescription("Refresh library")
+            assertTrue(search.fetchSemanticsNode().boundsInRoot.left >= refresh.fetchSemanticsNode().boundsInRoot.right ||
+                stamp.endsWith("-large") && search.fetchSemanticsNode().boundsInRoot.top > refresh.fetchSemanticsNode().boundsInRoot.top)
             if (stamp.startsWith("360x640") && !stamp.endsWith("-large") && previous.compact) {
                 val coverColumns = rows.map { title ->
                     compose.onNodeWithContentDescription(title.title).fetchSemanticsNode().boundsInRoot.left

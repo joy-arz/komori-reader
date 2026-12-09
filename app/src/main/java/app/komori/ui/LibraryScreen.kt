@@ -148,12 +148,6 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
             )
             Row(Modifier.align(Alignment.CenterVertically)) {
                 if (!imagesSection) {
-                    if (!searchExpanded) IconButton(
-                        onClick = { searchExpanded = true },
-                        modifier = Modifier.size(ShelfSpacing.Target),
-                    ) {
-                        Icon(KomoriIcons.Search, "Search library")
-                    }
                     IconButton(
                         onClick = { showLibraryFilters = true },
                         modifier = Modifier.size(ShelfSpacing.Target),
@@ -162,11 +156,11 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                     }
                 }
                 RefreshControl("Refresh library", checking, vm::checkLibraryNow)
-                IconButton(
-                    onClick = { vm.updatesVisible.value = true },
+                if (!imagesSection && !searchExpanded) IconButton(
+                    onClick = { searchExpanded = true },
                     modifier = Modifier.size(ShelfSpacing.Target),
                 ) {
-                    Icon(KomoriIcons.CheckCircle, "Library updates")
+                    Icon(KomoriIcons.Search, "Search library")
                 }
             }
         }

@@ -6,6 +6,7 @@
 
 package app.komori.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -239,11 +240,7 @@ internal fun Details(
                                 )
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Small)) {
                                     entries.forEach { tag ->
-                                        AssistChip(
-                                            onClick = { browseTag(tag) },
-                                            label = { Text(tag.name) },
-                                            modifier = Modifier.heightIn(min = ShelfSpacing.Target),
-                                        )
+                                        DetailMetadataTag(tag.name) { browseTag(tag) }
                                     }
                                 }
                             }
@@ -537,6 +534,29 @@ internal fun Details(
                 }
             }
         }
+}
+
+@Composable
+private fun DetailMetadataTag(label: String, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier.sizeIn(minWidth = ShelfSpacing.Target, minHeight = ShelfSpacing.Target)
+            .clip(MaterialTheme.shapes.small)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = colors.surfaceContainerLow,
+            border = BorderStroke(1.dp, colors.outlineVariant),
+        ) {
+            Text(
+                label,
+                Modifier.padding(horizontal = ShelfSpacing.Small, vertical = 2.dp),
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+    }
 }
 
 @Composable
