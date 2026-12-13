@@ -155,11 +155,13 @@ class ChapterDownloadWorker(context: Context, params: WorkerParameters) :
 
     internal suspend fun download(source: Sources, enforceQueue: Boolean = false): Result =
         gate.withLock {
-            withContext(Dispatchers.IO) {
+            withContext(if (enforceQueue) Dispatchers.IO + AtsumaruBulkDownload else Dispatchers.IO) {
                 val app = applicationContext as KomoriApp
                 val id = inputData.getString("chapter") ?: return@withContext Result.failure()
                 val attempt = priorAttempts
                 if (enforceQueue) {
+                    if (sourceKey(id) in atsumaruSources && app.dao.hasAtsumaruDownloadWaitingForVerification())
+                        return@withContext Result.success()
                     val manager = WorkManager.getInstance(app)
                     val pending = manager.pendingChapter(id)
                     val worker = this@ChapterDownloadWorker.id
@@ -226,11 +228,17 @@ class ChapterDownloadWorker(context: Context, params: WorkerParameters) :
                         try {
                             app.dao.manga(record.mangaId)?.takeUnless { validImage(OfflineTitleAssets.cover(app, it.id)) }?.let { stored ->
                                 requireNetworkAllowed()
-                                val metadata = try { source.details(stored).also { app.dao.putManga(it) } } catch (_: IOException) { stored }
+                                 val metadata = try { source.details(stored).also { app.dao.putManga(it) } } catch (e: IOException) {
+                                     if (sourceKey(id) in atsumaruSources && AtsumaruBulkDownload.shouldDefer(e)) throw e
+                                     stored
+                                 }
                                 requireNetworkAllowed()
                                 OfflineTitleAssets.retain(app, metadata, source)
                             }
-                        } catch (_: IOException) { /* A missing cover must not prevent saving readable pages. */ }
+                         } catch (e: IOException) {
+                             if (sourceKey(id) in atsumaruSources && AtsumaruBulkDownload.shouldDefer(e)) throw e
+                             // A missing cover must not prevent saving readable pages.
+                         }
                         requireNetworkAllowed()
                         val urls = source.pages(id, record.dataSaver)
                         if (urls.isEmpty())

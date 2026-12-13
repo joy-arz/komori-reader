@@ -12,7 +12,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = providers.environmentVariable("VERSION_CODE").orNull?.toInt() ?: 156
-        versionName = providers.environmentVariable("VERSION_NAME").orNull ?: "0.8.31"
+        versionName = providers.environmentVariable("VERSION_NAME").orNull ?: "0.8.32"
         testInstrumentationRunner = "app.komori.KomoriTestRunner"
     }
     signingConfigs {
@@ -60,6 +60,7 @@ dependencies {
     implementation("org.jsoup:jsoup:1.18.3")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-gif:2.7.0")
+    implementation("org.aomedia.avif.android:avif:1.3.0.841110fd")
     implementation("com.davemorrissey.labs:subsampling-scale-image-view:3.10.0")
     androidTestImplementation(platform("androidx.compose:compose-bom:2025.04.01"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")

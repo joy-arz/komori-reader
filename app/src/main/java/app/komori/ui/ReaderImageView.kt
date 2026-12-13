@@ -13,7 +13,11 @@ import kotlin.math.abs
 
 /** Leaves pinch/double-tap zoom and zoomed panning with the tiled decoder. */
 class ReaderImageView(context: Context) : SubsamplingScaleImageView(context) {
-    init { setRegionDecoderFactory { CompatibleRegionDecoder() } }
+    init {
+        setRegionDecoderFactory { CompatibleRegionDecoder() }
+        // SubsamplingScaleImageView switches to a separate bitmap decoder when the page fits.
+        setBitmapDecoderFactory { CompatibleBitmapDecoder() }
+    }
     var onReaderTap: (Float, Float) -> Unit = { _, _ -> }
     var onReaderLongPress: ((Float, Float) -> Unit)? = null
     var onReaderSwipe: ((Float) -> Unit)? = null
@@ -80,6 +84,19 @@ class ReaderImageView(context: Context) : SubsamplingScaleImageView(context) {
             }
         }
         return handled
+    }
+}
+
+internal class CompatibleBitmapDecoder : com.davemorrissey.labs.subscaleview.decoder.ImageDecoder {
+    override fun decode(context: Context, uri: Uri): android.graphics.Bitmap {
+        try {
+            return com.davemorrissey.labs.subscaleview.decoder.SkiaImageDecoder().decode(context, uri)
+        } catch (_: RuntimeException) {
+            // The platform bitmap decoder may not recognize a format supported by ImageFormats.
+        }
+        val file = File(requireNotNull(uri.path))
+        val info = ImageFormats.info(file) ?: throw java.io.IOException("Unsupported image")
+        return ImageFormats.region(file, android.graphics.Rect(0, 0, info.width, info.height), 1)
     }
 }
 

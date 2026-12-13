@@ -184,9 +184,13 @@ class Sources(val client: OkHttpClient, apiClient: OkHttpClient = client) {
         sourceRequest(sourceKey(id), SourceStage.IMAGE) {
         val key = sourceKey(id)
         val request = imageRequest(url, id)
+        suspend fun transfer(client: OkHttpClient, request: Request) {
+            AtsumaruBulkDownload.pace(key)
+            transferImage(client, request, file, progress)
+        }
         if (key != "mangadex") {
             val usingManhwaCompatibility = key in manhwaSources && System.nanoTime() < manhwaCompatibilityUntil
-            try { transferImage(if (usingManhwaCompatibility) manhwaCompatibility else client, request, file, progress) }
+            try { transfer(if (usingManhwaCompatibility) manhwaCompatibility else client, request) }
             catch (error: IOException) {
                 // A redirect can move image delivery to another host; map the final host that failed.
                 val location = (error as? SourceHttpException)?.location ?: request.url
@@ -218,15 +222,15 @@ class Sources(val client: OkHttpClient, apiClient: OkHttpClient = client) {
                 if (alternative == null && !protocolRetry) throw error
                 try {
                     if (protocolRetry) {
-                        transferImage(
+                        transfer(
                             if (usingManhwaCompatibility) client else manhwaCompatibility,
-                            imageRequest(location.toString(), id), file, progress,
+                            imageRequest(location.toString(), id),
                         )
                         manhwaCompatibilityUntil =
                             if (usingManhwaCompatibility) 0L else System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(15)
                     } else {
                         // Demonic's own reader advertises this exact alternate CDN on image error.
-                        transferImage(client, imageRequest(alternative.toString(), id), file, progress)
+                        transfer(client, imageRequest(alternative.toString(), id))
                     }
                 }
                 catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }

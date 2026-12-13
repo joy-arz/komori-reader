@@ -1019,14 +1019,23 @@ class ReaderViewModel(
         bulkStatus.value = "Preparing selected titles…"
         bulkJob = task {
             var failed = 0
+            var atsumaruDeferred = false
+            var atsumaruSkipped = 0
             try {
                 val options = app.settings.flow.first()
                 for ((index, title) in titles.distinctBy { it.id }.withIndex()) {
                     bulkStatus.value = "Preparing ${index + 1}/${titles.size}: ${title.title}"
+                    val atsumaru = sourceKey(title.id) in atsumaruSources
+                    if (atsumaru && (atsumaruDeferred || dao.hasAtsumaruDownloadWaitingForVerification())) {
+                        atsumaruSkipped++
+                        continue
+                    }
                     try {
                         dao.putManga(title)
                         val language = sourceReadingLanguage(title.id, options.language, dao.titlePreferences(title.id)?.language.orEmpty())
-                        val rows = app.source.chapters(title.id, language)
+                        val rows = if (atsumaru) withContext(AtsumaruBulkDownload) {
+                            app.source.chapters(title.id, language)
+                        } else app.source.chapters(title.id, language)
                         dao.saveFeed(title.id, language, rows)
                         val preference = dao.titlePreferences(title.id)
                         val releases =
@@ -1050,12 +1059,15 @@ class ReaderViewModel(
                         throw e
                     } catch (e: Exception) {
                         failed++
+                        if (atsumaru && AtsumaruBulkDownload.shouldDefer(e)) atsumaruDeferred = true
                         error.value = "${title.title}: ${connectionMessage(e)}"
                     }
                 }
-                notice.value =
-                    if (failed == 0) "Selected titles queued"
-                    else "$failed titles could not be queued. Other titles were processed."
+                notice.value = when {
+                    atsumaruSkipped > 0 -> "$atsumaruSkipped Atsumaru titles were skipped. Wait for the source or verify it before retrying."
+                    failed == 0 -> "Selected titles queued"
+                    else -> "$failed titles could not be queued. Other titles were processed."
+                }
             } finally {
                 bulkStatus.value = null
             }
@@ -1783,13 +1795,8 @@ class ReaderViewModel(
         if (session != readerSession.value || reader.value?.id != chapter.id || readerPage.value != page) return
         readerFrame.value = ReaderFrame(file, chapter.id, page, session)
         if (settings.value.detectWebtoon && preferences.value.none { it.mangaId == chapter.mangaId && it.readerMode.isNotEmpty() }) {
-            val dimensions = withContext(Dispatchers.IO) {
-                android.graphics.BitmapFactory.Options().apply {
-                    inJustDecodeBounds = true
-                    android.graphics.BitmapFactory.decodeFile(file.path, this)
-                }
-            }
-            if (dimensions.outWidth > 0 && dimensions.outHeight.toLong() > dimensions.outWidth * 3L)
+            val dimensions = withContext(Dispatchers.IO) { ImageFormats.info(file) }
+            if (dimensions != null && dimensions.height.toLong() > dimensions.width * 3L)
                 titleReaderMode("webtoon")
         }
         prefetchAfter(chapter, page)
