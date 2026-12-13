@@ -32,7 +32,7 @@ class MigrationApplyRaceTest {
                 try { return withContext(NonCancellable) { obsoleteRows.await() } } finally { oldJobFinished.complete(Unit) }
             }
         }
-        val vm = withContext(Dispatchers.Main) { MigrationViewModel(app, requests, Unit) }
+        val vm = withContext(Dispatchers.Main) { MigrationViewModel(app, requests) }
         suspend fun waitFor(predicate: () -> Boolean) = withTimeout(5000) { while (!predicate()) delay(10) }
         try {
             app.dao.putManga(original); app.dao.putShelf(Shelf(original.id, saved = true))

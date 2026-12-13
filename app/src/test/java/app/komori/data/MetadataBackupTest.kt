@@ -61,6 +61,66 @@ class MetadataBackupTest {
         }
     }
 
+    @Test fun demonicMultiwordAndUnicodeGenresDoNotBlockOtherwiseValidBackup() {
+        val initial = fixture()
+        val control = demonicGenreFixture("Action")
+        val withControl = initial.copy(manga = initial.manga + control, shelf = initial.shelf + Shelf(control.id, saved = true))
+        assertEquals(control.metadata(), BackupCodec.decode(BackupCodec.encode(withControl)).manga.last().metadata())
+
+        val parsed = demonicGenreFixture("Action", "Martial Arts", "Slice of Life", "日常")
+        assertEquals(listOf("Action", "Martial Arts", "Slice of Life", "日常"),
+            parsed.metadata().filter { it.type == "tag" }.map { it.id })
+        val bytes = BackupCodec.encode(withControl.copy(manga = initial.manga + parsed))
+        val restored = BackupCodec.decode(bytes)
+        assertEquals(withControl.shelf, restored.shelf)
+        assertEquals(initial.progress, restored.progress)
+        assertEquals(parsed.metadata(), restored.manga.last().metadata())
+    }
+
+    @Test fun weebDecodedQueryValuesRoundTripExactlyWithNormalTitles() {
+        val initial = fixture()
+        val parsed = weebGenreFixture()
+        assertEquals(listOf("Slice of Life", "日常 + & Comics"), parsed.metadata().filter { it.type == "tag" }.map { it.id })
+        assertEquals("One Shot", parsed.metadata().single { it.type == "category" }.id)
+        val backup = initial.copy(manga = initial.manga + parsed, shelf = initial.shelf + Shelf(parsed.id, liked = true))
+        val bytes = BackupCodec.encode(backup)
+        val restored = BackupCodec.decode(bytes)
+        assertEquals(backup.shelf, restored.shelf)
+        assertEquals(parsed.metadata(), restored.manga.last().metadata())
+        assertArrayEquals(bytes, BackupCodec.encode(restored))
+
+        val versionOne = JSONObject(bytes.decodeToString()).put("version", 1)
+        listOf("categories", "memberships", "links").forEach { versionOne.remove(it) }
+        versionOne.getJSONArray("preferences").objects().forEach { it.remove("language") }
+        assertEquals(parsed.metadata(), BackupCodec.decode(versionOne.toString().encodeToByteArray()).manga.last().metadata())
+    }
+
+    @Test fun opaqueFacetExceptionDoesNotAcceptMalformedPathsOtherIdsOrDuplicateFacets() {
+        val parsed = weebGenreFixture()
+        val base = MetadataBackup(1, "test", listOf(parsed), listOf(Shelf(parsed.id, saved = true)),
+            emptyList(), emptyList(), emptyList(), emptyList())
+        val root = BackupCodec.encode(base).decodeToString()
+        fun rejects(change: (JSONObject, JSONObject, JSONArray) -> Unit) {
+            val json = JSONObject(root)
+            val manga = json.getJSONArray("manga").getJSONObject(0)
+            change(json, manga, manga.getJSONArray("tags"))
+            assertThrows(InvalidBackup::class.java) { BackupCodec.decode(json.toString().encodeToByteArray()) }
+        }
+        for (unsafe in listOf("", "   ", "A\u0000B", "A\nB", "A\u007fB", "A\u0085B", "x".repeat(4097),
+            "//alt.example/tag", "/tag/../escape", "/tag/./escape", "/tag/a\\b", "/tag/A\u007fB", "/tag/A\u0085B")) {
+            rejects { _, _, tags -> tags.getJSONObject(0).put("id", unsafe) }
+        }
+        rejects { _, _, tags -> tags.put(tags.getJSONObject(0)) }
+        for (kind in listOf("language", "parody"))
+            rejects { _, _, tags -> tags.getJSONObject(0).put("type", kind) }
+        rejects { _, manga, _ -> manga.put("id", "weeb:Not a canonical ID") }
+        rejects { _, manga, _ -> manga.put("id", sourceId("weeb", "/../escape")) }
+        rejects { _, manga, _ -> manga.put("id", sourceId("unknown", "/series/fixture")) }
+        rejects { json, _, _ -> json.getJSONArray("shelf").getJSONObject(0).put("lastRelease", "Slice of Life") }
+        rejects { json, _, _ -> json.getJSONArray("creators").put(JSONObject()
+            .put("id", "Slice of Life").put("name", "Author").put("role", "author")) }
+    }
+
     @Test
     fun roundTripKeepsUserMetadataAndCanonicalChapterIdentity() {
         val initial = fixture()

@@ -3,7 +3,10 @@ package app.komori.data
 import androidx.room.withTransaction
 import androidx.work.WorkManager
 import app.komori.KomoriApp
+import app.komori.domain.DownloadDeleteIntent
+import app.komori.domain.DownloadPolicy
 import java.io.IOException
+import java.util.concurrent.ExecutionException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -12,7 +15,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /** Owns user queue mutations, separately from reader and discovery state. */
-internal class DownloadCoordinator(private val app: KomoriApp) {
+internal class DownloadCoordinator(
+    private val app: KomoriApp,
+    private val beforeFileDelete: (String) -> Unit = {},
+) {
     data class BulkDeleteResult(val removed: Int, val skipped: Int, val failed: Int)
 
     suspend fun setWifiOnly(value: Boolean) = withContext(NonCancellable) {
@@ -52,72 +58,96 @@ internal class DownloadCoordinator(private val app: KomoriApp) {
     }
 
     suspend fun delete(download: Download) {
-        withDownloadQueueMutation {
-            withContext(Dispatchers.IO) {
-                WorkManager.getInstance(app).cancelUniqueWork("download-${download.releaseId}").result.get()
-                ChapterFiles.locked(download.releaseId) {
-                    ChapterFiles.requireNotReading(download.releaseId)
-                    ChapterFiles.invalidate(download.releaseId)
-                    val directory = chapterStorageRoot(app, download.releaseId)
-                    if (directory.exists() && !directory.deleteRecursively()) throw IOException("Could not delete the downloaded chapter. Please retry.")
-                    app.dao.removeDownload(download.releaseId)
-                    OfflineTitleAssets.removeIfUnused(app, download.mangaId)
+        val id = download.releaseId
+        var settle = false
+        try {
+            withDownloadQueueMutation {
+                withContext(Dispatchers.IO) {
+                    if (app.dao.download(id) == null) return@withContext
+                    val directory = chapterStorageRoot(app, id)
+                    ChapterFiles.requireNotReading(id)
+                    ChapterFiles.requireNoPendingPublication(directory)
+                    currentCoroutineContext().ensureActive()
+                    settle = true
+                    cancelDeletedWork(id)
+                    // Do not wait for WorkManager cancellation while holding the chapter lock.
+                    ChapterFiles.locked(id) {
+                        val latest = app.dao.download(id) ?: return@locked
+                        currentCoroutineContext().ensureActive()
+                        // Once removal starts, cancellation must not leave a row pointing at deleted files.
+                        withContext(NonCancellable) {
+                            beforeFileDelete(id)
+                            ChapterFiles.deleteDownloadFiles(id, directory)
+                            app.dao.removeDownload(id)
+                            OfflineTitleAssets.removeIfUnused(app, latest.mangaId)
+                        }
+                    }
                 }
             }
+        } finally {
+            if (settle) withContext(NonCancellable) { kickDownloadQueue(app) }
         }
-        kickDownloadQueue(app)
     }
 
     /**
-     * Removes many queue rows with one settle pass instead of one WorkManager/database
-     * round trip per chapter. Chapter locks and row deletes stay paired so a finishing
-     * worker cannot recreate a row after its pages were removed.
+     * Selection carries IDs and user intent, not authority to delete earlier row snapshots.
+     * Cancellation never waits under chapter locks. Recheck under those locks before changing storage.
      */
-    suspend fun deleteMany(downloads: Collection<Download>, status: (String) -> Unit = {}): BulkDeleteResult {
-        val targets = downloads.distinctBy { it.releaseId }
+    suspend fun deleteMany(
+        ids: Collection<String>,
+        intent: DownloadDeleteIntent,
+        status: (String) -> Unit = {},
+    ): BulkDeleteResult {
+        val targets = ids.distinct()
         if (targets.isEmpty()) return BulkDeleteResult(0, 0, 0)
         var removed = 0
         var skipped = 0
         var failed = 0
+        var settle = false
         val touchedTitles = mutableSetOf<String>()
         return try {
             withDownloadQueueMutation {
-                cancelDeletedWork(targets.map { it.releaseId }.toSet())
                 withContext(Dispatchers.IO) {
                     var processed = 0
                     for (chunk in targets.chunked(BULK_DELETE_CHUNK)) {
-                        currentCoroutineContext().ensureActive()
-                        val candidates =
-                            chunk.filterNot { row ->
-                                val reading =
-                                    try {
-                                        ChapterFiles.requireNotReading(row.releaseId)
-                                        false
-                                    } catch (_: ContentFailure) {
-                                        true
-                                    }
-                                if (reading) skipped++
-                                reading
+                        val candidates = mutableListOf<String>()
+                        for (id in chunk) {
+                            currentCoroutineContext().ensureActive()
+                            try {
+                                if (currentDeleteTarget(id, intent) == null) {
+                                    skipped++
+                                    continue
+                                }
+                                // Never cancel the queue tag (or another chapter's continuation).
+                                settle = true
+                                cancelDeletedWork(id)
+                                candidates += id
+                            } catch (_: IOException) {
+                                failed++
+                            } catch (_: ExecutionException) {
+                                failed++
                             }
+                        }
                         if (candidates.isNotEmpty()) {
+                            currentCoroutineContext().ensureActive()
                             withContext(NonCancellable) {
-                                withChapterLocks(candidates.map { it.releaseId }.sorted()) {
+                                withChapterLocks(candidates.sorted()) {
                                     val rows = mutableListOf<Download>()
-                                    for (candidate in candidates) {
-                                        val latest = app.dao.download(candidate.releaseId) ?: continue
+                                    for (id in candidates) {
                                         try {
-                                            ChapterFiles.requireNotReading(candidate.releaseId)
+                                            val latest = currentDeleteTarget(id, intent)
+                                            if (latest == null) {
+                                                skipped++
+                                                continue
+                                            }
+                                            beforeFileDelete(id)
+                                            ChapterFiles.deleteDownloadFiles(id, chapterStorageRoot(app, id))
+                                            rows += latest
                                         } catch (_: ContentFailure) {
                                             skipped++
-                                            continue
-                                        }
-                                        ChapterFiles.invalidate(candidate.releaseId)
-                                        val directory = chapterStorageRoot(app, candidate.releaseId)
-                                        if (directory.exists() && !directory.deleteRecursively()) {
+                                        } catch (_: IOException) {
                                             failed++
-                                            continue
                                         }
-                                        rows += latest
                                     }
                                     if (rows.isNotEmpty()) {
                                         app.database.withTransaction {
@@ -140,22 +170,24 @@ internal class DownloadCoordinator(private val app: KomoriApp) {
             }
             BulkDeleteResult(removed, skipped, failed)
         } finally {
-            withContext(NonCancellable) { kickDownloadQueue(app) }
+            if (settle) withContext(NonCancellable) { kickDownloadQueue(app) }
         }
     }
 
-    private suspend fun cancelDeletedWork(deletedIds: Set<String>) {
-        val manager = WorkManager.getInstance(app)
-        val remainingActive = app.dao.orderedQueue().any { it.releaseId !in deletedIds }
-        withContext(Dispatchers.IO) {
-            if (!remainingActive) {
-                manager.cancelUniqueWork("download-queue-recovery").result.get()
-                manager.cancelAllWorkByTag(DOWNLOAD_QUEUE_TAG).result.get()
-            } else {
-                val active = app.dao.orderedQueue().map { it.releaseId }.toSet()
-                deletedIds.filter { it in active }.forEach { manager.cancelUniqueWork("download-$it").result.get() }
-            }
+    private suspend fun currentDeleteTarget(id: String, intent: DownloadDeleteIntent): Download? {
+        val row = app.dao.download(id) ?: return null
+        if (!DownloadPolicy.canDelete(row.state, intent)) return null
+        if (PublishedChapter(chapterStorageRoot(app, id)).hasPendingCheckpoint()) return null
+        return try {
+            ChapterFiles.requireNotReading(id)
+            row
+        } catch (_: ContentFailure) {
+            null
         }
+    }
+
+    private fun cancelDeletedWork(id: String) {
+        WorkManager.getInstance(app).cancelUniqueWork("download-$id").result.get()
     }
 
     private suspend fun <T> withChapterLocks(ids: List<String>, block: suspend () -> T): T =

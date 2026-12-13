@@ -17,6 +17,7 @@ import app.komori.data.*
 @Composable
 internal fun MigrationDialog(reader: ReaderViewModel, source: Manga, dismiss: () -> Unit, vm: MigrationViewModel = viewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val destinations by vm.destinations.collectAsStateWithLifecycle()
     var sourceMenu by remember { mutableStateOf(false) }
     var keepOriginal by remember { mutableStateOf(true) }
     var copyPage by remember { mutableStateOf(false) }
@@ -36,13 +37,19 @@ internal fun MigrationDialog(reader: ReaderViewModel, source: Manga, dismiss: ()
                     OutlinedTextField(state.query, { vm.edit(query = it) }, label = { Text("Search destination title") }, singleLine = true, enabled = !state.applying)
                     Row {
                         Box {
-                            TextButton(onClick = { sourceMenu = true }) { Text(sourceNames[state.sourceKey].orEmpty()) }
+                            TextButton(enabled = !destinations.isNullOrEmpty(), onClick = { sourceMenu = true }) {
+                                Text(sourceNames[state.sourceKey] ?: "Choose source")
+                            }
                             DropdownMenu(sourceMenu, { sourceMenu = false }) {
-                                sourceNames.forEach { (key, name) -> DropdownMenuItem(text = { Text(name) }, onClick = { vm.edit(sourceKey = key); sourceMenu = false }) }
+                                destinations.orEmpty().forEach { key ->
+                                    DropdownMenuItem(text = { Text(sourceNames.getValue(key)) }, onClick = { vm.edit(sourceKey = key); sourceMenu = false })
+                                }
                             }
                         }
-                        TextButton(enabled = !state.loading, onClick = { vm.search() }) { Text("Search") }
+                        TextButton(enabled = !state.loading && state.sourceKey in destinations.orEmpty(), onClick = { vm.search() }) { Text("Search") }
                     }
+                    if (destinations?.isEmpty() == true)
+                        TextButton(onClick = { dismiss(); reader.openDiscoverySettings() }) { Text("Enable a source in Settings") }
                 }
                 items(state.results, key = { it.id }) { candidate ->
                     ListItem(headlineContent = { Text(candidate.title) }, supportingContent = { Text(sourceName(candidate.id)) },

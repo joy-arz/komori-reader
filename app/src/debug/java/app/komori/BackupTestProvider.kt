@@ -2,7 +2,9 @@ package app.komori
 
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.DocumentsProvider
 import java.io.File
@@ -35,7 +37,17 @@ class BackupTestProvider : DocumentsProvider() {
         }
     }
     override fun queryDocument(documentId: String, projection: Array<out String>?) = cursor(projection, listOf(file(documentId)))
-    override fun queryChildDocuments(parentDocumentId: String, projection: Array<out String>?, sortOrder: String?) = cursor(projection, file(parentDocumentId).listFiles()?.toList().orEmpty())
+    override fun queryChildDocuments(parentDocumentId: String, projection: Array<out String>?, sortOrder: String?): Cursor {
+        val result = cursor(projection, file(parentDocumentId).listFiles()?.toList().orEmpty())
+        val listing = File(context!!.cacheDir, "backup-provider-listing-fixture")
+        if (listing.isFile) result.extras = Bundle().apply {
+            when (listing.readText()) {
+                "loading" -> putBoolean(DocumentsContract.EXTRA_LOADING, true)
+                "error" -> putString(DocumentsContract.EXTRA_ERROR, "Fixture listing failed")
+            }
+        }
+        return result
+    }
     override fun openDocument(documentId: String, mode: String, signal: android.os.CancellationSignal?) = ParcelFileDescriptor.open(file(documentId), ParcelFileDescriptor.parseMode(mode))
     override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {
         require(parentDocumentId == "root")

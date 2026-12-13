@@ -388,10 +388,11 @@ internal fun Discover(vm: ReaderViewModel) {
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
-    val sources = enabledSourceOrder(settings)
+    val permittedSources by vm.discoverySources.collectAsStateWithLifecycle()
+    val sources = permittedSources.orEmpty()
     val navigationRestored by vm.navigationRestored.collectAsStateWithLifecycle()
-    LaunchedEffect(sources, activeSource, activeCreator, navigationRestored) {
-        if (navigationRestored) vm.ensureDiscoverSource(sources)
+    LaunchedEffect(permittedSources, activeSource, activeCreator, navigationRestored) {
+        if (navigationRestored && permittedSources != null) vm.ensureDiscoverSource(sources)
     }
     val sourceTabs = rememberLazyListState()
     val discoverLabels = remember(results, library, shelf) {

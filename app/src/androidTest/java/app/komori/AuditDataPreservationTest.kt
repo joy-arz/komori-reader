@@ -14,6 +14,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
@@ -126,9 +127,14 @@ class AuditDataPreservationTest {
         val retired = chapter("1", "en")
         val current = chapter("2", "en")
         val otherLanguage = chapter("3", "es")
-        val client = OkHttpClient.Builder().addInterceptor { throw java.io.IOException("Fixture is offline") }.build()
+        val requests = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor {
+            requests.incrementAndGet()
+            throw java.io.IOException("Fixture is offline")
+        }.build()
         val vm = withContext(Dispatchers.Main) {
-            ReaderViewModel(app, null, SavedStateHandle(), Sources(client, client)) { false }
+            ReaderViewModel(app, null, SavedStateHandle(), Sources(client, client),
+                discoverySettings = MutableStateFlow(Settings(enabledSources = "mangadex")), online = { false })
         }
         try {
             app.dao.putManga(book)
@@ -137,6 +143,7 @@ class AuditDataPreservationTest {
             app.dao.saveFeed(book.id, "en", listOf(current))
             app.dao.saveFeed(book.id, "es", listOf(otherLanguage))
             withContext(Dispatchers.Main) { vm.batchTitles(listOf(noFeed, book), "Mark all read") }.join()
+            assertEquals(2, requests.get())
             assertNull(app.dao.progress(retired.id))
             assertNull(app.dao.progress(otherLanguage.id))
             assertEquals(true, app.dao.progress(current.id)?.completed)

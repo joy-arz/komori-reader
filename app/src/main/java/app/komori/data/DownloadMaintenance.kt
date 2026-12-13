@@ -6,6 +6,7 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
@@ -84,7 +85,7 @@ class DownloadMaintenance(private val app: KomoriApp) {
                         invalidPages += page
                     }
                 }
-                withContext(kotlinx.coroutines.NonCancellable) {
+                withContext(NonCancellable) {
                     ChapterFiles.invalidate(row.releaseId)
                     invalidPages.forEach { page ->
                         val marker = File(directory, "$page.img.repair")
@@ -116,13 +117,16 @@ class DownloadMaintenance(private val app: KomoriApp) {
             ChapterFiles.locked(row.releaseId) {
                 val latest = app.dao.download(row.releaseId) ?: return@locked
                 if (latest != row || latest.state in DownloadPolicy.activeStates || app.dao.progress(row.releaseId)?.completed != true) return@locked
-                withContext(kotlinx.coroutines.NonCancellable) {
-                    ChapterFiles.requireNotReading(row.releaseId)
-                    ChapterFiles.invalidate(row.releaseId)
-                    val directory = chapterStorageRoot(app, row.releaseId)
-                    if (directory.exists() && !directory.deleteRecursively()) throw IOException("Could not delete ${row.label}. Retry after checking storage.")
+                currentCoroutineContext().ensureActive()
+                withContext(NonCancellable) {
+                    try {
+                        ChapterFiles.deleteDownloadFiles(row.releaseId, chapterStorageRoot(app, row.releaseId))
+                    } catch (_: ContentFailure) {
+                        // Reader pins and pending publications are skips, not a reason to stop the batch.
+                        return@withContext
+                    }
                     app.dao.removeDownload(row.releaseId)
-                    OfflineTitleAssets.removeIfUnused(app, row.mangaId)
+                    OfflineTitleAssets.removeIfUnused(app, latest.mangaId)
                     deleted++
                 }
             }

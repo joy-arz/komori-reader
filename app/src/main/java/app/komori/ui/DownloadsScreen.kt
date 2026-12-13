@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.komori.data.*
+import app.komori.domain.DownloadDeleteIntent
 import app.komori.domain.DownloadPolicy
 
 @Composable
@@ -61,8 +62,8 @@ internal fun Downloads(vm: ReaderViewModel) {
         downloads.any {
             it.state in listOf("Paused", "Failed", "Verification required", "Needs repair")
         }
-    val stoppedCount = downloads.count { DownloadPolicy.isClearable(it.state, stoppedOnly = true) }
-    val unfinishedCount = downloads.count { DownloadPolicy.isClearable(it.state, stoppedOnly = false) }
+    val stoppedCount = downloads.count { DownloadPolicy.canDelete(it.state, DownloadDeleteIntent.StoppedOnly) }
+    val unfinishedCount = downloads.count { DownloadPolicy.canDelete(it.state, DownloadDeleteIntent.Unfinished) }
     val exportComic = rememberComicExporter(vm)
     var queueMenu by remember { mutableStateOf(false) }
     var clearDialog by remember { mutableStateOf(false) }
@@ -88,7 +89,7 @@ internal fun Downloads(vm: ReaderViewModel) {
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 clearDialog = false
-                                vm.clearDownloads(stoppedOnly = true)
+                                vm.clearDownloads(DownloadDeleteIntent.StoppedOnly)
                             },
                         ) { Text("Clear stopped · $stoppedCount") }
                     if (unfinishedCount > 0)
@@ -96,7 +97,7 @@ internal fun Downloads(vm: ReaderViewModel) {
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 clearDialog = false
-                                vm.clearDownloads(stoppedOnly = false)
+                                vm.clearDownloads(DownloadDeleteIntent.Unfinished)
                             },
                         ) { Text("Clear all unfinished · $unfinishedCount") }
                     Text(

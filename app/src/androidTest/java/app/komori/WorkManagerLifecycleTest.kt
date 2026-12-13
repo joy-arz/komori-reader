@@ -6,6 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.*
 import androidx.work.testing.TestListenableWorkerBuilder
 import app.komori.data.*
+import app.komori.domain.DownloadDeleteIntent
 import app.komori.domain.Release
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
@@ -122,6 +123,34 @@ class WorkManagerLifecycleTest {
                 assertNull(app.dao.download(first)); assertFalse(chapterDirectory(app, first).exists())
                 assertFalse(DownloadTransfers.progress.value.containsKey(first))
             } finally { fixture.release.countDown(); command(first, "cleanup"); command(next, "cleanup") }
+        }
+    }
+
+    @Test fun clearUnfinishedCancelsAnEligibleWorkerBeforeWaitingForItsChapterLock() = runBlocking<Unit> {
+        Fixture().use { fixture ->
+            val first = id()
+            val next = id()
+            try {
+                configure(fixture, first); configure(fixture, next)
+                fixture.holdSecond = true
+                command(first, "queue")
+                assertTrue(withContext(Dispatchers.IO) { fixture.blocked.await(10, TimeUnit.SECONDS) })
+                assertTrue(validImage(pageFile(app, first, 0)))
+                assertEquals(DownloadCoordinator.BulkDeleteResult(1, 0, 0), withTimeout(10_000) {
+                    DownloadCoordinator(app).deleteMany(listOf(first), DownloadDeleteIntent.Unfinished)
+                })
+                fixture.holdSecond = false
+                fixture.release.countDown()
+                command(next, "queue")
+                complete(next)
+                assertNull(app.dao.download(first))
+                assertFalse(chapterStorageRoot(app, first).exists())
+                assertFalse(DownloadTransfers.progress.value.containsKey(first))
+            } finally {
+                fixture.release.countDown()
+                command(first, "cleanup")
+                command(next, "cleanup")
+            }
         }
     }
 

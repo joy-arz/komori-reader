@@ -12,8 +12,10 @@ import java.io.File
 class KomoriTestRunner : AndroidJUnitRunner() {
     override fun onStart() {
         // The APK upgrade probe must see installed preferences before the normal test bootstrap
-        // enables sources and grants consent. Only its explicit instrumentation invocation opts out.
-        if (InstrumentationRegistry.getArguments().getString("upgradePreservationPhase") in setOf("seed", "verify")) {
+        // enables sources and grants consent. Discovery consent fixtures opt out too.
+        val arguments = InstrumentationRegistry.getArguments()
+        if (arguments.getString("upgradePreservationPhase") in setOf("seed", "verify") ||
+            arguments.getString("isolatedDiscoveryConsent") == "true") {
             super.onStart()
             return
         }

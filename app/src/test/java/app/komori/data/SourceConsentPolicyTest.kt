@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SourceConsentPolicyTest {
+    @Test fun discoveryRequiresReadableSettingsEnablementAndAdultConsent() {
+        val fresh = Settings()
+        assertTrue(SourceConsentPolicy.canDiscover("weeb", fresh))
+        assertFalse(SourceConsentPolicy.canDiscover("mangadex", fresh))
+        assertFalse(SourceConsentPolicy.canDiscover("zap", fresh.copy(enabledSources = "zap")))
+        assertFalse(SourceConsentPolicy.canDiscover("zap", fresh.copy(adultSourcesConfirmed = true)))
+        val approved = fresh.copy(enabledSources = "zap,mangadex", adultSourcesConfirmed = true)
+        assertTrue(SourceConsentPolicy.canDiscover("zap", approved))
+        assertTrue(SourceConsentPolicy.canDiscover("mangadex", approved))
+        assertFalse(SourceConsentPolicy.canDiscover("unknown", approved.copy(enabledSources = "unknown")))
+        assertTrue(SourceConsentPolicy.discoverySources(approved.copy(preferencesUnavailable = true)).isEmpty())
+    }
+
     @Test fun toolsRequireBothApprovalAndEnablementForAdultSources() {
         val unapproved = Settings(enabledSources = "zap", adultSourcesConfirmed = false)
         assertFalse(SourceConsentPolicy.canUseSourceTools("zap", unapproved))

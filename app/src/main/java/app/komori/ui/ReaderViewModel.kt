@@ -23,16 +23,21 @@ class ReaderViewModel(
     private val authorPage: (suspend (Creator, Int, BrowseFilter) -> BrowsePage)?,
     private val savedState: SavedStateHandle,
     private val pageSource: Sources? = null,
+    private val discoverySettings: Flow<Settings> = (application as KomoriApp).settings.flow,
+    private val database: LibraryDatabase = (application as KomoriApp).database,
     private val online: () -> Boolean = { hasInternetConnection(application) },
 ) : AndroidViewModel(application) {
     constructor(application: Application) : this(application, null, SavedStateHandle())
     constructor(application: Application, savedState: SavedStateHandle) : this(application, null, savedState)
     constructor(application: Application, authorPage: (suspend (Creator, Int, BrowseFilter) -> BrowsePage)?) : this(application, authorPage, SavedStateHandle())
 
-    internal constructor(application: Application, source: Sources, online: () -> Boolean = { hasInternetConnection(application) }) : this(application, null, SavedStateHandle(), source, online)
+    internal constructor(application: Application, source: Sources, online: () -> Boolean = { hasInternetConnection(application) }) : this(application, null, SavedStateHandle(), source, online = online)
 
     val app = application as KomoriApp
-    private val dao = app.dao
+    private val dao = database.dao()
+    private val discovery = DiscoveryAccess(discoverySettings)
+    private val allowedDiscoverySources = MutableStateFlow<List<String>?>(null)
+    internal val discoverySources = allowedDiscoverySources.asStateFlow()
     private val downloadCoordinator = DownloadCoordinator(app)
     val shelf = dao.observeShelf().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val library = dao.observeManga().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -42,6 +47,9 @@ class ReaderViewModel(
         dao.observeDownloads().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val savedImages =
         dao.observeSavedImages().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    private val uncheckedSavedImages = MutableStateFlow(emptySet<String>())
+    internal val savedImagesToRecheck = uncheckedSavedImages.asStateFlow()
+    private var savedImageCheck: Job? = null
     val savingImage = MutableStateFlow(false)
     val selected = MutableStateFlow<Manga?>(null)
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -143,7 +151,7 @@ class ReaderViewModel(
     }
     private val manifestRequests = SharedRequests<List<String>>(viewModelScope)
     private val mutation = Mutex()
-    private val readerProgressStore = ReaderProgressStore(app.database, mutation)
+    private val readerProgressStore = ReaderProgressStore(database, mutation)
     private var webtoonCheckpoint: Pair<Int, () -> Unit>? = null
 
     internal fun setWebtoonCheckpoint(session: Int, checkpoint: (() -> Unit)?) {
@@ -294,11 +302,14 @@ class ReaderViewModel(
         }
     }
 
-    fun showAuthorWorks(creators: List<Creator>, sort: AuthorSort = AuthorSort.LATEST, workFilter: AuthorWorkFilter = AuthorWorkFilter()) {
-        if (authorContext == creators && authorSort == sort && authorWorkFilter == workFilter) return
+    fun showAuthorWorks(creators: List<Creator>, sort: AuthorSort = AuthorSort.LATEST, workFilter: AuthorWorkFilter = AuthorWorkFilter()) =
+        updateAuthorWorks(creators, sort, workFilter)
+
+    private fun updateAuthorWorks(creators: List<Creator>, sort: AuthorSort, workFilter: AuthorWorkFilter, accessChanged: Boolean = false) {
+        if (!accessChanged && authorContext == creators && authorSort == sort && authorWorkFilter == workFilter) return
         val current = authorCatalog
         if (
-            authorContext == creators && authorWorkFilter == workFilter &&
+            !accessChanged && authorContext == creators && authorWorkFilter == workFilter &&
                 current != null &&
                 (authorSort == AuthorSort.POPULAR) == (sort == AuthorSort.POPULAR)
         ) {
@@ -308,26 +319,47 @@ class ReaderViewModel(
             return
         }
         authorJob?.cancel()
-        authorCatalogContext?.let { context -> current?.takeIf { it.retainedTitleCount <= 300 }?.let {
-            authorCatalogCache[context] = CachedAuthorCatalog(it, authorFeed.value.errors)
-        } }
-        val context = AuthorCatalogContext(creators.toList(), sort == AuthorSort.POPULAR, workFilter)
-        val cached = authorCatalogCache.remove(context)
-        authorCatalogContext = context
+        val allowed = allowedDiscoverySources.value
+        authorCatalogContext?.takeIf { context -> context.creators.all { sourceKey(it.id) in allowed.orEmpty() } }?.let { context ->
+            current?.takeIf { it.retainedTitleCount <= 300 }?.let {
+                authorCatalogCache[context] = CachedAuthorCatalog(it, authorFeed.value.errors)
+            }
+        }
         authorContext = creators.toList()
         authorSort = sort
         authorWorkFilter = workFilter
+        val permitted = creators.filter { sourceKey(it.id) in allowed.orEmpty() }
+        if (permitted.isEmpty()) {
+            authorCatalog = null
+            authorCatalogContext = null
+            authorFeed.value = AuthorFeed(
+                loading = allowed == null && creators.isNotEmpty(),
+                errors = if (allowed != null && creators.isNotEmpty())
+                    listOf("Enable followed sources in Settings to discover their works.") else emptyList(),
+                context = creators.map { it.id }, sort = sort, filter = workFilter,
+            )
+            return
+        }
+        val context = AuthorCatalogContext(permitted, sort == AuthorSort.POPULAR, workFilter)
+        val cached = authorCatalogCache.remove(context)
+        authorCatalogContext = context
         val continuations = java.util.concurrent.ConcurrentHashMap<Pair<String, Int>, BrowseContinuation>()
         authorCatalog =
-            cached?.catalog?.also { it.reorder(sort) } ?: AuthorCatalog(creators, sort, workFilter, enrich = { if (authorPage != null || sourceKey(it.id) == "mangadex" && it.metadata().isNotEmpty()) it else app.source.details(it) }) { creator, page ->
+            cached?.catalog?.also { it.reorder(sort) } ?: AuthorCatalog(permitted, sort, workFilter, enrich = { title ->
+                val key = sourceKey(title.id)
+                if (authorPage != null || key == "mangadex" && title.metadata().isNotEmpty()) title
+                else discovery.request(key) { (pageSource ?: app.source).details(title) }
+            }) { creator, page ->
                 val key = sourceKey(creator.id)
                 require(key in setOf("mangadex", "zap", "nhentai", "imhentai", "asura", "atsu", "atsuadult")) {
                     "This source does not provide a creator catalog."
                 }
                 val filter = authorBrowseFilter(key, sort, workFilter)
-                val result = authorPage?.invoke(creator, page, filter)
-                    ?: app.source.browse(key, "", page, filter, creator, deferCreatorDetails = true,
-                        continuation = continuations[creator.id to page])
+                val result = discovery.request(key) {
+                    authorPage?.invoke(creator, page, filter)
+                        ?: (pageSource ?: app.source).browse(key, "", page, filter, creator, deferCreatorDetails = true,
+                            continuation = continuations[creator.id to page])
+                }
                 result.continuation?.let { continuations[creator.id to (page + 1)] = it }
                 continuations.keys.removeAll { it.first == creator.id && it.second < page }
                 result
@@ -335,6 +367,7 @@ class ReaderViewModel(
         authorFeed.value =
             AuthorFeed(
                 items = authorCatalog!!.items,
+                loading = cached == null && authorCatalog!!.hasMore,
                 errors = cached?.errors.orEmpty(),
                 incompleteMetadata = authorCatalog!!.incompleteMetadataCount,
                 hasMore = authorCatalog!!.hasMore,
@@ -439,18 +472,19 @@ class ReaderViewModel(
                     activeSource.value = creatorSource
                 }
                 if (activeSource.value.isEmpty())
-                    activeSource.value = enabledSourceOrder(app.settings.flow.first()).firstOrNull()
-                        ?: throw IOException("Enable a source in Settings to browse titles.")
+                    activeSource.value = discovery.sources.first().firstOrNull() ?: throw DiscoveryDenied()
+                val key = activeSource.value
                 browseFilter.value = browseFilter.value.copy(sort = contextualSearchSort(activeSource.value, query, browseFilter.value.sort))
-                val foundPage =
+                val foundPage = discovery.request(key) {
                     (pageSource ?: app.source).browse(
-                        activeSource.value,
+                        key,
                         query,
                         nextOffset,
                         browseFilter.value,
                         creatorFilter,
                         continuation = if (more) browseContinuation else null,
                     )
+                }
                 currentCoroutineContext().ensureActive()
                 if (generation != browseGeneration) return@task
                 browseNeedsReload = false
@@ -467,6 +501,8 @@ class ReaderViewModel(
                 results.value = merged
                 val visible = merged.map { it.id }.toSet()
                 incompleteBrowseMetadata.value = incompleteBrowseMetadata.value.filter { it.id !in visible }
+            } catch (e: DiscoveryDenied) {
+                if (generation == browseGeneration) clearRevokedBrowse()
             } finally {
                 if (generation == browseGeneration) loading.value = false
             }
@@ -485,12 +521,14 @@ class ReaderViewModel(
             loading.value = true
             error.value = null
             try {
-                val retried = (pageSource ?: app.source).retryBrowseMetadata(source, pending, filter, text, creator)
+                val retried = discovery.request(source) { (pageSource ?: app.source).retryBrowseMetadata(source, pending, filter, text, creator) }
                 currentCoroutineContext().ensureActive()
                 if (generation != browseGeneration || source != activeSource.value || filter != browseFilter.value) return@task
                 val order = browseDisplayOrder.withIndex().associate { it.value to it.index }
                 results.value = (results.value + retried.titles).distinctBy { it.id }.sortedBy { order[it.id] ?: Int.MAX_VALUE }
                 incompleteBrowseMetadata.value = retried.incompleteMetadata
+            } catch (e: DiscoveryDenied) {
+                if (generation == browseGeneration) clearRevokedBrowse()
             } finally { if (generation == browseGeneration) loading.value = false }
         }
     }
@@ -564,11 +602,41 @@ class ReaderViewModel(
         search("", null)
     }
 
+    private fun clearRevokedBrowse(report: Boolean = true) {
+        browseGeneration++
+        tagGeneration++
+        results.value = emptyList()
+        incompleteBrowseMetadata.value = emptyList()
+        paginationIds.clear()
+        browseDisplayOrder.clear()
+        browseContinuation = null
+        nextOffset = 1
+        canLoadMore = false
+        browseNeedsReload = true
+        tags.value = emptyList()
+        tagsLoading.value = false
+        tagsError.value = null
+        if (detailJob?.isActive != true) loading.value = false
+        if (report) error.value = DiscoveryDenied().message
+    }
+
+    internal fun openDiscoverySettings() {
+        pushScreen()
+        detailJob?.cancel()
+        selected.value = null
+        loading.value = false
+        currentTab.value = 4
+    }
+
     /** Correcting an invalid source is not a user navigation step. */
     fun ensureDiscoverSource(enabled: List<String>) {
         val current = activeSource.value
-        if (creatorFilter != null) {
-            if (browseNeedsReload && searchJob?.isActive != true) search()
+        val creator = creatorFilter
+        if (creator != null) {
+            if (browseNeedsReload && searchJob?.isActive != true) {
+                if (sourceKey(creator.id) in enabled) search()
+                else if (error.value == null) clearRevokedBrowse()
+            }
             return
         }
         if (current.isNotEmpty() && current !in enabled) {
@@ -598,7 +666,7 @@ class ReaderViewModel(
         tagsError.value = null
         tagsJob = viewModelScope.launch {
             try {
-                val result = app.source.tags(key)
+                val result = discovery.request(key) { (pageSource ?: app.source).tags(key) }
                 currentCoroutineContext().ensureActive()
                 if (generation == tagGeneration && activeSource.value == key) tags.value = result
             } catch (error: CancellationException) { throw error }
@@ -692,7 +760,16 @@ class ReaderViewModel(
         }
     }
 
-    fun open(manga: Manga, immediately: Boolean = false) {
+    private suspend fun publishDiscovery(key: String, write: suspend () -> Unit) {
+        database.withTransaction {
+            // Room can queue this transaction after the provider has already returned.
+            discovery.check(key)
+            write()
+            discovery.check(key)
+        }
+    }
+
+    fun open(manga: Manga, immediately: Boolean = false): Job {
         if (selected.value?.id != manga.id) pushScreen()
         searchJob?.cancel()
         offlineLanguage = null
@@ -702,7 +779,7 @@ class ReaderViewModel(
         error.value = null
         sourceLanguages.value = emptyList()
         chapterStatus.value = "Loading complete chapter list…"
-        detailJob = task {
+        return task {
             loading.value = true
             val source = pageSource ?: app.source
             try {
@@ -711,7 +788,6 @@ class ReaderViewModel(
                 val stored = dao.manga(manga.id)
                 val baseManga = stored ?: manga
                 selected.value = baseManga
-                dao.putManga(baseManga)
                 val snapshot = dao.feed(manga.id, language)
                 val cachedRows = dao.chapters(manga.id)
                 val snapshotIds =
@@ -738,63 +814,94 @@ class ReaderViewModel(
                         completedDownloads,
                     )
                 chapters.value = cached
-                if (sourceKey(manga.id) == "local") {
+                val key = sourceKey(manga.id)
+                if (key == "local") {
+                    if (stored == null) dao.putManga(baseManga)
                     chapterStatus.value = "Imported comic · Stored on this device"
                     sourceLanguages.value = listOf("en")
                     if (immediately) startReading()
                     return@task
                 }
-                if (!online() && completedDownloads.isNotEmpty()) {
+                fun showSavedDownloads(start: Boolean) {
                     val available = retainDownloadedChapters(emptyList(), cachedRows.map { it.release() }, completedDownloads)
                     chapters.value = available
                     offlineLanguage = language.takeIf { it == "*" || available.any { row -> row.language == it } } ?: "*"
                     chapterStatus.value = "Downloaded chapters · Offline"
                     sourceLanguages.value = available.map { it.language }.distinct()
-                    if (immediately) startReading()
+                    if (start) startReading()
+                }
+                if (!online() && completedDownloads.isNotEmpty()) {
+                    showSavedDownloads(immediately)
                     return@task
                 }
                 // Saved downloads can start without a fresh feed. Other first starts wait
                 // for the full catalog rather than treating a partial legacy cache as complete.
                 loading.value = cached.isEmpty()
-                val resumed =
-                    immediately &&
-                        cached.isNotEmpty() &&
-                        (completedDownloads.isNotEmpty() || snapshot != null && dao.shelf(manga.id)?.lastRelease != null)
-                if (resumed) startReading()
+                var started = false
+                var publishedFeed = false
                 try {
-                    val fresh = source.chapters(manga.id, language)
-                    dao.saveFeed(manga.id, language, fresh)
-                    chapters.value =
-                        retainDownloadedChapters(
-                            fresh.map { it.release() },
-                            localChapters,
-                            completedDownloads,
-                        )
-                    chapterStatus.value =
-                        "${fresh.size} releases returned by ${sourceName(manga.id)} · Updated now"
-                } catch (e: IOException) {
-                    chapterStatus.value =
-                        if (snapshot != null) "Saved chapter list · Refresh failed"
-                        else "Refresh failed · Cached list may be incomplete"
-                    if (cached.isEmpty()) throw e
-                    notice.value = "Using saved chapters. ${connectionMessage(e)}"
-                }
-                if (immediately && !resumed) startReading()
-                // Metadata language hints can be stale; never treat them as proof that
-                // a readable chapter exists. Failure here must not discard a good feed.
-                try {
-                    sourceLanguages.value = source.languages(manga.id)
-                    val details = source.details(baseManga)
-                    dao.putManga(details)
-                    selected.value = details
-                    try { OfflineTitleAssets.retain(app, details, source) } catch (_: IOException) { }
-                } catch (e: IOException) {
-                    notice.value = "Metadata refresh failed. ${connectionMessage(e)}"
+                    discovery.request(key) {
+                        if (immediately && cached.isNotEmpty() &&
+                            (completedDownloads.isNotEmpty() || snapshot != null && dao.shelf(manga.id)?.lastRelease != null)
+                        ) {
+                            discovery.check(key)
+                            startReading()
+                            started = true
+                        }
+                        try {
+                            val fresh = source.chapters(manga.id, language)
+                            publishDiscovery(key) {
+                                if (dao.manga(manga.id) == null) dao.putManga(baseManga)
+                                dao.saveFeed(manga.id, language, fresh)
+                            }
+                            discovery.check(key)
+                            chapters.value = retainDownloadedChapters(
+                                fresh.map { it.release() }, localChapters, completedDownloads,
+                            )
+                            chapterStatus.value = "${fresh.size} releases returned by ${sourceName(manga.id)} · Updated now"
+                            publishedFeed = true
+                        } catch (e: DiscoveryDenied) {
+                            throw e
+                        } catch (e: IOException) {
+                            chapterStatus.value =
+                                if (snapshot != null) "Saved chapter list · Refresh failed"
+                                else "Refresh failed · Cached list may be incomplete"
+                            if (cached.isEmpty()) throw e
+                            notice.value = "Using saved chapters. ${connectionMessage(e)}"
+                        }
+                        discovery.check(key)
+                        if (immediately && !started) {
+                            startReading()
+                            started = true
+                        }
+                        // Metadata language hints are not proof that a readable chapter exists.
+                        try {
+                            val languages = source.languages(manga.id)
+                            discovery.check(key)
+                            sourceLanguages.value = languages
+                            val details = source.details(baseManga)
+                            publishDiscovery(key) { dao.putManga(details) }
+                            discovery.check(key)
+                            selected.value = details
+                            try { OfflineTitleAssets.retain(app, details, source) } catch (_: IOException) { }
+                        } catch (e: DiscoveryDenied) {
+                            throw e
+                        } catch (e: IOException) {
+                            notice.value = "Metadata refresh failed. ${connectionMessage(e)}"
+                        }
+                    }
+                } catch (_: DiscoveryDenied) {
+                    if (completedDownloads.isNotEmpty()) showSavedDownloads(immediately && !started)
+                    else {
+                        if (!publishedFeed) chapters.value = cached
+                        sourceLanguages.value = emptyList()
+                        chapterStatus.value = "Source disabled · Saved chapters only"
+                    }
                 }
             } finally {
                 loading.value = false
             }
-        }
+        }.also { detailJob = it }
     }
 
     fun back() {
@@ -803,10 +910,10 @@ class ReaderViewModel(
         searchJob?.cancel()
         tagsJob?.cancel()
         loading.value = false
-        val enabled = enabledSourceOrder(settings.value)
+        val enabled = discoverySources.value
         var previous = history.removeLastOrNull()
         while (previous != null && previous.tab == 1 && previous.title == null &&
-            previous.creator == null && previous.source.isNotEmpty() && previous.source !in enabled) {
+            enabled != null && previous.source.isNotEmpty() && previous.source !in enabled) {
             previous = history.removeLastOrNull()
         }
         if (previous == null) {
@@ -874,17 +981,13 @@ class ReaderViewModel(
         for (title in distinct) {
             try {
                 val language = sourceReadingLanguage(title.id, settings.value.language, dao.titlePreferences(title.id)?.language.orEmpty())
-                val local = sourceKey(title.id) == "local"
+                val key = sourceKey(title.id)
+                val local = key == "local"
                 val refresh = action == "Mark all read" && !local
                 val before = if (refresh) dao.feed(title.id, language) else null
-                val fresh = if (refresh) try {
-                    (pageSource ?: app.source).chapters(title.id, language)
-                } catch (e: IOException) {
-                    if (dao.feed(title.id, language) == null) throw e
-                    null
-                } else null
-                val usedCached = mutation.withLock {
-                    app.database.withTransaction {
+                suspend fun apply(fresh: List<Chapter>?): Boolean = mutation.withLock {
+                    database.withTransaction {
+                        if (fresh != null) discovery.check(key)
                         if (dao.manga(title.id) == null) dao.putManga(title)
                         val old = dao.shelf(title.id) ?: Shelf(title.id)
                         val accepted = fresh?.takeIf { dao.feed(title.id, language) == before }
@@ -921,8 +1024,22 @@ class ReaderViewModel(
                             "Mark unread" -> old.copy(status = if (old.status == "Completed") "Reading" else old.status)
                             else -> throw IllegalArgumentException("Unknown title action")
                         })
+                        if (fresh != null) discovery.check(key)
                         refresh && accepted == null
                     }
+                }
+                val usedCached = if (!refresh) apply(null) else try {
+                    discovery.request(key) {
+                        val fresh = try {
+                            (pageSource ?: app.source).chapters(title.id, language)
+                        } catch (e: IOException) {
+                            if (dao.feed(title.id, language) == null) throw e
+                            null
+                        }
+                        apply(fresh)
+                    }
+                } catch (_: DiscoveryDenied) {
+                    apply(null)
                 }
                 applied++
                 if (usedCached) cachedOnly++
@@ -946,7 +1063,7 @@ class ReaderViewModel(
 
     fun batchChapters(releases: List<Release>, completed: Boolean) = task {
         mutation.withLock {
-            app.database.withTransaction {
+            database.withTransaction {
                 if (!completed) {
                     val keys = releases.map { it.key }.distinct()
                     for (chunk in keys.chunked(400)) {
@@ -966,21 +1083,26 @@ class ReaderViewModel(
     }
 
     fun batchDownloads(ids: List<String>, action: String) = task {
-        val rows = ids.distinct().mapNotNull { dao.download(it) }
+        val targets = ids.distinct()
         when (action) {
-            "Pause" -> rows.forEach { pause(it).join() }
-            "Resume" -> rows.forEach { resume(it).join() }
-            "Cancel" -> rows.forEach { cancelDownload(it).join() }
+            "Pause" -> targets.mapNotNull { dao.download(it) }.forEach { pause(it).join() }
+            "Resume" -> targets.mapNotNull { dao.download(it) }.forEach { resume(it).join() }
+            "Cancel" -> targets.mapNotNull { dao.download(it) }.forEach { cancelDownload(it).join() }
             "Delete downloads" ->
-                if (rows.isNotEmpty()) {
+                if (targets.isNotEmpty()) {
                     if (bulkStatus.value != null) {
                         notice.value = "Another download operation is running. Try again in a moment."
                     } else {
+                        bulkJob = currentCoroutineContext().job
                         bulkStatus.value = "Preparing to delete downloads…"
                         try {
-                            val report = downloadCoordinator.deleteMany(rows) { bulkStatus.value = it }
+                            val report = downloadCoordinator.deleteMany(targets, DownloadDeleteIntent.ExplicitSelection) { bulkStatus.value = it }
                             notice.value = deleteSummary(report)
+                        } catch (e: CancellationException) {
+                            notice.value = "Stopped deleting downloads. Completed deletions were not undone."
+                            throw e
                         } finally {
+                            bulkJob = null
                             bulkStatus.value = null
                         }
                     }
@@ -989,17 +1111,18 @@ class ReaderViewModel(
     }
 
     /** Clears stopped rows only, or every unfinished row while keeping completed downloads. */
-    fun clearDownloads(stoppedOnly: Boolean) {
+    fun clearDownloads(intent: DownloadDeleteIntent) {
+        require(intent != DownloadDeleteIntent.ExplicitSelection)
         if (bulkStatus.value != null) return
-        val rows = downloads.value.filter { DownloadPolicy.isClearable(it.state, stoppedOnly) }
-        if (rows.isEmpty()) {
+        val ids = downloads.value.filter { DownloadPolicy.canDelete(it.state, intent) }.map { it.releaseId }
+        if (ids.isEmpty()) {
             notice.value = "No matching downloads to clear."
             return
         }
         bulkStatus.value = "Preparing to clear downloads…"
         bulkJob = task {
             try {
-                val report = downloadCoordinator.deleteMany(rows) { bulkStatus.value = it }
+                val report = downloadCoordinator.deleteMany(ids, intent) { bulkStatus.value = it }
                 notice.value = deleteSummary(report)
             } finally {
                 bulkStatus.value = null
@@ -1010,7 +1133,7 @@ class ReaderViewModel(
     private fun deleteSummary(report: DownloadCoordinator.BulkDeleteResult): String =
         buildString {
             append("${report.removed} ${if (report.removed == 1) "download" else "downloads"} removed.")
-            if (report.skipped > 0) append(" ${report.skipped} open in the reader were kept.")
+            if (report.skipped > 0) append(" ${report.skipped} skipped (changed, unavailable, or protected).")
             if (report.failed > 0) append(" ${report.failed} could not be deleted; check free space and retry.")
         }
 
@@ -1019,27 +1142,35 @@ class ReaderViewModel(
         bulkStatus.value = "Preparing selected titles…"
         bulkJob = task {
             var failed = 0
+            var denied = 0
             var atsumaruDeferred = false
             var atsumaruSkipped = 0
             try {
                 val options = app.settings.flow.first()
                 for ((index, title) in titles.distinctBy { it.id }.withIndex()) {
                     bulkStatus.value = "Preparing ${index + 1}/${titles.size}: ${title.title}"
-                    val atsumaru = sourceKey(title.id) in atsumaruSources
+                    val key = sourceKey(title.id)
+                    val atsumaru = key in atsumaruSources
                     if (atsumaru && (atsumaruDeferred || dao.hasAtsumaruDownloadWaitingForVerification())) {
                         atsumaruSkipped++
                         continue
                     }
                     try {
-                        dao.putManga(title)
-                        val language = sourceReadingLanguage(title.id, options.language, dao.titlePreferences(title.id)?.language.orEmpty())
-                        val rows = if (atsumaru) withContext(AtsumaruBulkDownload) {
-                            app.source.chapters(title.id, language)
-                        } else app.source.chapters(title.id, language)
-                        dao.saveFeed(title.id, language, rows)
-                        val preference = dao.titlePreferences(title.id)
-                        val releases =
-                            ChapterPolicy.select(
+                        // Imported comics already live on disk; there is nothing to queue.
+                        if (key == "local") continue
+                        discovery.request(key) {
+                            val source = pageSource ?: app.source
+                            val preference = dao.titlePreferences(title.id)
+                            val language = sourceReadingLanguage(title.id, options.language, preference?.language.orEmpty())
+                            discovery.check(key)
+                            val rows = if (atsumaru) withContext(AtsumaruBulkDownload) {
+                                source.chapters(title.id, language)
+                            } else source.chapters(title.id, language)
+                            publishDiscovery(key) {
+                                if (dao.manga(title.id) == null) dao.putManga(title)
+                                dao.saveFeed(title.id, language, rows)
+                            }
+                            val releases = ChapterPolicy.select(
                                 rows.map { it.release() },
                                 ChapterPreferences(
                                     language,
@@ -1049,14 +1180,22 @@ class ReaderViewModel(
                                     options.showUnavailable,
                                 ),
                             )
-                        val read =
-                            dao.observeProgressForManga(title.id).first().filter { it.completed }.map { it.chapterKey }.toSet()
-                        for (release in
-                            releases.filter {
-                                it.readable && (!unread || it.key !in read)
-                            }) enqueueDownload(app, release, options)
+                            val read = dao.observeProgressForManga(title.id).first()
+                                .filter { it.completed }.map { it.chapterKey }.toSet()
+                            val request = currentCoroutineContext()
+                            for (release in releases.filter { it.readable && (!unread || it.key !in read) }) {
+                                enqueueDownload(app, release, options) {
+                                    request.ensureActive()
+                                    discovery.check(key)
+                                    request.ensureActive()
+                                }
+                            }
+                        }
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (_: DiscoveryDenied) {
+                        // Cached rows remain available, but aren't authority to start new transfers.
+                        denied++
                     } catch (e: Exception) {
                         failed++
                         if (atsumaru && AtsumaruBulkDownload.shouldDefer(e)) atsumaruDeferred = true
@@ -1064,6 +1203,9 @@ class ReaderViewModel(
                     }
                 }
                 notice.value = when {
+                    denied > 0 -> "$denied titles skipped because their source is disabled. Other titles were processed." +
+                        (if (failed > 0) " $failed titles could not be queued." else "") +
+                        (if (atsumaruSkipped > 0) " $atsumaruSkipped Atsumaru titles await verification." else "")
                     atsumaruSkipped > 0 -> "$atsumaruSkipped Atsumaru titles were skipped. Wait for the source or verify it before retrying."
                     failed == 0 -> "Selected titles queued"
                     else -> "$failed titles could not be queued. Other titles were processed."
@@ -1075,7 +1217,7 @@ class ReaderViewModel(
     }
 
     fun toggle(manga: Manga, liked: Boolean = false) = task {
-        mutation.withLock { app.database.withTransaction {
+        mutation.withLock { database.withTransaction {
             if (dao.manga(manga.id) == null) dao.putManga(manga)
             val old = dao.shelf(manga.id) ?: Shelf(manga.id)
             dao.putShelf(if (liked) old.copy(liked = !old.liked) else old.copy(saved = !old.saved))
@@ -1110,7 +1252,7 @@ class ReaderViewModel(
 
     fun moveCategory(id: String, step: Int) = task {
         mutation.withLock {
-            app.database.withTransaction {
+            database.withTransaction {
                 val rows = dao.backupCategories().toMutableList()
                 val index = rows.indexOfFirst { it.id == id }
                 if (index < 0) return@withTransaction
@@ -1130,7 +1272,7 @@ class ReaderViewModel(
 
     fun changeCategories(ids: List<String>, changes: Map<String, Boolean>, titles: List<Manga> = emptyList()) = task {
         mutation.withLock {
-            app.database.withTransaction {
+            database.withTransaction {
                 val known = dao.backupCategories().map { it.id }.toSet()
                 require(changes.keys.all { it in known }) { "This library no longer exists." }
                 for (id in ids.distinct()) {
@@ -1442,7 +1584,7 @@ class ReaderViewModel(
     }
     fun removeSavedSearch(id: String) = task { app.settings.removeSearch(id) }
     fun restoreSearch(saved: SavedSearch) = task {
-        require(saved.navigation.source in enabledSourceOrder(app.settings.flow.first())) { "Enable this source in Settings before opening its saved search." }
+        discovery.check(saved.navigation.source)
         pushScreen()
         selected.value = null
         activeSource.value = saved.navigation.source
@@ -1604,31 +1746,18 @@ class ReaderViewModel(
     }
 
     fun deleteSavedImage(id: String) = task {
-        val image = dao.savedImage(id) ?: return@task
-        SavedImages.delete(app, image)
-        dao.removeSavedImage(id)
+        if (!SavedImages.remove(app, dao, id)) return@task
         notice.value = "Saved image deleted. Chapter downloads were not changed."
     }
 
     fun pruneMissingSavedImages(notify: Boolean = false) {
-        if (savingImage.value) return
-        viewModelScope.launch {
-            try {
-                val missing = withContext(Dispatchers.IO) {
-                    dao.savedImages().filter { SavedImages.isMissing(app, it) }
-                }
-                missing.forEach { image ->
-                    runCatching { SavedImages.delete(app, image) }
-                    dao.removeSavedImage(image.id)
-                }
-                if (notify && missing.isNotEmpty())
-                    notice.value =
-                        "Removed ${missing.size} saved image ${if (missing.size == 1) "entry" else "entries"} that were deleted outside Komori."
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error.value = connectionMessage(e)
-            }
+        if (savingImage.value || savedImageCheck?.isActive == true) return
+        savedImageCheck = task {
+            val result = pruneMissingSavedImageReferences(dao) { SavedImages.presence(app, it) }
+            uncheckedSavedImages.value = result.unchecked
+            if (notify && result.removed > 0)
+                notice.value =
+                    "Removed ${result.removed} saved image ${if (result.removed == 1) "entry" else "entries"} that were deleted outside Komori."
         }
     }
 
@@ -1985,6 +2114,26 @@ class ReaderViewModel(
     }
 
     init {
+        viewModelScope.launch {
+            discovery.sources.collect { keys ->
+                val previous = allowedDiscoverySources.value
+                val revoked = previous.orEmpty().toSet() - keys.toSet()
+                allowedDiscoverySources.value = keys
+                if (revoked.isNotEmpty()) {
+                    authorCatalogCache.keys.removeAll { context -> context.creators.any { sourceKey(it.id) in revoked } }
+                    history.removeAll { it.tab == 1 && it.title == null && it.source in revoked }
+                    canNavigateBack.value = history.isNotEmpty()
+                    if (activeSource.value in revoked) {
+                        searchJob?.cancel()
+                        tagsJob?.cancel()
+                        clearRevokedBrowse(report = currentTab.value == 1 && selected.value == null)
+                    }
+                }
+                authorContext?.takeIf { creators ->
+                    previous == null || creators.any { (sourceKey(it.id) in previous) != (sourceKey(it.id) in keys) }
+                }?.let { updateAuthorWorks(it, authorSort, authorWorkFilter, accessChanged = true) }
+            }
+        }
         viewModelScope.launch {
             try {
                 NavigationState.decode(savedState["navigation"])?.let { restoreNavigation(it) }

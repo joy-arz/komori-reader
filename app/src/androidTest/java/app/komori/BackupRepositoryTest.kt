@@ -7,8 +7,26 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
+import org.jsoup.Jsoup
 import org.junit.Assert.*
 import org.junit.Test
+import okhttp3.OkHttpClient
+
+internal fun parsedFacetBackupManga(key: String, suffix: String): Manga {
+    val path = if (key == "demonic") "/manga/$suffix" else "/series/$suffix"
+    val book = Manga(sourceId(key, path), "Backup $key fixture", "", "")
+    val html = when (key) {
+        "demonic" -> """<ul class="genres-list"><li>Action</li><li>Martial Arts</li><li>日常</li></ul>"""
+        "weeb" -> """<ul><li><strong>Tags(s):</strong>
+            <a href="/search?included_tag=Slice+of+Life">Slice of Life</a>
+            <a href="/search?included_tag=%E6%97%A5%E5%B8%B8%20%2B%20%26%20Comics">Unicode genre</a></li>
+            <li><strong>Type:</strong><a href="/search?included_type=Manga">Manga</a></li></ul>"""
+        else -> error("Unexpected fixture source")
+    }
+    val base = sourceOrigins.getValue(key)
+    val client = OkHttpClient.Builder().addInterceptor { error("Backup test must not contact a source") }.build()
+    return WebSource(key, base, client).parseDetails(book, Jsoup.parse(html, base))
+}
 
 class BackupRepositoryTest {
     private fun database() =
@@ -46,6 +64,49 @@ class BackupRepositoryTest {
             putCreator(Creator("backup-author", "Backup author", "author"))
             putTitlePreferences(TitlePreferences("backup-title", "group-1", true, "webtoon"))
             putDownload(Download(chapter.id, "backup-title", "Ch. 1", 8, 8, "Complete"))
+        }
+    }
+
+    @Test
+    fun parsedFacetsSurviveMixedLibraryExportPreviewAndRestore() = runBlocking {
+        val source = database()
+        val target = database()
+        try {
+            seed(source)
+            val demonic = parsedFacetBackupManga("demonic", "backup-fixture")
+            val weeb = parsedFacetBackupManga("weeb", "backup-fixture")
+            assertEquals(listOf("Action", "Martial Arts", "日常"), demonic.metadata().filter { it.type == "tag" }.map { it.id })
+            assertEquals(listOf("Slice of Life", "日常 + & Comics"), weeb.metadata().filter { it.type == "tag" }.map { it.id })
+            source.dao().apply {
+                putManga(demonic)
+                putManga(weeb)
+                putShelf(Shelf(demonic.id, saved = true))
+                putShelf(Shelf(weeb.id, liked = true))
+                putCategory(LibraryCategory("genre-favorites", "Genre favorites", 0))
+                putMembership(CategoryMembership(demonic.id, "genre-favorites"))
+                putMembership(CategoryMembership(weeb.id, "genre-favorites"))
+                putLink(MigrationLink(demonic.id, weeb.id, 1234))
+            }
+            val bytes = BackupRepository(source).export("test")
+            val destination = BackupRepository(target)
+            val preview = destination.preview(BackupCodec.read(bytes.inputStream()))
+            assertEquals(0, preview.matchingTitles)
+            assertEquals(3, preview.backup.manga.size)
+            assertEquals(2, preview.saved)
+            assertEquals(2, preview.liked)
+            destination.restore(preview.backup, useBackupValues = false)
+            assertEquals(demonic.metadata(), target.dao().manga(demonic.id)?.metadata())
+            assertEquals(weeb.metadata(), target.dao().manga(weeb.id)?.metadata())
+            assertEquals(source.dao().backupShelf(), target.dao().backupShelf())
+            assertEquals(source.dao().backupProgress(), target.dao().backupProgress())
+            assertEquals(source.dao().backupPreferences(), target.dao().backupPreferences())
+            assertEquals(source.dao().backupCategories(), target.dao().backupCategories())
+            assertEquals(source.dao().backupMemberships(), target.dao().backupMemberships())
+            assertEquals(source.dao().backupLinks(), target.dao().backupLinks())
+            assertNull(target.dao().download("backup-chapter"))
+        } finally {
+            source.close()
+            target.close()
         }
     }
 

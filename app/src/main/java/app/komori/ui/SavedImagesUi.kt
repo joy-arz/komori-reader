@@ -24,11 +24,14 @@ import app.komori.data.SavedImage
 import app.komori.data.SavedImages
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun SavedImagesSection(vm: ReaderViewModel, modifier: Modifier = Modifier) {
     val images by vm.savedImages.collectAsStateWithLifecycle()
+    val unchecked by vm.savedImagesToRecheck.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var deleteTarget by remember { mutableStateOf<SavedImage?>(null) }
     val failed = remember { mutableStateMapOf<String, Boolean>() }
     LaunchedEffect(Unit) { vm.pruneMissingSavedImages() }
@@ -89,25 +92,30 @@ internal fun SavedImagesSection(vm: ReaderViewModel, modifier: Modifier = Modifi
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (image.id in unchecked) {
+                            Text("Unable to check this image", style = MaterialTheme.typography.labelSmall)
+                            TextButton(onClick = { vm.pruneMissingSavedImages(notify = true) }) { Text("Retry") }
+                        }
                         Row(
                             Modifier.fillMaxWidth().padding(top = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             TextButton(
                                 onClick = {
-                                    if (!SavedImages.canOpen(context, image)) {
-                                        vm.error.value =
-                                            "This image was moved or deleted outside Komori."
-                                        vm.pruneMissingSavedImages(notify = true)
-                                    } else {
-                                        try {
-                                            context.startActivity(
-                                                Intent(Intent.ACTION_VIEW)
-                                                    .setDataAndType(Uri.parse(image.uri), image.mimeType)
-                                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            )
-                                        } catch (_: Exception) {
-                                            vm.error.value = "No installed app can open this image."
+                                    scope.launch {
+                                        if (!SavedImages.canOpen(context, image)) {
+                                            vm.error.value = "Unable to open this image."
+                                            vm.pruneMissingSavedImages(notify = true)
+                                        } else {
+                                            try {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW)
+                                                        .setDataAndType(Uri.parse(image.uri), image.mimeType)
+                                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                )
+                                            } catch (_: Exception) {
+                                                vm.error.value = "No installed app can open this image."
+                                            }
                                         }
                                     }
                                 },
