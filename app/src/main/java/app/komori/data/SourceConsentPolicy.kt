@@ -15,6 +15,14 @@ object SourceConsentPolicy {
     fun needsConfirmation(source: String, enabled: Boolean, confirmed: Boolean) =
         enabled && source in adultSources && !confirmed
 
+    fun canDiscover(source: String, settings: Settings): Boolean =
+        !settings.preferencesUnavailable && source in sourceNames &&
+            source in settings.enabledSources.split(',') &&
+            (source !in adultSources || settings.adultSourcesConfirmed)
+
+    fun discoverySources(settings: Settings): List<String> =
+        enabledSourceOrder(settings).filter { canDiscover(it, settings) }
+
     /** This gates catalog diagnostics and browser launch, not access to saved titles. */
     fun canUseSourceTools(source: String, settings: Settings): Boolean =
         !settings.preferencesUnavailable && source in sourceNames && (source !in adultSources ||

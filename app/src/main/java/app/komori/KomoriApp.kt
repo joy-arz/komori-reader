@@ -59,7 +59,7 @@ class KomoriApp : Application(), ImageLoaderFactory {
             .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.12).build() }
             .okHttpClient(source.client)
             .components {
-                add(CoverFallbackInterceptor(source.coverRecovery))
+                add(CoverFallbackInterceptor(source.coverRecovery, DiscoveryAccess(settings.flow)))
                 if (android.os.Build.VERSION.SDK_INT >= 28) add(coil.decode.ImageDecoderDecoder.Factory())
                 else add(coil.decode.GifDecoder.Factory())
             }

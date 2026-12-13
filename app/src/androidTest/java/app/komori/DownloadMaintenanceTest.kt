@@ -82,6 +82,62 @@ class DownloadMaintenanceTest {
         }
     }
 
+    @Test fun deleteReadSkipsNewReaderPinAndPendingPublicationAndContinues() = runBlocking {
+        app.startupRecovery?.join()
+        val ids = List(3) { "delete-read-${UUID.randomUUID()}" }
+        val (reading, pending, removable) = ids
+        val owner = Any()
+        try {
+            val rows = ids.map { id ->
+                app.dao.putProgress(Progress(id, id, "$id-1", completed = true))
+                image(id, 0)
+                writePageDigest(pageFile(app, id, 0))
+                Download(id, id, "Read fixture", 1, 1, "Complete").also { app.dao.putDownload(it) }
+            }
+            val repository = DownloadMaintenance(app)
+            val preview = repository.previewRead()
+            assertEquals(ids.toSet(), preview.chapters.filter { it.releaseId in ids }.map { it.releaseId }.toSet())
+            val selection = preview.copy(chapters = rows)
+            val legacy = pageFile(app, pending, 0)
+            val published = PublishedChapter(chapterStorageRoot(app, pending))
+            ChapterFiles.locked(pending) {
+                val generation = published.replacement("pending-delete-read")
+                check(generation.mkdirs())
+                val page = legacy.copyTo(File(generation, "0.img"))
+                writePageDigest(page)
+                published.publish(generation, 1)
+            }
+            ChapterFiles.reading(owner, listOf(reading))
+            val protected = rows.take(2).associateWith { pageFile(app, it.releaseId, 0).readBytes() }
+
+            assertEquals(1, repository.deleteRead(selection))
+            assertNull(app.dao.download(removable))
+            assertFalse(chapterStorageRoot(app, removable).exists())
+            assertTrue(published.hasPendingCheckpoint())
+            assertTrue(legacy.exists())
+            for ((row, bytes) in protected) {
+                assertEquals(row, app.dao.download(row.releaseId))
+                val page = pageFile(app, row.releaseId, 0)
+                assertArrayEquals(bytes, page.readBytes())
+                assertEquals(imageDigest(page), File(page.parentFile, "0.img.sha256").readText())
+            }
+            ids.forEach { assertTrue(app.dao.progress(it)!!.completed) }
+
+            ChapterFiles.releaseReader(owner)
+            assertEquals(1, repository.deleteRead(selection))
+            assertNull(app.dao.download(reading))
+            assertFalse(chapterStorageRoot(app, reading).exists())
+            assertEquals(rows[1], app.dao.download(pending))
+        } finally {
+            ChapterFiles.releaseReader(owner)
+            ids.forEach { id ->
+                chapterStorageRoot(app, id).deleteRecursively()
+                app.dao.removeDownload(id)
+                app.dao.resetProgress(id)
+            }
+        }
+    }
+
     @Test fun scanContinuesAfterAnEntireChapterDirectoryIsMissing() = runBlocking {
         val token = UUID.randomUUID()
         val missing = "scan-a-$token"

@@ -105,28 +105,21 @@ class LibraryCheckWorker(context: Context, params: WorkerParameters) : Coroutine
     }
 
     private suspend fun checkAuthors(app: KomoriApp): Int {
-        val enabled = enabledSourceOrder(app.settings.flow.first())
+        val access = DiscoveryAccess(app.settings.flow)
+        val enabled = access.sources.first()
         val rotation = AuthorCheckRotation(app)
         val creators = rotation.candidates(app.dao.observeCreators().first().filter { sourceKey(it.id) in enabled })
         var errors = 0
         for (creator in creators) {
-            val old = app.dao.creatorSnapshot(creator.id)
             var success = false
             try {
-                val page = app.source.browse(sourceKey(creator.id), "", 1, BrowseFilter(sort = if (sourceKey(creator.id) == "mangadex") "Latest updates" else "Latest"), creator)
-                val previous = old?.let { JSONArray(it.titleIds).let { rows -> (0 until rows.length()).map { rows.getString(it) }.toSet() } }
-                val added = LibraryUpdateDiff.works(previous, page.titles)
-                app.database.withTransaction {
-                    page.titles.forEach { title ->
-                        val existing = app.dao.manga(title.id)
-                        if (existing == null) app.dao.putManga(title)
-                    }
-                    app.dao.putLibraryUpdates(added.map { LibraryUpdate(it.id, creator.id, "New work from ${creator.name}", System.currentTimeMillis(), "author") })
-                    val ids = (page.titles.map { it.id } + previous.orEmpty()).distinct().take(512)
-                    app.dao.putCreatorSnapshot(CreatorSnapshot(creator.id, JSONArray(ids).toString(), System.currentTimeMillis()))
+                val key = sourceKey(creator.id)
+                refreshAuthorCatalog(app.database, access, creator) {
+                    app.source.browse(key, "", 1, BrowseFilter(sort = if (key == "mangadex") "Latest updates" else "Latest"), creator)
                 }
                 success = true
-            } catch (e: CancellationException) { throw e }
+            } catch (_: DiscoveryDenied) { }
+            catch (e: CancellationException) { throw e }
             catch (_: Exception) { errors++ }
             finally { rotation.attempted(creator.id, success) }
         }
@@ -144,6 +137,35 @@ class LibraryCheckWorker(context: Context, params: WorkerParameters) : Coroutine
         manager.notify(81, NotificationCompat.Builder(app, "library-updates").setSmallIcon(R.drawable.ic_stat_updates)
             .setContentTitle("Komori Library updates").setContentText("$updates new chapters or author works. Tap to review.")
             .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(true).build())
+    }
+}
+
+/** The author-discovery step shared by scheduled and manual library checks. */
+internal suspend fun refreshAuthorCatalog(
+    database: LibraryDatabase,
+    access: DiscoveryAccess,
+    creator: Creator,
+    browse: suspend () -> BrowsePage,
+) {
+    val dao = database.dao()
+    val old = dao.creatorSnapshot(creator.id)
+    val key = sourceKey(creator.id)
+    access.request(key) {
+        val page = browse()
+        val previous = old?.let { JSONArray(it.titleIds).let { rows -> (0 until rows.length()).map { rows.getString(it) }.toSet() } }
+        val added = LibraryUpdateDiff.works(previous, page.titles)
+        database.withTransaction {
+            // Room may have queued this transaction while source access changed.
+            access.check(key)
+            page.titles.forEach { title ->
+                val existing = dao.manga(title.id)
+                if (existing == null) dao.putManga(title)
+            }
+            dao.putLibraryUpdates(added.map { LibraryUpdate(it.id, creator.id, "New work from ${creator.name}", System.currentTimeMillis(), "author") })
+            val ids = (page.titles.map { it.id } + previous.orEmpty()).distinct().take(512)
+            dao.putCreatorSnapshot(CreatorSnapshot(creator.id, JSONArray(ids).toString(), System.currentTimeMillis()))
+            access.check(key)
+        }
     }
 }
 

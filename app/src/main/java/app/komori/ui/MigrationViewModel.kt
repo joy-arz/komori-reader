@@ -8,7 +8,9 @@ import app.komori.KomoriApp
 import app.komori.data.*
 import app.komori.domain.Release
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 
 internal interface MigrationRequests {
@@ -17,21 +19,46 @@ internal interface MigrationRequests {
     suspend fun chapters(id: String, language: String): List<Chapter>
 }
 
-class MigrationViewModel private constructor(application: Application, private val requests: MigrationRequests) : AndroidViewModel(application) {
+class MigrationViewModel internal constructor(
+    application: Application,
+    private val requests: MigrationRequests,
+    private val discoverySettings: Flow<Settings> = (application as KomoriApp).settings.flow,
+) : AndroidViewModel(application) {
     constructor(application: Application) : this(application, object : MigrationRequests {
         private val app = application as KomoriApp
         override suspend fun browse(source: String, query: String, page: Int) = app.source.browse(source, query, page, BrowseFilter(), null)
         override suspend fun details(candidate: Manga) = app.source.details(candidate)
         override suspend fun chapters(id: String, language: String) = app.source.chapters(id, language)
     })
-    internal constructor(application: Application, requests: MigrationRequests, testScope: Unit = Unit) : this(application, requests)
     private val app = application as KomoriApp
+    private val discovery = DiscoveryAccess(discoverySettings)
+    private val allowed = MutableStateFlow<List<String>?>(null)
+    internal val destinations = allowed.asStateFlow()
     val state = MutableStateFlow(MigrationReview())
     private var job: Job? = null
     private val generation = java.util.concurrent.atomic.AtomicLong()
     private data class Destination(val token: Long, val from: String, val target: String, val language: String, val rows: List<Chapter>)
     private var destination: Destination? = null
     private var source: Manga? = null
+
+    init {
+        viewModelScope.launch {
+            discovery.sources.collect { keys ->
+                allowed.value = keys
+                val book = source ?: return@collect
+                val current = state.value
+                if (current.sourceKey.isEmpty() && current.error == null)
+                    state.value = current.copy(sourceKey = initialDestination(book, keys))
+                else if (current.sourceKey.isNotEmpty() && current.sourceKey !in keys) {
+                    invalidate()
+                    state.value = MigrationReview(query = current.query, error = DiscoveryDenied().message)
+                }
+            }
+        }
+    }
+
+    private fun initialDestination(book: Manga, keys: List<String>) =
+        keys.firstOrNull { it != sourceKey(book.id) } ?: keys.firstOrNull().orEmpty()
 
     private fun invalidate(): Long {
         val token = generation.incrementAndGet()
@@ -42,12 +69,12 @@ class MigrationViewModel private constructor(application: Application, private v
     override fun onCleared() { invalidate(); source = null; super.onCleared() }
     fun begin(book: Manga) {
         invalidate(); source = book
-        state.value = MigrationReview(query = book.title, sourceKey = sourceNames.keys.firstOrNull { it != sourceKey(book.id) } ?: "mangadex")
+        state.value = MigrationReview(query = book.title, sourceKey = initialDestination(book, allowed.value.orEmpty()))
     }
     fun close() { invalidate(); source = null; state.value = MigrationReview() }
     fun edit(query: String = state.value.query, sourceKey: String = state.value.sourceKey) {
         invalidate()
-        state.value = MigrationReview(query = query.take(512), sourceKey = sourceKey.takeIf { it in sourceNames } ?: "mangadex")
+        state.value = MigrationReview(query = query.take(512), sourceKey = sourceKey.takeIf { it in sourceNames }.orEmpty())
     }
     fun search(more: Boolean = false) {
         if (source == null || more && state.value.loading) return
@@ -57,7 +84,7 @@ class MigrationViewModel private constructor(application: Application, private v
         job = viewModelScope.launch {
             try {
                 val page = if (more) old.page else 1
-                val found = requests.browse(old.sourceKey, old.query, page)
+                val found = discovery.request(old.sourceKey) { requests.browse(old.sourceKey, old.query, page) }
                 if (generation.get() != token) return@launch
                 val merged = ((if (more) old.results else emptyList()) + found.titles).distinctBy { it.id }
                 state.value = old.copy(results = merged, page = page + 1, hasMore = found.hasMore && merged.size > if (more) old.results.size else 0,
@@ -76,15 +103,16 @@ class MigrationViewModel private constructor(application: Application, private v
         state.value = old.copy(loading = true, selected = null, targets = emptyList(), plan = emptyList(), error = null)
         job = viewModelScope.launch {
             try {
-                val settings = app.settings.flow.first()
+                val settings = discoverySettings.first()
                 val preference = app.dao.titlePreferences(book.id)
                 val language = sourceReadingLanguage(candidate.id, settings.language, preference?.language.orEmpty())
-                val detailed = requests.details(candidate)
+                val detailed = discovery.request(old.sourceKey) { requests.details(candidate) }
                 require(detailed.id == candidate.id) { "Destination details belong to another title." }
-                val rows = requests.chapters(candidate.id, language)
+                val rows = discovery.request(old.sourceKey) { requests.chapters(candidate.id, language) }
                 require(rows.all { it.mangaId == candidate.id }) { "The destination feed contains chapters from another title." }
                 val target = rows.map { it.release() }.filter { it.readable }
                 val plan = SourceMigrationPolicy.propose(app.dao.chapters(book.id).map { it.release() }, app.dao.observeProgressForManga(book.id).first(), target)
+                discovery.check(old.sourceKey)
                 if (generation.get() != token) return@launch
                 destination = Destination(token, book.id, candidate.id, language, rows.toList())
                 state.value = old.copy(selected = detailed, targets = target, plan = plan, loading = false, error = null)
@@ -109,6 +137,7 @@ class MigrationViewModel private constructor(application: Application, private v
         state.value = review.copy(loading = true, applying = true, error = null)
         job = viewModelScope.launch {
             try {
+                discovery.check(sourceKey(target.id))
                 val mapped = review.plan.filter { it.target != null }
                 require(mapped.map { it.target!!.key }.distinct().size == mapped.size) { "Map each reading record to a different target chapter." }
                 app.database.withTransaction {
@@ -167,7 +196,7 @@ class MigrationViewModel private constructor(application: Application, private v
 }
 
 data class MigrationReview(
-    val query: String = "", val sourceKey: String = "mangadex", val results: List<Manga> = emptyList(),
+    val query: String = "", val sourceKey: String = "", val results: List<Manga> = emptyList(),
     val page: Int = 1, val hasMore: Boolean = false, val loading: Boolean = false, val error: String? = null,
     val applying: Boolean = false, val selected: Manga? = null, val targets: List<Release> = emptyList(), val plan: List<MigrationProgress> = emptyList(),
 )

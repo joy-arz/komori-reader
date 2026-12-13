@@ -31,6 +31,9 @@ class AuthorsFilterActionTest {
         compose.runOnUiThread {
             ViewModelProvider(compose.activity)[UpdateViewModel::class.java].dismiss()
             vm = ReaderViewModel(app) { _, _, _ -> BrowsePage(emptyList(), false) }
+        }
+        compose.waitUntil(5000) { vm.navigationRestored.value }
+        compose.runOnUiThread {
             vm.currentTab.value = 2
             compose.activity.setContent {
                 val density = LocalDensity.current

@@ -53,15 +53,16 @@ class DownloadPolicyTest {
 
     @Test
     fun clearQueueKeepsCompletedAndSeparatesActiveFromStopped() {
-        assertFalse(DownloadPolicy.isClearable("Complete", stoppedOnly = false))
-        assertFalse(DownloadPolicy.isClearable("Complete", stoppedOnly = true))
+        assertTrue(DownloadPolicy.canDelete("Complete", DownloadDeleteIntent.ExplicitSelection))
+        assertFalse(DownloadPolicy.canDelete("Complete", DownloadDeleteIntent.Unfinished))
+        assertFalse(DownloadPolicy.canDelete("Complete", DownloadDeleteIntent.StoppedOnly))
         DownloadPolicy.activeStates.forEach {
-            assertTrue(DownloadPolicy.isClearable(it, stoppedOnly = false))
-            assertFalse(DownloadPolicy.isClearable(it, stoppedOnly = true))
+            assertTrue(DownloadPolicy.canDelete(it, DownloadDeleteIntent.Unfinished))
+            assertFalse(DownloadPolicy.canDelete(it, DownloadDeleteIntent.StoppedOnly))
         }
         DownloadPolicy.stoppedStates.forEach {
-            assertTrue(DownloadPolicy.isClearable(it, stoppedOnly = false))
-            assertTrue(DownloadPolicy.isClearable(it, stoppedOnly = true))
+            assertTrue(DownloadPolicy.canDelete(it, DownloadDeleteIntent.Unfinished))
+            assertTrue(DownloadPolicy.canDelete(it, DownloadDeleteIntent.StoppedOnly))
         }
     }
 

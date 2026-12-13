@@ -80,6 +80,7 @@ internal fun Authors(vm: ReaderViewModel) {
     val creatorsSnapshot: List<Creator>? by remember(dao) { dao.observeCreators() }
         .collectAsStateWithLifecycle(initialValue = null)
     val creators = creatorsSnapshot.orEmpty()
+    val permittedSources by vm.discoverySources.collectAsStateWithLifecycle()
     val shelf by vm.shelf.collectAsStateWithLifecycle()
     var encodedFilter by rememberSaveable { mutableStateOf(AuthorWorkFilter().encode()) }
     val workFilter = remember(encodedFilter) { AuthorWorkFilter.decode(encodedFilter) }
@@ -295,7 +296,10 @@ internal fun Authors(vm: ReaderViewModel) {
                                     )
                                 }
                             if (!feed.loading && !feed.hasMore && works.isEmpty())
-                                Text(if (feed.incompleteMetadata > 0) "No verified matches yet. Retry incomplete metadata." else if (workFilter.active) "No works match these filters." else "No works found.")
+                                if (permittedSources != null && feedCreators.isNotEmpty() && feedCreators.none {
+                                    sourceKey(it.id) in permittedSources.orEmpty()
+                                }) TextButton(onClick = vm::openDiscoverySettings) { Text("Open Settings") }
+                                else Text(if (feed.incompleteMetadata > 0) "No verified matches yet. Retry incomplete metadata." else if (workFilter.active) "No works match these filters." else "No works found.")
                         }
                     },
                 )

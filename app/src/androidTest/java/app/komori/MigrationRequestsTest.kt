@@ -31,7 +31,7 @@ class MigrationRequestsTest {
     private suspend fun until(block: () -> Boolean) = withTimeout(5000) { while (!block()) delay(10) }
 
     @Test fun editsSourceChangesObsoleteErrorsAndReopeningCannotPublishOldSearch() = runBlocking<Unit> {
-        val fake = Requests(); val vm = withContext(Dispatchers.Main) { MigrationViewModel(app, fake, Unit) }
+        val fake = Requests(); val vm = withContext(Dispatchers.Main) { MigrationViewModel(app, fake) }
         suspend fun search(query: String, source: String = "zap") = withContext(Dispatchers.Main) { vm.edit(query, source); vm.search() }
         try {
             withContext(Dispatchers.Main) { vm.begin(original) }
@@ -53,7 +53,7 @@ class MigrationRequestsTest {
     }
 
     @Test fun staleDestinationDetailsCannotBecomeApplicableAfterSelectionOrContextChanges() = runBlocking<Unit> {
-        val fake = Requests(); val vm = withContext(Dispatchers.Main) { MigrationViewModel(app, fake, Unit) }
+        val fake = Requests(); val vm = withContext(Dispatchers.Main) { MigrationViewModel(app, fake) }
         var applied = false
         try {
             withContext(Dispatchers.Main) { vm.begin(original); vm.edit("", "zap"); vm.search() }

@@ -47,6 +47,10 @@ internal class PublishedChapter(private val root: File) {
             storageOperation { it.readText().toIntOrNull()?.takeIf { count -> count > 0 } }
         }
 
+    /** Even a damaged checkpoint is not permission for queue cleanup to remove published pages. */
+    fun hasPendingCheckpoint(): Boolean =
+        current().let { it != root && File(it, ROOM_CHECKPOINT).exists() }
+
     /** Called only after publication and its Room checkpoint. Cleanup failures cannot change lookup. */
     fun discardSuperseded(directory: File) {
         if (directory == root) return

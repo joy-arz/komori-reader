@@ -33,6 +33,23 @@ object ChapterFiles {
         invalidate(id)
     }
 
+    internal fun requireNoPendingPublication(directory: File) {
+        if (PublishedChapter(directory).hasPendingCheckpoint())
+            throw ContentFailure("A download update is still pending for this chapter. Let it finish before deleting.")
+    }
+
+    /** Caller holds the chapter lock on IO. A reader cannot pin the files between check and removal. */
+    internal fun deleteDownloadFiles(id: String, directory: File) {
+        // Publication is stable under the chapter lock; keep this disk check off the reader monitor.
+        requireNoPendingPublication(directory)
+        synchronized(this) {
+            requireNotReading(id)
+            invalidate(id)
+            if (directory.exists() && !directory.deleteRecursively())
+                throw IOException("Could not delete the downloaded chapter. Please retry.")
+        }
+    }
+
     private val entries = ConcurrentHashMap<String, Entry>()
 
     private fun entry(id: String) = entries.getOrPut(id) { Entry() }

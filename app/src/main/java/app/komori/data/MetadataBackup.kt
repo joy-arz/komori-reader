@@ -60,30 +60,26 @@ object BackupCodec {
             val manga =
                 root.rows("manga", 10_000).map { o ->
                     o.fields("id", "title", "description", "cover", "creators", "status", "tags")
+                    val mangaId = o.id("id")
                     val creators = o.rows("creators", 1000).map(::creator)
                     unique(creators.map { "${it.id}|${it.role}" }, "title creator")
                     val tags =
                         o.rows("tags", 2000).map { tag ->
                             tag.fields("id", "name", "type")
                             val id = tag.text("id", 4096, false)
-                            if (id.startsWith('/')) safePath(id) else safeId(id)
+                            val type = tag.choice("type", setOf("tag", "parody", "language", "category"))
+                            validateFacetId(sourceKey(mangaId), type, id)
                             JSONObject()
                                 .put("id", id)
                                 .put("name", tag.text("name", 1024, false))
-                                .put(
-                                    "type",
-                                    tag.choice(
-                                        "type",
-                                        setOf("tag", "parody", "language", "category"),
-                                    ),
-                                )
+                                .put("type", type)
                         }
                     unique(
                         tags.map { "${it.getString("id")}|${it.getString("type")}" },
                         "title tag",
                     )
                     Manga(
-                        o.id("id"),
+                        mangaId,
                         o.text("title", 4096, false),
                         o.text("description", 262_144),
                         o.url("cover"),
@@ -465,6 +461,17 @@ object BackupCodec {
                 invalid("Backup contains a noncanonical source identifier.")
             safePath(utf8(bytes))
         }
+    }
+
+    private fun validateFacetId(source: String, type: String, value: String) {
+        // Demonic details may use a genre label. Weeb details decode query parameters,
+        // which can themselves begin with a slash. A leading slash cannot exempt control checks.
+        val queryFacet = (type == "tag" && source == "demonic") ||
+            (source == "weeb" && (type == "tag" || type == "category"))
+        if (queryFacet && value.any { Character.isISOControl(it) })
+            invalid("Backup contains control characters in a source facet.")
+        if (value.startsWith('/')) safePath(value)
+        else if (!queryFacet) safeId(value)
     }
 
     private fun safePath(path: String) {

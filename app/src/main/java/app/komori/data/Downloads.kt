@@ -51,8 +51,10 @@ suspend fun enqueueDownload(
     context: Context,
     chapter: app.komori.domain.Release,
     settings: Settings,
+    checkAccess: (suspend () -> Unit)? = null,
 ) {
     val app = context.applicationContext as KomoriApp
+    checkAccess?.invoke()
     if (settings.preferencesUnavailable || app.settings.flow.first().preferencesUnavailable)
         throw ContentFailure("Downloads cannot start while settings are unavailable. Try again after settings recover.")
     if (app.dao.download(chapter.id)?.state in DownloadPolicy.activeStates) return
@@ -60,6 +62,7 @@ suspend fun enqueueDownload(
         withDownloadQueueMutation {
             val before = app.dao.download(chapter.id)
             if (before?.state in (DownloadPolicy.activeStates + "Complete")) return@withDownloadQueueMutation
+            checkAccess?.invoke()
             // An explicit retry supersedes a failed/backed-off worker, including its finishing window.
             if (before != null) withContext(Dispatchers.IO) {
                 WorkManager.getInstance(app).cancelUniqueWork("download-${chapter.id}").result.get()
@@ -68,9 +71,12 @@ suspend fun enqueueDownload(
                 val existing = app.dao.download(chapter.id)
                 if (existing?.state in (DownloadPolicy.activeStates + "Complete")) return@locked
                 app.database.withTransaction {
+                    // Bulk title discovery can lose permission while waiting on this queue write.
+                    checkAccess?.invoke()
                     val position = app.dao.lastQueuePosition().let { if (it == Long.MAX_VALUE) throw IllegalStateException("Download queue position limit reached.") else it + 1 }
                     app.dao.putDownload(existing?.copy(state = "Queued", error = "", queuePosition = position)
                         ?: Download(chapter.id, chapter.mangaId, chapter.label, chapter.pages.coerceAtLeast(0), dataSaver = settings.saver, queuePosition = position))
+                    checkAccess?.invoke()
                 }
             }
         }

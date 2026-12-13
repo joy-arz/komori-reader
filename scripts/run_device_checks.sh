@@ -17,6 +17,16 @@ if [[ "${KOMORI_DISPOSABLE_EMULATOR:-0}" == 1 ]]; then
         adb shell am force-stop com.google.android.apps.messaging
         adb shell pm disable-user --user 0 com.google.android.apps.messaging > device-diagnostics/emulator-system-apps.txt
     fi
+    sdk="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+    if [[ "$sdk" =~ ^(26|27|28)$ ]]; then
+        # Pre-Q mounts shared storage for the app process at startup. Grant only
+        # the legacy Pictures permission before instrumentation launches it.
+        ./gradlew :app:assembleDebug --no-daemon
+        adb install -r app/build/outputs/apk/debug/app-debug.apk
+        adb shell pm grant app.komori.reader.debug android.permission.READ_EXTERNAL_STORAGE
+        adb shell pm grant app.komori.reader.debug android.permission.WRITE_EXTERNAL_STORAGE
+        adb shell am force-stop app.komori.reader.debug
+    fi
 fi
 adb shell dumpsys power > device-diagnostics/power-before.txt
 adb shell dumpsys window > device-diagnostics/windows-before.txt

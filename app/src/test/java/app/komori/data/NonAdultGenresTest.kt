@@ -9,7 +9,39 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
+internal fun demonicGenreFixture(vararg genres: String): Manga {
+    val source = WebSource("demonic", "https://demonicscans.org", MangaDex.client())
+    val book = Manga(sourceId("demonic", "/manga/fixture"), "Demonic fixture", "", "")
+    val html = genres.joinToString("", "<ul class='genres-list'>", "</ul>") { "<li>$it</li>" }
+    return source.parseDetails(book, Jsoup.parse(html))
+}
+
+internal fun weebGenreFixture(): Manga {
+    val base = "https://weebcentral.com"
+    val source = WebSource("weeb", base, MangaDex.client())
+    val book = Manga(sourceId("weeb", "/series/fixture"), "WeebCentral fixture", "", "")
+    return source.parseDetails(book, Jsoup.parse("""<ul>
+        <li><strong>Tags(s):</strong>
+            <a href='/search?included_tag=Slice+of+Life'>Slice of Life</a>
+            <a href='/search?included_tag=%E6%97%A5%E5%B8%B8%20%2B%20%26%20Comics'>Unicode genre</a>
+        </li><li><strong>Type:</strong><a href='/search?included_type=One%20Shot'>One Shot</a></li>
+        </ul>""", base))
+}
+
 class NonAdultGenresTest {
+    @Test fun decodedGenreValuesAreStillSingleNativeQueryParameters() = runBlocking {
+        MockWebServer().use { server ->
+            val source = WebSource("weeb", server.url("/").toString().trimEnd('/'), MangaDex.client())
+            val genres = weebGenreFixture().metadata().filter { it.type == "tag" }.map { it.id }
+            server.enqueue(MockResponse().setBody("<html></html>"))
+            source.browse("", 1, BrowseFilter(tags = genres.toSet()))
+            val query = server.takeRequest().requestUrl!!
+            assertEquals(genres, query.queryParameterValues("included_tag"))
+            assertEquals(setOf("text", "limit", "offset", "display_mode", "sort", "order", "adult", "included_tag"),
+                query.queryParameterNames)
+        }
+    }
+
     @Test fun weebUsesNativeTaxonomyCachesItAndCombinesGenreTypeStatusAndSearch() = runBlocking {
         MockWebServer().use { server ->
             val source = WebSource("weeb", server.url("/").toString().trimEnd('/'), MangaDex.client())

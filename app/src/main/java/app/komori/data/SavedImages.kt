@@ -9,13 +9,25 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.util.AtomicFile
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+private val savedImageMutation = Mutex()
 
 /**
  * Copies a verified reader page into the device picture library. Saved copies are independent
@@ -23,6 +35,8 @@ import kotlinx.coroutines.withContext
  */
 internal object SavedImages {
     const val ALBUM = "Komori Reader"
+
+    enum class Presence { Present, Absent, Unknown }
 
     data class Draft(
         val mangaId: String,
@@ -34,27 +48,71 @@ internal object SavedImages {
 
     fun needsLegacyPermission(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
-            context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
-            PackageManager.PERMISSION_GRANTED
+            (context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED ||
+                context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
 
-    fun isMissing(context: Context, image: SavedImage): Boolean {
+    /** Blocking, read-only lookup. An inaccessible provider or volume is not evidence of absence. */
+    fun presence(context: Context, image: SavedImage): Presence = try {
         val uri = Uri.parse(image.uri)
-        if (uri.scheme == "file") return uri.path?.let { !File(it).isFile } ?: true
-        if (uri.scheme != "content") return true
-        return try {
+        when (uri.scheme) {
+            "file" -> localFile(uri)?.let { filePresence(context, it) } ?: Presence.Unknown
+            "content" -> providerPresence(context, uri).let { indexed ->
+                if (indexed == Presence.Absent && legacyDeleteRecord(context, image)?.let {
+                        filePresence(context, it.file) != Presence.Absent
+                    } == true) Presence.Unknown else indexed
+            }
+            else -> Presence.Unknown
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        Presence.Unknown
+    }
+
+    private fun providerPresence(context: Context, uri: Uri): Presence =
+        if (!contentVolumeReadable(context, uri)) Presence.Unknown else
             context.contentResolver.query(uri, arrayOf(MediaStore.Images.Media._ID), null, null, null)
-                ?.use { it.count == 0 } ?: true
-        } catch (_: SecurityException) {
-            false
-        } catch (_: Exception) {
-            false
+                ?.use { if (it.count == 0) Presence.Absent else Presence.Present } ?: Presence.Unknown
+
+    private fun contentVolumeReadable(context: Context, uri: Uri): Boolean {
+        if (uri.authority != MediaStore.AUTHORITY) return true
+        val volume = uri.pathSegments.firstOrNull() ?: return false
+        return when {
+            volume == "internal" -> true
+            // Pre-Q saves used the primary Pictures directory via the aggregate "external" URI.
+            volume == "external" -> !needsLegacyPermission(context) &&
+                readableStorage(Environment.getExternalStorageState())
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> volume in MediaStore.getExternalVolumeNames(context)
+            else -> false
         }
     }
 
-    fun canOpen(context: Context, image: SavedImage): Boolean = try {
-        context.contentResolver.openAssetFileDescriptor(Uri.parse(image.uri), "r")?.use { true } ?: false
-    } catch (_: Exception) {
-        false
+    private fun readableStorage(state: String) =
+        state == Environment.MEDIA_MOUNTED || state == Environment.MEDIA_MOUNTED_READ_ONLY
+
+    private fun localFile(uri: Uri): File? =
+        uri.path?.takeIf { it.startsWith("/") && uri.authority.isNullOrEmpty() }?.let(::File)
+
+    private fun filePresence(context: Context, file: File): Presence = try {
+        if (OsConstants.S_ISREG(Os.stat(file.path).st_mode)) Presence.Present else Presence.Unknown
+    } catch (e: ErrnoException) {
+        // File.exists()/isFile() cannot distinguish missing files from inaccessible storage.
+        // Scoped storage may hide a legacy shared file, even on a mounted volume.
+        if (e.errno == OsConstants.ENOENT &&
+            readableStorage(Environment.getExternalStorageState(file)) &&
+            !needsLegacyPermission(context) &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || Environment.isExternalStorageLegacy(file))
+        ) Presence.Absent else Presence.Unknown
+    }
+
+    suspend fun canOpen(context: Context, image: SavedImage): Boolean = withContext(Dispatchers.IO) {
+        try {
+            context.contentResolver.openAssetFileDescriptor(Uri.parse(image.uri), "r")?.use { true } ?: false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
     }
 
     suspend fun save(
@@ -87,28 +145,148 @@ internal object SavedImages {
         )
     }
 
-    suspend fun delete(context: Context, image: SavedImage) = withContext(Dispatchers.IO) {
+    /** Remove the reference only after a confirmed delete or independently confirmed absence. */
+    suspend fun remove(
+        context: Context,
+        dao: LibraryDao,
+        id: String,
+        legacy: Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q,
+    ): Boolean = savedImageMutation.withLock {
+        val image = dao.savedImage(id) ?: return@withLock false
+        delete(context, image, legacy)
+        dao.removeSavedImage(id)
+        true
+    }
+
+    suspend fun delete(
+        context: Context,
+        image: SavedImage,
+        legacy: Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q,
+    ): Unit = withContext(Dispatchers.IO) {
         val uri = Uri.parse(image.uri)
-        when (uri.scheme) {
-            "content" -> try {
-                val legacyPath =
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q)
-                        context.contentResolver.query(uri, arrayOf(MediaStore.Images.Media.DATA), null, null, null)
-                            ?.use { if (it.moveToFirst()) it.getString(0) else null }
-                    else null
-                context.contentResolver.delete(uri, null, null)
-                if (!legacyPath.isNullOrBlank()) File(legacyPath).delete()
-            } catch (e: SecurityException) {
-                throw StorageFailure("This saved image cannot be removed. Check gallery access and try again.", e)
-            } catch (e: IOException) {
-                throw StorageFailure("This saved image cannot be removed. Check gallery access and try again.", e)
+        val failureMessage = "This saved image cannot be removed. Check gallery access and try again."
+        try {
+            when (uri.scheme) {
+                "content" -> {
+                    if (legacy) {
+                        deleteLegacyContent(context, image, uri)
+                    } else {
+                        val saved = legacyDeleteRecord(context, image)
+                        val canDeleteEntry = if (saved == null) true else {
+                            // A media rescan can reassign the URI after a legacy partial delete.
+                            // Do not ask the modern provider to delete an unverified entry.
+                            val indexed = legacyIndexedFile(context, uri)
+                            if (indexed != null && readIdentity(indexed) != saved)
+                                throw IOException("Gallery entry changed its backing file.")
+                            indexed != null
+                        }
+                        val deleted = canDeleteEntry && context.contentResolver.delete(uri, null, null) > 0
+                        if ((!deleted && providerPresence(context, uri) != Presence.Absent) ||
+                            (saved != null && filePresence(context, saved.file) != Presence.Absent)
+                        ) throw StorageFailure(failureMessage)
+                        if (saved != null) legacyDeleteJournal(context, image).delete()
+                    }
+                }
+                "file" -> deleteFile(context, localFile(uri) ?: throw StorageFailure(failureMessage))
+                else -> throw StorageFailure("This saved image location is no longer supported.")
             }
-            "file" -> {
-                val file = uri.path?.let(::File)
-                if (file != null && file.exists() && !file.delete())
-                    throw StorageFailure("This saved image cannot be removed. Check storage access and try again.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: StorageFailure) {
+            throw e
+        } catch (e: Exception) {
+            throw StorageFailure(failureMessage, e)
+        }
+    }
+
+    private data class LegacyFile(val file: File, val device: Long, val inode: Long) {
+        fun unlink(context: Context) {
+            if (filePresence(context, file) == Presence.Absent) return
+            if (readIdentity(file) != this) throw IOException("Saved image location no longer identifies the same file.")
+            deleteFile(context, file)
+        }
+    }
+
+    private fun readIdentity(file: File): LegacyFile {
+        val stat = Os.lstat(file.path)
+        if (!OsConstants.S_ISREG(stat.st_mode))
+            throw IOException("Saved image is not a regular file at the expected location.")
+        return LegacyFile(file.canonicalFile, stat.st_dev, stat.st_ino)
+    }
+
+    private fun legacyDeleteJournal(context: Context, image: SavedImage): AtomicFile {
+        require(image.id.matches(Regex("[a-zA-Z0-9_-]+")))
+        return AtomicFile(File(context.noBackupFilesDir, "saved-image-deletes/${image.id}"))
+    }
+
+    private fun legacyDeleteRecord(context: Context, image: SavedImage): LegacyFile? {
+        val journal = legacyDeleteJournal(context, image)
+        val text = try { journal.readFully().toString(Charsets.UTF_8) } catch (e: FileNotFoundException) {
+            if (journal.baseFile.exists()) throw e
+            return null
+        }
+        val (device, inode, path) = text.split('\n', limit = 3)
+        return LegacyFile(File(path), device.toLong(), inode.toLong())
+    }
+
+    private fun legacyIndexedFile(context: Context, uri: Uri): File? {
+        val cursor = context.contentResolver.query(uri, arrayOf(MediaStore.Images.Media.DATA), null, null, null)
+            ?: throw IOException("Could not check the gallery entry.")
+        return cursor.use {
+            if (!it.moveToFirst()) null
+            else it.getString(0)?.takeIf { path -> path.startsWith("/") }?.let(::File)
+                ?: throw IOException("Gallery entry is missing its file location.")
+        }
+    }
+
+    private fun deleteLegacyContent(context: Context, image: SavedImage, uri: Uri) {
+        val resolver = context.contentResolver
+        val saved = legacyDeleteRecord(context, image)
+        val journal = legacyDeleteJournal(context, image)
+        val indexed = legacyIndexedFile(context, uri)
+        if (indexed == null) {
+            if (providerPresence(context, uri) != Presence.Absent) throw IOException("Gallery entry is not confirmed absent.")
+            saved?.unlink(context)
+        } else {
+            val album = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), ALBUM)
+            val canonical = indexed.canonicalFile
+            if (uri.authority == MediaStore.AUTHORITY && canonical.parentFile != album.canonicalFile)
+                throw IOException("Gallery entry is outside the saved images album.")
+            if (saved != null && saved.file != canonical) throw IOException("Gallery entry changed its file location.")
+            val file = if (filePresence(context, indexed) == Presence.Absent) null else readIdentity(indexed)
+            if (saved != null && file != null && saved != file) throw IOException("Gallery entry changed its backing file.")
+            if (saved == null && file != null) {
+                // Persist authority before calling the provider: it may delete only its index, then
+                // the explicit unlink can fail or the app can stop before retrying.
+                val text = "${file.device}\n${file.inode}\n${file.file.path}"
+                val output = journal.startWrite()
+                try {
+                    output.write(text.toByteArray(Charsets.UTF_8))
+                    journal.finishWrite(output)
+                } catch (e: Exception) {
+                    journal.failWrite(output)
+                    throw e
+                }
+                if (legacyDeleteRecord(context, image) != file) throw IOException("Could not record the saved image location.")
             }
-            else -> throw StorageFailure("This saved image location is no longer supported.")
+            if (resolver.delete(uri, null, null) > 0) {
+                file?.unlink(context)
+            } else if (providerPresence(context, uri) != Presence.Absent ||
+                file != null && filePresence(context, file.file) != Presence.Absent
+            ) throw IOException("Gallery provider did not remove the saved copy.")
+        }
+        journal.delete()
+    }
+
+    private fun deleteFile(context: Context, file: File) {
+        when (filePresence(context, file)) {
+            Presence.Absent -> Unit
+            Presence.Present -> try {
+                Files.delete(file.toPath())
+            } catch (e: NoSuchFileException) {
+                if (filePresence(context, file) != Presence.Absent) throw e
+            }
+            Presence.Unknown -> throw IOException("Saved image file is not accessible.")
         }
     }
 
@@ -205,6 +383,33 @@ internal object SavedImages {
             if (e is ContentFailure || e is StorageFailure) throw e
             throw StorageFailure("Could not write this image to Pictures/$ALBUM.", e)
         }
+    }
+}
+
+internal data class SavedImagePruneResult(val removed: Int, val unchecked: Set<String>)
+
+/** Inspection can only remove stale Room references; it has no gallery deletion operation. */
+internal suspend fun pruneMissingSavedImageReferences(
+    dao: LibraryDao,
+    lookup: (SavedImage) -> SavedImages.Presence,
+): SavedImagePruneResult = withContext(Dispatchers.IO) {
+    savedImageMutation.withLock {
+        var removed = 0
+        val unchecked = mutableSetOf<String>()
+        for (image in dao.savedImages()) {
+            ensureActive()
+            val first = lookup(image)
+            val confirmed = if (first == SavedImages.Presence.Absent) lookup(image) else first
+            when (confirmed) {
+                SavedImages.Presence.Present -> Unit
+                SavedImages.Presence.Absent -> {
+                    dao.removeSavedImage(image.id)
+                    removed++
+                }
+                SavedImages.Presence.Unknown -> unchecked += image.id
+            }
+        }
+        SavedImagePruneResult(removed, unchecked)
     }
 }
 
