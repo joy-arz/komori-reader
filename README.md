@@ -20,9 +20,10 @@ Built with Kotlin and Compose. Native online and offline reading.
 
 <br>
 
-<img src="docs/images/library.png" width="240" alt="Library Collection tab with saved covers, unread counts and language badges">&nbsp;&nbsp;
-<img src="docs/images/discover.png" width="240" alt="Discover with source icons, language badges and cover reading shortcuts">&nbsp;&nbsp;
-<img src="docs/images/settings.png" width="240" alt="Sources settings with website icons, enable switches and drag handles">
+<img src="docs/images/readme-discover.webp" width="180" alt="Discover with source tabs and a grid of manga covers">&nbsp;
+<img src="docs/images/readme-title-details.webp" width="180" alt="Manga title details with reading actions, chapter filters, and chapter list">&nbsp;
+<img src="docs/images/readme-downloads.webp" width="180" alt="Downloads grouped by title, with offline chapter counts and progress bars">&nbsp;
+<img src="docs/images/readme-support.webp" width="180" alt="Komori's in-app Support page with an optional Ko-fi link">
 
 <sub>Screenshots show a configured installation. Fresh installs keep MangaDex and adult catalogs disabled until you enable them.</sub>
 
