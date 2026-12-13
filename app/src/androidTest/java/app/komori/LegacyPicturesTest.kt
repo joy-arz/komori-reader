@@ -1,7 +1,5 @@
 package app.komori
 
-import android.Manifest
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.room.Room
@@ -20,14 +18,8 @@ import org.junit.Test
 @SdkSuppress(minSdkVersion = 26, maxSdkVersion = 28)
 class LegacyPicturesTest {
     @Test fun saveInspectAndExplicitlyDeleteLegacyPicturesCopy() = runBlocking {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val app = instrumentation.targetContext
-        val permission = Manifest.permission.WRITE_EXTERNAL_STORAGE
-        if (app.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
-            instrumentation.uiAutomation.executeShellCommand("pm grant ${app.packageName} $permission")
-                .use { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).readBytes() }
-        }
-        assertFalse("Legacy Pictures permission", SavedImages.needsLegacyPermission(app))
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        assertFalse("Grant legacy Pictures permission before starting instrumentation", SavedImages.needsLegacyPermission(app))
         val db = Room.inMemoryDatabaseBuilder(app, LibraryDatabase::class.java).build()
         val page = File.createTempFile("phase-a-pictures-", ".png", app.cacheDir)
         var saved: app.komori.data.SavedImage? = null
