@@ -115,8 +115,16 @@ class LibraryQueueUxTest {
             compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
             waitView("collection:Saved")
 
+            // Dispose the last-view composition before changing the next launch's default.
+            // A key change alone can retain the old subcomposed header on a busy emulator.
+            compose.runOnUiThread { compose.activity.setContent {} }
+            compose.waitForIdle()
             app.settings.libraryView("library:${first.id}", true)
-            compose.runOnUiThread { screen++ }
+            compose.runOnUiThread {
+                compose.activity.setContent { MaterialTheme(colorScheme = Night, typography = ReaderTypography) {
+                    Surface(Modifier.fillMaxSize().background(Night.background).systemBarsPadding()) { Library(vm) {} }
+                } }
+            }
             compose.waitUntil(5000) { compose.onAllNodes(hasText(first.name) and isSelected()).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(hasText(first.name) and isSelected()).assertIsSelected()
             app.dao.deleteCategory(first.id)

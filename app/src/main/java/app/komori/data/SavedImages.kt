@@ -48,8 +48,8 @@ internal object SavedImages {
 
     fun needsLegacyPermission(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
-            context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
-            PackageManager.PERMISSION_GRANTED
+            (context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED ||
+                context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
 
     /** Blocking, read-only lookup. An inaccessible provider or volume is not evidence of absence. */
     fun presence(context: Context, image: SavedImage): Presence = try {

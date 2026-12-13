@@ -23,6 +23,7 @@ if [[ "${KOMORI_DISPOSABLE_EMULATOR:-0}" == 1 ]]; then
         # the legacy Pictures permission before instrumentation launches it.
         ./gradlew :app:assembleDebug --no-daemon
         adb install -r app/build/outputs/apk/debug/app-debug.apk
+        adb shell pm grant app.komori.reader.debug android.permission.READ_EXTERNAL_STORAGE
         adb shell pm grant app.komori.reader.debug android.permission.WRITE_EXTERNAL_STORAGE
         adb shell am force-stop app.komori.reader.debug
     fi

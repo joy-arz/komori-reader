@@ -4,8 +4,6 @@ package app.komori.ui
 
 import android.Manifest
 import android.app.Activity
-import android.content.pm.PackageManager
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -85,7 +83,8 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
     val savingImage by vm.savingImage.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val storagePermission =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            val granted = !SavedImages.needsLegacyPermission(context)
             val target = pendingPermissionTarget
             pendingPermissionTarget = null
             if (granted && target != null) saveTarget = target
@@ -94,12 +93,9 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
                     "Allow storage access to save images to Pictures/${SavedImages.ALBUM}."
         }
     fun requestImageSave(target: ReaderSaveTarget) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
-            context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
+        if (SavedImages.needsLegacyPermission(context)) {
             pendingPermissionTarget = target
-            storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            storagePermission.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE))
         } else saveTarget = target
     }
     val gapTarget by vm.readerGapTarget.collectAsStateWithLifecycle()
