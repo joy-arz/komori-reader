@@ -46,10 +46,11 @@ class AtsumaruSource(private val key: String, private val client: OkHttpClient,
 
     private suspend fun json(path: String, parameters: Map<String, String> = emptyMap()): JSONObject = withContext(Dispatchers.IO) {
         val url = "$base$path".toHttpUrl().newBuilder().apply { parameters.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
+        AtsumaruBulkDownload.pace(key)
         client.newCall(Request.Builder().url(url).header("Referer", "$base/")
             .tag(SourceRequestContext::class.java, SourceRequestContext(key)).build()).readResponse { response ->
-            if (!response.isSuccessful) throw httpFailure(response, key)
             if (response.header("cf-mitigated") == "challenge") throw SourceVerificationRequired(key)
+            if (!response.isSuccessful) throw httpFailure(response, key)
             val body = response.body?.source() ?: throw IOException("Empty Atsumaru response.")
             if (body.request(8L * 1024 * 1024 + 1)) throw ContentFailure("Atsumaru response exceeds 8 MB.")
             JSONObject(body.readUtf8()).also { if (it.optBoolean("success", true) == false) throw ContentFailure("Atsumaru could not complete this request.") }
@@ -65,6 +66,31 @@ class AtsumaruSource(private val key: String, private val client: OkHttpClient,
         return identifier(path.substringAfterLast('/'))
     }
     private fun quoted(value: String) = "`" + value.replace("`", "\\`") + "`"
+
+    private val restrictedRatings = setOf("Erotica", "Pornographic")
+    private val ratingFilter = restrictedRatings.joinToString(",", prefix = "[", postfix = "]") { quoted(it) }
+    private val catalogFilter = "hidden:!=true && medium:=Comic && " +
+        (if (adult) "(isAdult:=true || mbContentRating:=$ratingFilter)"
+        else "isAdult:=false && mbContentRating:!=$ratingFilter")
+
+    private fun isVisibleComic(o: JSONObject) = !o.optBoolean("hidden") && o.optString("medium", "Comic") == "Comic"
+
+    private fun matchesCatalog(o: JSONObject): Boolean {
+        val flaggedAdult = o.opt("isAdult") as? Boolean ?: return false
+        val restricted = flaggedAdult || o.optString("mbContentRating") in restrictedRatings
+        return restricted == adult && isVisibleComic(o)
+    }
+
+    // The title page omits mbContentRating. Confirm rating-only 18+ titles by exact catalog ID,
+    // rather than accepting every unflagged title under the 18+ namespace.
+    private suspend fun isIndexedInAdultCatalog(native: String): Boolean {
+        val result = json("/collections/manga/documents/search", mapOf(
+            "q" to "*", "query_by" to "title", "per_page" to "1",
+            "filter_by" to "$catalogFilter && id:=${quoted(native)}",
+        ))
+        return result.getJSONArray("hits").objects().map { it.getJSONObject("document") }
+            .any { it.optString("id") == native && matchesCatalog(it) }
+    }
 
     /**
      * Keep absolute CDN URLs intact; relative API paths use the website's published CDN.
@@ -92,7 +118,6 @@ class AtsumaruSource(private val key: String, private val client: OkHttpClient,
     }
     private fun manga(o: JSONObject): Manga {
         val id = identifier(o.getString("id"))
-        if (o.getBoolean("isAdult") != adult || o.optString("medium", "Comic") != "Comic") throw ContentFailure("This title belongs to another Atsumaru catalog.")
         val poster = o.opt("poster")
         val cover = when (poster) { is JSONObject -> poster.optString("image"); is String -> poster; else -> "" }
         val creators = o.optJSONArray("authors")?.let { authors ->
@@ -113,8 +138,7 @@ class AtsumaruSource(private val key: String, private val client: OkHttpClient,
         require(page > 0 && filter.facetPath.isBlank())
         require(filter.language.isEmpty() || filter.language == "en")
         require(filter.tags.all { it.matches(Regex("[0-9]+")) })
-        val clauses = mutableListOf("isAdult:=$adult", "hidden:!=true", "medium:=Comic")
-        if (!adult) clauses += "mbContentRating:!=[`Erotica`,`Pornographic`]"
+        val clauses = mutableListOf(catalogFilter)
         filter.tags.forEach { clauses += "genreIds:=${quoted(it)}" }
         if (filter.category.isNotEmpty()) {
             require(sourceBrowseCategories(key).any { it.id == filter.category })
@@ -136,7 +160,7 @@ class AtsumaruSource(private val key: String, private val client: OkHttpClient,
             "sort_by" to when (filter.sort) { "Title" -> "title:asc"; "Recently added" -> "dateAdded:desc"; "Rating" -> "mbRating:desc"; else -> "views:desc" },
             "filter_by" to clauses.joinToString(" && ")))
         val hits = response.getJSONArray("hits").objects().map { it.getJSONObject("document") }
-        val titles = hits.filter { it.opt("isAdult") is Boolean && it.getBoolean("isAdult") == adult && it.optString("medium", "Comic") == "Comic" }.map(::manga).distinctBy { it.id }
+        val titles = hits.filter(::matchesCatalog).map(::manga).distinctBy { it.id }
         val found = response.optInt("found", -1)
         return BrowsePage(titles, if (found >= 0) page.toLong() * 30 < found else hits.size == 30,
             paginationIds = hits.map { sourceId(key, "/manga/${identifier(it.getString("id"))}") })
@@ -150,15 +174,23 @@ class AtsumaruSource(private val key: String, private val client: OkHttpClient,
         val native = nativeManga(id)
         infoCache[id]?.takeIf { System.nanoTime() - it.at in 0 until 300_000_000_000L }?.let { return@withLock it }
         val page = json("/api/manga/page", mapOf("id" to native)).getJSONObject("mangaPage")
+        if (page.getString("id") != native) throw ContentFailure("Atsumaru returned metadata for a different title.")
+        val matches = matchesCatalog(page) ||
+            (adult && page.opt("isAdult") == false && isVisibleComic(page) && isIndexedInAdultCatalog(native))
+        if (!matches) throw ContentFailure("This title belongs to another Atsumaru catalog.")
         val title = manga(page)
-        if (title.id != id) throw ContentFailure("Atsumaru returned metadata for a different title.")
         Info(title, page.optJSONArray("scanlators")?.objects()?.associate { it.getString("id") to it.getString("name") }.orEmpty(), System.nanoTime())
             .also { infoCache[id] = it }
     }
     suspend fun details(manga: Manga): Manga = info(manga.id).manga
     suspend fun chapters(id: String): List<Chapter> {
         val native = nativeManga(id)
-        val groups = try { info(id).groups } catch (e: ContentFailure) { throw e } catch (_: IOException) { emptyMap() }
+        val groups = try {
+            info(id).groups
+        } catch (e: IOException) {
+            if (e is ContentFailure || AtsumaruBulkDownload.shouldDefer(e)) throw e
+            emptyMap()
+        }
         return json("/api/manga/allChapters", mapOf("mangaId" to native)).getJSONArray("chapters").objects().map { o ->
             val chapterId = sourceId(key, "/read/$native/${identifier(o.getString("id"))}")
             val group = o.optString("scanlationMangaId").takeUnless { it == "null" }.orEmpty()

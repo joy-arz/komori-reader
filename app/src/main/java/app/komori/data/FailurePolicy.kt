@@ -105,7 +105,12 @@ internal fun retryAfterDeadline(header: String?, now: Long = System.currentTimeM
 internal object SourceCooldowns {
     private val deadlines = ConcurrentHashMap<String, Long>()
 
+    fun isAtsumaru(request: Request): Boolean = with(request.url) {
+        isSecureSourceOrigin(this) && host in setOf("atsu.moe", "www.atsu.moe", "cdn.atsu.moe")
+    }
+
     private fun origin(request: Request): String {
+        if (isAtsumaru(request)) return "https://atsu.moe:443"
         val url = request.url
         val host = if (isSecureSourceOrigin(url) && requestSourceForOrigin(url) != null) url.host.removePrefix("www.") else url.host
         return "${url.scheme}://$host:${url.port}"
@@ -134,7 +139,7 @@ internal fun httpFailure(
     val until =
         if (response.code == 429 || response.code == 503)
             retryAfterDeadline(response.header("Retry-After"), now)
-                ?: if (response.code == 429) now + 30_000 else null
+                ?: if (response.code == 429) now + (if (SourceCooldowns.isAtsumaru(response.request)) 120_000 else 30_000) else null
         else null
     if (until != null && until > now) SourceCooldowns.record(response, until)
     return SourceHttpException(

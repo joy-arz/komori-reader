@@ -17,6 +17,10 @@ class AtsumaruSourceTest {
         .put("poster", "posters/cover.png").put("synopsis", "<p>Synopsis</p>")
     private fun page(adult: Boolean = false) = JSONObject().put("mangaPage", title(adult)
         .put("scanlators", JSONArray().put(JSONObject().put("id", "group1").put("name", "Source team"))))
+    private fun searchResults(vararg documents: JSONObject) = JSONObject()
+        .put("hits", JSONArray(documents.map { JSONObject().put("document", it) }))
+        .put("found", documents.size)
+
     @Test fun normalAndAdultQueriesKeepNamespacesAndFiltersSeparate() = runBlocking {
         MockWebServer().use { server ->
             for (adult in listOf(false, true)) {
@@ -31,13 +35,91 @@ class AtsumaruSourceTest {
                 assertEquals("2", request.queryParameter("page"))
                 assertEquals("mbRating:desc", request.queryParameter("sort_by"))
                 val filters = request.queryParameter("filter_by")!!
-                assertTrue(filters.contains("isAdult:=$adult")); assertTrue(filters.contains("medium:=Comic"))
+                assertTrue(filters.contains("hidden:!=true")); assertTrue(filters.contains("medium:=Comic"))
                 assertTrue(filters.contains("genreIds:=`39`")); assertTrue(filters.contains("type:=`Manga`")); assertTrue(filters.contains("status:=`Completed`"))
-                assertEquals(!adult, filters.contains("Pornographic"))
+                val expected = if (adult) "(isAdult:=true || mbContentRating:=[`Erotica`,`Pornographic`])"
+                    else "isAdult:=false && mbContentRating:!=[`Erotica`,`Pornographic`]"
+                assertTrue(filters.contains(expected))
                 assertEquals(key, sourceKey(result.titles.single().id))
                 assertEquals("https://cdn.atsu.moe/static/posters/cover.png", result.titles.single().cover)
                 assertTrue(result.hasMore)
             }
+        }
+    }
+    @Test fun ratingOnlyAdultComicsAppearOnlyInTheAdultCatalog() = runBlocking {
+        MockWebServer().use { server ->
+            val base = server.url("/").toString().trimEnd('/')
+            val hits = searchResults(
+                title().put("id", "safe").put("mbContentRating", "Suggestive"),
+                title(true).put("id", "flagged"),
+                title().put("id", "jxBH").put("mbContentRating", "Erotica"),
+                title().put("id", "rated").put("mbContentRating", "Pornographic"),
+                title(true).put("id", "hidden").put("hidden", true),
+                title(true).put("id", "novel").put("medium", "Novel"),
+            )
+            server.enqueue(MockResponse().setBody(hits.toString()))
+            val regular = AtsumaruSource("atsu", OkHttpClient(), base).browse("", 1, BrowseFilter(), null)
+            assertEquals(listOf(sourceId("atsu", "/manga/safe")), regular.titles.map { it.id })
+
+            server.enqueue(MockResponse().setBody(hits.toString()))
+            val adult = AtsumaruSource("atsuadult", OkHttpClient(), base).browse("", 1, BrowseFilter(), null)
+            assertEquals(listOf("flagged", "jxBH", "rated").map { sourceId("atsuadult", "/manga/$it") }, adult.titles.map { it.id })
+        }
+    }
+    @Test fun ratingOnlyAdultDetailsAndChaptersUseExactCatalogMatch() = runBlocking {
+        MockWebServer().use { server ->
+            val source = AtsumaruSource("atsuadult", OkHttpClient(), server.url("/").toString().trimEnd('/'))
+            val native = "jxBH"
+            val id = sourceId("atsuadult", "/manga/$native")
+            val name = "I Drank the Love Potion Instead of My Husband"
+            val detail = title().put("id", native).put("title", name)
+            val indexed = JSONObject(detail.toString()).put("mbContentRating", "Erotica")
+
+            server.enqueue(MockResponse().setBody(searchResults(indexed).toString()))
+            val result = source.browse(name, 1, BrowseFilter(), null).titles.single()
+            assertEquals(id, result.id)
+            assertEquals(name, server.takeRequest().requestUrl!!.queryParameter("q"))
+
+            server.enqueue(MockResponse().setBody(JSONObject().put("mangaPage", detail).toString()))
+            server.enqueue(MockResponse().setBody(searchResults(indexed).toString()))
+            assertEquals(id, source.details(result).id)
+            assertEquals(native, server.takeRequest().requestUrl!!.queryParameter("id"))
+            val lookup = server.takeRequest().requestUrl!!
+            assertEquals("/collections/manga/documents/search", lookup.encodedPath)
+            assertEquals("*", lookup.queryParameter("q"))
+            assertTrue(lookup.queryParameter("filter_by")!!.endsWith(" && id:=`jxBH`"))
+
+            server.enqueue(MockResponse().setBody(JSONObject().put("chapters",
+                JSONArray().put(JSONObject().put("id", "chapter1").put("number", 1))).toString()))
+            assertEquals(sourceId("atsuadult", "/read/jxBH/chapter1"), source.chapters(id).single().id)
+            assertEquals("/api/manga/allChapters", server.takeRequest().requestUrl!!.encodedPath)
+        }
+    }
+    @Test fun adultDetailsRejectSafeTitlesAndUnrelatedIndexHits() = runBlocking {
+        MockWebServer().use { server ->
+            val source = AtsumaruSource("atsuadult", OkHttpClient(), server.url("/").toString().trimEnd('/'))
+            val id = sourceId("atsuadult", "/manga/book1")
+            server.enqueue(MockResponse().setBody(page().toString()))
+            server.enqueue(MockResponse().setBody(searchResults(
+                title().put("mbContentRating", "Safe"),
+                title(true).put("id", "anotherBook"),
+            ).toString()))
+            try {
+                source.details(Manga(id, "", "", ""))
+                fail("Expected the exact title to require an adult flag or rating")
+            } catch (_: ContentFailure) { }
+        }
+    }
+    @Test fun verificationChallengeOnTitleMetadataStopsChapterRequests() = runBlocking {
+        MockWebServer().use { server ->
+            val source = AtsumaruSource("atsu", OkHttpClient(), server.url("/").toString().trimEnd('/'))
+            server.enqueue(MockResponse().setResponseCode(403).addHeader("cf-mitigated", "challenge"))
+            server.enqueue(MockResponse().setBody("""{"chapters":[]}"""))
+            try {
+                source.chapters(sourceId("atsu", "/manga/book1"))
+                fail("Expected browser verification")
+            } catch (_: SourceVerificationRequired) { }
+            assertEquals(1, server.requestCount)
         }
     }
     @Test fun fullChapterEndpointPreservesAlternatesNumbersGroupsAndManifestOrder() = runBlocking {

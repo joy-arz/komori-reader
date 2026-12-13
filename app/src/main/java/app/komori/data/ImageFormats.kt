@@ -21,7 +21,13 @@ internal fun boundedImageSample(width: Int, height: Int, minimumSample: Int): In
     return sample
 }
 
-internal data class ImageInfo(val width: Int, val height: Int, val mime: String, val animated: Boolean = false) {
+internal data class ImageInfo(
+    val width: Int,
+    val height: Int,
+    val mime: String,
+    val animated: Boolean = false,
+    val softwareAvif: Boolean = false,
+) {
     val canAnimate: Boolean get() = animated && width.toLong() * height <= 4L * 1024 * 1024
 }
 
@@ -43,6 +49,10 @@ internal object ImageFormats {
             }
             return ImageInfo(options.outWidth, options.outHeight, mime, animated)
         }
+        return platformInfo(file) ?: decode { AvifPageDecoder.info(file) }
+    }
+
+    private fun platformInfo(file: File): ImageInfo? {
         if (Build.VERSION.SDK_INT < 28) return null
         return try {
             var result: ImageInfo? = null
@@ -76,6 +86,8 @@ internal object ImageFormats {
         // On API 28+ cropping does not imply that the decoder only works on the crop.
         // Limit the full target size before requesting even a very small slice.
         val boundedSample = boundedImageSample(info.width, info.height, sample)
+        if (info.softwareAvif) return AvifPageDecoder.region(file, rect, boundedSample)
+            ?: throw IOException("Unsupported or damaged image on this device")
         fun crop(width: Int, height: Int): Rect {
             val left = (rect.left / boundedSample).coerceIn(0, width - 1)
             val top = (rect.top / boundedSample).coerceIn(0, height - 1)
@@ -83,15 +95,22 @@ internal object ImageFormats {
                 sampledDimension(rect.bottom, boundedSample).coerceIn(top + 1, height))
         }
         if (Build.VERSION.SDK_INT >= 28) {
-            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, _, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val width = sampledDimension(info.width, boundedSample)
-                val height = sampledDimension(info.height, boundedSample)
-                decoder.setTargetSize(width, height)
-                decoder.crop = crop(width, height)
+            try {
+                return ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val width = sampledDimension(info.width, boundedSample)
+                    val height = sampledDimension(info.height, boundedSample)
+                    decoder.setTargetSize(width, height)
+                    decoder.crop = crop(width, height)
+                }
+            } catch (e: IOException) {
+                return AvifPageDecoder.region(file, rect, boundedSample) ?: throw e
+            } catch (e: IllegalArgumentException) {
+                return AvifPageDecoder.region(file, rect, boundedSample) ?: throw e
             }
         }
         val full = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = boundedSample })
+            ?: return AvifPageDecoder.region(file, rect, boundedSample)
             ?: throw IOException("Unsupported or damaged image on this device")
         val crop = crop(full.width, full.height)
         if (crop.width() == full.width && crop.height() == full.height) return full

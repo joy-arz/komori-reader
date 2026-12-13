@@ -63,6 +63,23 @@ class FailurePolicyTest {
         SourceCooldowns.check(primary, now = 3_000)
     }
 
+    @Test fun atsumaruSharesRateLimitBetweenApiAndImages() {
+        val image = Request.Builder().url("https://cdn.atsu.moe/page.webp").build()
+        val api = Request.Builder().url("https://atsu.moe/api/read/chapter").build()
+        val response = Response.Builder().request(image).protocol(Protocol.HTTP_1_1)
+            .code(429).message("Limited").build()
+        assertEquals(121_000L, httpFailure(response, "atsu", now = 1_000).retryAtMillis)
+        val deferred = assertThrows(SourceHttpException::class.java) {
+            SourceCooldowns.check(api, "atsuadult", now = 2_000)
+        }
+        assertTrue(deferred.deferred)
+        assertEquals(121_000L, deferred.retryAtMillis)
+        SourceCooldowns.check(api.newBuilder().url("https://weebcentral.com/").build(), now = 2_000)
+        SourceCooldowns.check(api, now = 121_000)
+        assertEquals(128_000L, httpFailure(response.newBuilder().header("Retry-After", "7").build(), "atsu", now = 121_000).retryAtMillis)
+        SourceCooldowns.check(api, now = 128_000)
+    }
+
     @Test
     fun permanentFailuresDoNotAutomaticallyRetry() {
         for (error in

@@ -5,6 +5,7 @@ import android.graphics.drawable.Animatable
 import androidx.test.platform.app.InstrumentationRegistry
 import app.komori.data.*
 import app.komori.ui.WebtoonStripCache
+import app.komori.ui.CompatibleBitmapDecoder
 import app.komori.ui.CompatibleRegionDecoder
 import coil.imageLoader
 import coil.request.ImageRequest
@@ -51,6 +52,60 @@ class ImageFormatsTest {
                     assertTrue((result as SuccessResult).drawable is Animatable)
                 }
             } finally { file.delete() }
+        }
+    }
+
+    @Test fun avifOnlyAtsumaruPageTransfersAndRendersInBothReaders() = runBlocking {
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val app = instrument.targetContext
+        // Synthetic: avifenc -y 444 -d 8 --cicp 1/13/6 sample.png sample-444.avif
+        val bytes = instrument.context.assets.open("images/sample-444.avif").use { it.readBytes() }
+        val calls = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val avif = request.url.encodedPath.endsWith(".avif")
+            synchronized(calls) { calls.add(request.url.encodedPath) }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(if (avif) 200 else 404).message("Fixture")
+                .body(if (avif) bytes.toResponseBody() else ByteArray(0).toResponseBody()).build()
+        }.build()
+        val file = File.createTempFile("atsu-avif-", ".img", app.cacheDir)
+        try {
+            Sources(client).transferPage(
+                sourceId("atsuadult", "/read/fixture/chapter1"),
+                "https://cdn.atsu.moe/static/pages/fixture/page.avif",
+                file,
+            )
+            assertEquals(listOf("/static/pages/fixture/page.avif"), calls)
+            val info = requireNotNull(ImageFormats.info(file))
+            assertEquals(32, info.width)
+            assertEquals(64, info.height)
+            assertEquals("image/avif", info.mime)
+            assertTrue(decodableImage(file))
+            val uri = android.net.Uri.fromFile(file)
+            val full = CompatibleBitmapDecoder().decode(app, uri)
+            try {
+                assertEquals(32, full.width)
+                assertEquals(64, full.height)
+                assertTrue(android.graphics.Color.red(full.getPixel(8, 16)) > 200)
+            } finally { full.recycle() }
+            val paged = CompatibleRegionDecoder()
+            try {
+                assertEquals(android.graphics.Point(32, 64), paged.init(app, uri))
+                val tile = paged.decodeRegion(Rect(0, 16, 32, 48), 2)
+                try {
+                    assertEquals(16, tile.width)
+                    assertEquals(16, tile.height)
+                    assertTrue(android.graphics.Color.red(tile.getPixel(8, 8)) > 200)
+                } finally { tile.recycle() }
+            } finally { paged.recycle() }
+            val strip = WebtoonStripCache.load(file, 16, 48, 32, 32)
+            assertEquals(32, strip.width)
+            assertEquals(32, strip.height)
+            assertTrue(android.graphics.Color.red(strip.getPixel(8, 8)) > 200)
+        } finally {
+            file.delete()
+            client.dispatcher.executorService.shutdown()
         }
     }
 

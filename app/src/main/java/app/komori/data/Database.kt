@@ -165,6 +165,12 @@ interface LibraryDao {
     suspend fun queueHead(): Download?
     @Query("SELECT * FROM downloads WHERE state IN ('Queued','Downloading','Retrying','Waiting for storage') ORDER BY CASE WHEN state = 'Downloading' THEN 0 ELSE 1 END, queuePosition, releaseId")
     suspend fun dispatchOrder(): List<Download>
+    @Query("""SELECT EXISTS(SELECT 1 FROM downloads WHERE state = 'Verification required'
+        AND (releaseId GLOB 'atsu:*' OR releaseId GLOB 'atsuadult:*'))""")
+    suspend fun hasAtsumaruDownloadWaitingForVerification(): Boolean
+    @Query("""UPDATE downloads SET state = 'Queued', error = '' WHERE state = 'Verification required'
+        AND (releaseId GLOB 'atsu:*' OR releaseId GLOB 'atsuadult:*')""")
+    suspend fun requeueVerifiedAtsumaruDownloads()
     @Query("SELECT COALESCE(MAX(queuePosition), -1) FROM downloads WHERE state IN ('Queued','Downloading','Retrying','Waiting for storage')")
     suspend fun lastQueuePosition(): Long
     @Query("UPDATE downloads SET queuePosition = :position WHERE releaseId = :id") suspend fun queuePosition(id: String, position: Long)

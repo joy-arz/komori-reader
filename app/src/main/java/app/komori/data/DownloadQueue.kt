@@ -58,9 +58,11 @@ private fun WorkInfo?.isDeferred(row: Download, now: Long, worker: UUID?): Boole
 /** The original chapter requests, including their persisted delays, are the queue's wake-ups. */
 internal suspend fun eligibleDownload(app: KomoriApp, worker: UUID, providerDeadlines: Map<String, Long>): Download? {
     val manager = WorkManager.getInstance(app)
+    val atsumaruNeedsVerification = app.dao.hasAtsumaruDownloadWaitingForVerification()
     return app.dao.dispatchOrder().firstOrNull { row ->
         val now = System.currentTimeMillis()
-        (providerDeadlines[downloadProvider(row.releaseId)] ?: 0L) <= now &&
+        !(atsumaruNeedsVerification && sourceKey(row.releaseId) in atsumaruSources) &&
+            (providerDeadlines[downloadProvider(row.releaseId)] ?: 0L) <= now &&
             !manager.pendingChapter(row.releaseId).isDeferred(row, now, worker)
     }
 }
@@ -108,6 +110,11 @@ internal suspend fun kickAfterChapter(app: KomoriApp, finished: UUID?, attempt: 
     scheduleDownloadQueue(app, finished = finished, attempt = attempt)
 }
 
+internal suspend fun resumeVerifiedAtsumaruDownloads(app: KomoriApp) = queueScheduling.withLock {
+    app.dao.requeueVerifiedAtsumaruDownloads()
+    scheduleDownloadQueue(app)
+}
+
 internal suspend fun scheduleDownloadQueue(
     app: KomoriApp,
     recoverInterrupted: Boolean = false,
@@ -124,12 +131,14 @@ internal suspend fun scheduleDownloadQueue(
         return
     }
     val providerDeadlines = manager.downloadProviderDeadlines()
+    val atsumaruNeedsVerification = app.dao.hasAtsumaruDownloadWaitingForVerification()
     var dispatched = false
     for (row in rows) {
         val work = manager.pendingChapter(row.releaseId)
         val replaced = work != null && manager.reconcileConstraint(row, work, settings)
         val now = System.currentTimeMillis()
-        if (dispatched || work.isDeferred(row, now, null) || (providerDeadlines[downloadProvider(row.releaseId)] ?: 0L) > now) continue
+        if (dispatched || work.isDeferred(row, now, null) || (providerDeadlines[downloadProvider(row.releaseId)] ?: 0L) > now ||
+            atsumaruNeedsVerification && sourceKey(row.releaseId) in atsumaruSources) continue
         // Foreground recovery may restart interrupted ordinary work, but not a
         // backoff or a continuation carrying the previous request's attempts.
         val interrupted = recoverInterrupted && row.state in setOf("Queued", "Downloading") &&
