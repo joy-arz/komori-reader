@@ -1,5 +1,13 @@
 # Komori changelog
 
+## 0.8.34
+
+- Keep saved gallery images and their references when storage cannot be checked. A failed legacy delete no longer makes a later retry delete a replacement image.
+- Protect completed downloads, resumed jobs, and chapters open in the reader from queue cleanup. **Stop** prevents the next bulk-delete batch from starting.
+- Respect enabled sources and device-local consent in Discover, Authors, and edition transfer. Turning a source off stops fresh discovery without removing saved titles or downloaded chapters.
+- Export and restore multiword DemonicScans and WeebCentral genres without changing the backup format. Older app versions may reject backups containing these values.
+- Rotate automatic metadata backups per installation. The new rotation leaves older snapshots alone; keep a separate copy of any legacy snapshots you need if an older app still writes to the same folder.
+
 ## 0.8.33
 
 - Find rating-only adult comics in Atsumaru 18+ without exposing them in the regular catalog or changing the age confirmation.
