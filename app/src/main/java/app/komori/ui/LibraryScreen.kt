@@ -69,7 +69,6 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
     var librarySection by rememberSaveable { mutableStateOf(false) }
     var imagesSection by rememberSaveable { mutableStateOf(false) }
     var initialized by rememberSaveable { mutableStateOf(false) }
-    val libraryTabs = rememberLazyListState()
     val libraryGrid = rememberLazyGridState()
     var collectionName by rememberSaveable { mutableStateOf("Saved") }
     val collection = LibraryCollection.fromRoute("collection:$collectionName")
@@ -98,20 +97,18 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
         if (offline != null) vm.readOffline(offline, immediately, chooseStart = true)
         else vm.open(title, immediately)
     }
-    LaunchedEffect(Unit) {
-        if (!initialized) {
-            val saved = vm.app.settings.flow.first().let { if (it.libraryStart == "last") it.lastLibraryView else it.libraryStart }
-            librarySection = saved.startsWith("library:")
-            if (librarySection) {
-                val id = saved.removePrefix("library:")
-                filters = filters.copy(
-                    category = id.takeIf { it.isNotEmpty() && vm.app.dao.backupCategories().any { row -> row.id == it } },
-                )
-            } else {
-                collectionName = LibraryCollection.fromRoute(saved).label
-            }
-            initialized = true
+    LaunchedEffect(categoriesSnapshot, initialized) {
+        val startupCategories = categoriesSnapshot
+        if (initialized || startupCategories == null) return@LaunchedEffect
+        val saved = vm.app.settings.flow.first().let { if (it.libraryStart == "last") it.lastLibraryView else it.libraryStart }
+        librarySection = saved.startsWith("library:")
+        if (librarySection) {
+            val id = saved.removePrefix("library:")
+            filters = filters.copy(category = id.takeIf { key -> startupCategories.any { it.id == key } })
+        } else {
+            collectionName = LibraryCollection.fromRoute(saved).label
         }
+        initialized = true
     }
     val persistedLibrarySelection = filters.category.orEmpty()
     val route = if (librarySection) "library:$persistedLibrarySelection" else "collection:${collection.label}"
@@ -226,6 +223,7 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val selectedIndex = categoryNames.indexOfFirst { it.id == persistedLibrarySelection }
+            val libraryTabs = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex.coerceAtLeast(0))
             LaunchedEffect(persistedLibrarySelection, selectedIndex) {
                 // Wait for the new row's first layout before revealing the restored tab.
                 if (selectedIndex >= 0) libraryTabs.scrollToItem(selectedIndex)

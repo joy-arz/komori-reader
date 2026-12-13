@@ -92,6 +92,7 @@ class LibraryQueueUxTest {
             compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isEmpty() }
             compose.onNodeWithText("Collection").performClick()
             compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
+            waitView("collection:Saved")
 
             app.dao.putMembership(CategoryMembership(book.id, second.id))
             compose.onNodeWithText("Libraries", useUnmergedTree = true).performClick()
@@ -110,6 +111,9 @@ class LibraryQueueUxTest {
             compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
             waitView("library:${second.id}")
             unmountLibrary()
+            val lastLaunch = app.settings.flow.first()
+            assertEquals("last", lastLaunch.libraryStart)
+            assertEquals("library:${second.id}", lastLaunch.lastLibraryView)
             mountLibrary()
             compose.waitUntil(5000) {
                 compose.onAllNodes(hasText(second.name) and isSelected()).fetchSemanticsNodes().isNotEmpty() &&
@@ -130,10 +134,14 @@ class LibraryQueueUxTest {
             compose.onAllNodesWithText(first.name).assertCountEquals(0)
             compose.onNode(hasText(second.name) and isSelected()).assertDoesNotExist()
             screenshot("komori-library-tabs")
-        } catch (e: AssertionError) {
-            val stored = app.settings.flow.first()
-            throw AssertionError("Library launch settings: start=${stored.libraryStart}, last=${stored.lastLibraryView}\n" +
-                compose.onRoot().printToString(), e)
+        } catch (e: ComposeTimeoutException) {
+            val diagnostic = runCatching {
+                val stored = app.settings.flow.first()
+                "Library launch settings: start=${stored.libraryStart}, last=${stored.lastLibraryView}\n" +
+                    "Categories: ${app.dao.backupCategories().map { it.id }}\n" +
+                    compose.onAllNodes(isRoot(), useUnmergedTree = true).printToString()
+            }.getOrElse { "Could not capture Library timeout diagnostics: $it" }
+            throw AssertionError(diagnostic, e)
         } finally {
             compose.runOnUiThread { vm.viewModelScope.cancel(); compose.activity.setContent {} }
             app.settings.libraryView(previous.libraryStart, true); app.settings.libraryView(previous.lastLibraryView)
