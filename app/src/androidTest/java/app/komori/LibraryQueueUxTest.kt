@@ -42,13 +42,17 @@ class LibraryQueueUxTest {
         compose.waitForIdle()
         app.settings.libraryView("last", true); app.settings.libraryView("collection:Saved")
         lateinit var vm: ReaderViewModel
-        var screen by mutableIntStateOf(0)
-        compose.runOnUiThread {
-            vm = ReaderViewModel(app)
+        fun mountLibrary() = compose.runOnUiThread {
             compose.activity.setContent { MaterialTheme(colorScheme = Night, typography = ReaderTypography) {
-                Surface(Modifier.fillMaxSize().background(Night.background).systemBarsPadding()) { key(screen) { Library(vm) {} } }
+                Surface(Modifier.fillMaxSize().background(Night.background).systemBarsPadding()) { Library(vm) {} }
             } }
         }
+        fun unmountLibrary() {
+            compose.runOnUiThread { compose.activity.setContent {} }
+            compose.waitForIdle()
+        }
+        compose.runOnUiThread { vm = ReaderViewModel(app) }
+        mountLibrary()
         fun waitView(value: String) { compose.waitUntil(5000) { runBlocking { app.settings.flow.first().lastLibraryView == value } } }
         try {
             compose.waitUntil(5000) { compose.onAllNodes(hasText("Collection") and isSelected()).fetchSemanticsNodes().isNotEmpty() }
@@ -105,7 +109,8 @@ class LibraryQueueUxTest {
             compose.onNodeWithText("Apply").performClick()
             compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
             waitView("library:${second.id}")
-            compose.runOnUiThread { screen++ }
+            unmountLibrary()
+            mountLibrary()
             compose.waitUntil(5000) {
                 compose.onAllNodes(hasText(second.name) and isSelected()).fetchSemanticsNodes().isNotEmpty() &&
                     compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty()
@@ -115,16 +120,9 @@ class LibraryQueueUxTest {
             compose.waitUntil(5000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
             waitView("collection:Saved")
 
-            // Dispose the last-view composition before changing the next launch's default.
-            // A key change alone can retain the old subcomposed header on a busy emulator.
-            compose.runOnUiThread { compose.activity.setContent {} }
-            compose.waitForIdle()
+            unmountLibrary()
             app.settings.libraryView("library:${first.id}", true)
-            compose.runOnUiThread {
-                compose.activity.setContent { MaterialTheme(colorScheme = Night, typography = ReaderTypography) {
-                    Surface(Modifier.fillMaxSize().background(Night.background).systemBarsPadding()) { Library(vm) {} }
-                } }
-            }
+            mountLibrary()
             compose.waitUntil(5000) { compose.onAllNodes(hasText(first.name) and isSelected()).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(hasText(first.name) and isSelected()).assertIsSelected()
             app.dao.deleteCategory(first.id)
@@ -132,6 +130,10 @@ class LibraryQueueUxTest {
             compose.onAllNodesWithText(first.name).assertCountEquals(0)
             compose.onNode(hasText(second.name) and isSelected()).assertDoesNotExist()
             screenshot("komori-library-tabs")
+        } catch (e: Exception) {
+            val stored = app.settings.flow.first()
+            throw AssertionError("Library launch settings: start=${stored.libraryStart}, last=${stored.lastLibraryView}\n" +
+                compose.onRoot().printToString(), e)
         } finally {
             compose.runOnUiThread { vm.viewModelScope.cancel(); compose.activity.setContent {} }
             app.settings.libraryView(previous.libraryStart, true); app.settings.libraryView(previous.lastLibraryView)
