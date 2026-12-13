@@ -130,7 +130,7 @@ class LibraryQueueUxTest {
             compose.onAllNodesWithText(first.name).assertCountEquals(0)
             compose.onNode(hasText(second.name) and isSelected()).assertDoesNotExist()
             screenshot("komori-library-tabs")
-        } catch (e: Exception) {
+        } catch (e: AssertionError) {
             val stored = app.settings.flow.first()
             throw AssertionError("Library launch settings: start=${stored.libraryStart}, last=${stored.lastLibraryView}\n" +
                 compose.onRoot().printToString(), e)

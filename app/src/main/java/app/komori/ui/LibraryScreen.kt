@@ -77,8 +77,8 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
     var showLibraryFilters by remember { mutableStateOf(false) }
     var manageLibraries by remember { mutableStateOf(false) }
     if (manageLibraries) CategoryManagerDialog(vm) { manageLibraries = false }
-    LaunchedEffect(categoriesSnapshot, filters.category) {
-        if (categoriesSnapshot != null && filters.category != null && categoryNames.none { it.id == filters.category }) {
+    LaunchedEffect(initialized, categoriesSnapshot, filters.category) {
+        if (initialized && categoriesSnapshot != null && filters.category != null && categoryNames.none { it.id == filters.category }) {
             filters = filters.copy(category = null)
         }
     }
@@ -227,9 +227,8 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
         ) {
             val selectedIndex = categoryNames.indexOfFirst { it.id == persistedLibrarySelection }
             LaunchedEffect(persistedLibrarySelection, selectedIndex) {
-                // This row is subcomposed by LibraryFrame. Request the restored position
-                // here, against the row's current items rather than its previous layout.
-                if (selectedIndex >= 0) libraryTabs.requestScrollToItem(selectedIndex)
+                // Wait for the new row's first layout before revealing the restored tab.
+                if (selectedIndex >= 0) libraryTabs.scrollToItem(selectedIndex)
             }
             LazyRow(
                 Modifier.weight(1f).selectableGroup(),
