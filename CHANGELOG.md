@@ -1,6 +1,6 @@
 # Komori changelog
 
-## 0.8.32
+## 0.8.33
 
 - Find rating-only adult comics in Atsumaru 18+ without exposing them in the regular catalog or changing the age confirmation.
 - Read AVIF pages that Android's built-in decoder cannot open, including pages in Atsumaru that have no WebP alternative.

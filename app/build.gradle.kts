@@ -12,7 +12,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = providers.environmentVariable("VERSION_CODE").orNull?.toInt() ?: 156
-        versionName = providers.environmentVariable("VERSION_NAME").orNull ?: "0.8.32"
+        versionName = providers.environmentVariable("VERSION_NAME").orNull ?: "0.8.33"
         testInstrumentationRunner = "app.komori.KomoriTestRunner"
     }
     signingConfigs {

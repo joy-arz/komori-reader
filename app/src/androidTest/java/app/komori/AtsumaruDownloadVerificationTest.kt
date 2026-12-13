@@ -13,7 +13,8 @@ import org.junit.Test
 
 class AtsumaruDownloadVerificationTest {
     @Test fun verifiedProviderRequeuesOnlyItsBlockedRowsAndKeepsProgressAndRank() = runBlocking {
-        Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), LibraryDatabase::class.java).build().use { db ->
+        val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), LibraryDatabase::class.java).build()
+        try {
             val dao = db.dao()
             fun download(source: String, rank: Long, state: String): Download {
                 val manga = sourceId(source, "/manga/book$rank")
@@ -35,6 +36,8 @@ class AtsumaruDownloadVerificationTest {
             assertEquals(listOf(regular, adult).map { it.copy(state = "Queued", error = "") }, dao.orderedQueue())
             assertEquals(other, dao.download(other.releaseId))
             assertEquals(paused, dao.download(paused.releaseId))
+        } finally {
+            db.close()
         }
     }
 }
