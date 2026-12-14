@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -40,6 +42,157 @@ class StreamingReaderPositionTest {
     }
 
     @Test fun delayedShortPageDoesNotSkipIntoFollowingPages() = delayedShortPage(1)
+
+    @Test fun webtoonIncludesTheThirdManifestPageDespiteAShorterFeed() = webtoonInventory(2, 3, 0)
+
+    @Test fun webtoonDoesNotInventAThirdPageWhenPrefetchIsEnabled() = webtoonInventory(3, 2, 2)
+
+    private fun webtoonInventory(feedCount: Int, actualCount: Int, preload: Int) = runBlocking<Unit> {
+        val app = compose.activity.application as KomoriApp
+        val id = "webtoon-inventory-${UUID.randomUUID()}"
+        val book = Manga("$id-title", "Manifest fixture", "", "")
+        val chapter = Release(id, book.id, "1", null, "", "en", emptyList(), "", feedCount)
+        val prior = app.settings.flow.first()
+        val png = image(850)
+        val requestedImages = java.util.concurrent.ConcurrentLinkedQueue<Int>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val body = when {
+                request.url.encodedPath == "/at-home/server/$id" -> {
+                    val files = (0 until actualCount).joinToString(",") { "\"$it.png\"" }
+                    """{"baseUrl":"https://fixture.invalid","chapter":{"hash":"$id","data":[$files],"dataSaver":[$files]}}""".toResponseBody()
+                }
+                request.url.host == "fixture.invalid" -> {
+                    val page = request.url.pathSegments.last().substringBefore('.').toInt()
+                    check(page in 0 until actualCount)
+                    requestedImages.add(page)
+                    png.toResponseBody()
+                }
+                else -> error("Unexpected fixture request: ${request.url}")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("Fixture").body(body).build()
+        }.build()
+        app.settings.number("preloadPages", preload)
+        app.settings.set("resume", true)
+        app.settings.set("continuousChapters", false)
+        app.settings.set("saver", true)
+        val vm = withContext(Dispatchers.Main) { ReaderViewModel(app, Sources(client, client), online = { true }) }
+        val cached = File(app.cacheDir, "reader/$id-1-true.img")
+        fun awaitStage(stage: String, timeout: Long, details: () -> String = { "" }, condition: () -> Boolean) {
+            try {
+                compose.waitUntil(timeout, condition)
+            } catch (failure: ComposeTimeoutException) {
+                throw AssertionError(
+                    "$stage ($feedCount→$actualCount, preload=$preload): " +
+                        "ready=${vm.readerReady.value}, count=${vm.pageCount.value}, page=${vm.readerPage.value}, " +
+                        "error=${vm.readerError.value}, image requests=${requestedImages.toList()}. ${details()}",
+                    failure,
+                )
+            }
+        }
+        try {
+            cached.parentFile!!.mkdirs()
+            cached.writeBytes(png)
+            app.dao.putManga(book)
+            app.dao.putProgress(Progress(id, book.id, chapter.key, page = 1, scroll = .15f))
+            awaitStage("Fixture settings did not settle", 5000, details = {
+                vm.settings.value.let { "saver=${it.saver}, preload=${it.preloadPages}, resume=${it.resume}, continuous=${it.continuousChapters}" }
+            }) {
+                vm.settings.value.let { it.saver && it.preloadPages == preload && it.resume && !it.continuousChapters }
+            }
+            compose.runOnUiThread {
+                vm.selected.value = book
+                vm.chapters.value = listOf(chapter)
+                vm.read(chapter, requestedPage = if (actualCount < feedCount) 2 else 1)
+            }
+            awaitStage("Reader inventory did not resolve", 5000) { vm.readerReady.value || vm.readerError.value != null }
+            assertNull("Reader inventory failed", vm.readerError.value)
+            assertEquals(actualCount, vm.pageCount.value)
+            assertEquals(1, vm.readerPage.value)
+            val list = LazyListState(firstVisibleItemIndex = vm.readerPage.value + 1)
+            val resolved = requireNotNull(vm.reader.value)
+            val activity = compose.activity
+            val compositionCommitted = java.util.concurrent.atomic.AtomicBoolean()
+            val viewportSize = java.util.concurrent.atomic.AtomicReference("not measured")
+            fun startupDetails(): String {
+                var window = ""
+                compose.runOnUiThread {
+                    val decor = activity.window.decorView
+                    window = "activity=${activity.lifecycle.currentState}, " +
+                        "attached=${decor.isAttachedToWindow}, focused=${decor.hasWindowFocus()}, " +
+                        "shown=${decor.isShown}, decor=${decor.width}x${decor.height}"
+                }
+                return "compositionCommitted=${compositionCommitted.get()}, container=${viewportSize.get()}, $window"
+            }
+            fun layoutDetails(): String = list.layoutInfo.let { layout ->
+                "items=${layout.totalItemsCount}, viewport=${layout.viewportStartOffset}..${layout.viewportEndOffset}, " +
+                    "visible=${layout.visibleItemsInfo.joinToString { "${it.index}:${it.offset}+${it.size}" }}"
+            }
+            compose.runOnUiThread { activity.setContent { MaterialTheme {
+                SideEffect { compositionCommitted.set(true) }
+                Box(Modifier.width(300.dp).height(400.dp).onSizeChanged { viewportSize.set("${it.width}x${it.height}") }) {
+                    WebtoonReader(vm, resolved, state = list)
+                }
+            } } }
+            val anchorKey = "$id|1|0"
+            awaitStage("Cached anchor did not restore in the resolved window", 10000, {
+                "${layoutDetails()}, ${startupDetails()}"
+            }) {
+                list.layoutInfo.totalItemsCount == actualCount + 2 &&
+                    list.layoutInfo.visibleItemsInfo.firstOrNull()?.let { it.key == anchorKey && it.offset < 0 } == true
+            }
+            assertFalse(requireNotNull(app.dao.progress(id)).completed)
+            assertFalse("The first visible page was cached", 1 in requestedImages)
+            if (actualCount == 3) {
+                compose.runOnIdle { list.requestScrollToItem(2, (250 * compose.activity.resources.displayMetrics.density).toInt()) }
+                awaitStage("Penultimate page did not stay visible", 5000, ::layoutDetails) {
+                    list.firstVisibleItemIndex == 2 && list.firstVisibleItemScrollOffset > 0
+                }
+                assertFalse("The provisional final page is not completion", requireNotNull(app.dao.progress(id)).completed)
+            }
+            val completed = async(Dispatchers.IO) {
+                app.dao.observeProgressForManga(book.id).first { rows -> rows.any { it.releaseId == id && it.completed } }
+            }
+            try {
+                val finalStrip = compose.onAllNodesWithContentDescription("${resolved.label}, page $actualCount, part 1 of 1")
+                val layoutDeadline = android.os.SystemClock.elapsedRealtime() + 10000
+                fun remainingLayoutTime() = (layoutDeadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(1)
+                // Open the final page first. Scrolling to the footer while a short placeholder
+                // is still measured can leave the bottom of the decoded image below the viewport.
+                compose.runOnIdle { list.requestScrollToItem(actualCount) }
+                awaitStage("Final strip did not decode", remainingLayoutTime(), ::layoutDetails) {
+                    finalStrip.fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.runOnIdle { list.requestScrollToItem(actualCount + 1) }
+                awaitStage("Decoded final strip did not reach the viewport end", remainingLayoutTime(), ::layoutDetails) {
+                    val layout = list.layoutInfo
+                    layout.visibleItemsInfo.any {
+                        val end = it.offset + it.size
+                        it.key == "$id|${actualCount - 1}|0" && end > layout.viewportStartOffset && end <= layout.viewportEndOffset
+                    } && finalStrip.fetchSemanticsNodes().isNotEmpty()
+                }
+                awaitStage("Final strip did not persist completion", 5000, ::layoutDetails) { completed.isCompleted }
+                completed.await()
+            } finally {
+                completed.cancelAndJoin()
+            }
+            assertEquals(actualCount + 2, list.layoutInfo.totalItemsCount)
+        } finally {
+            compose.runOnUiThread { compose.activity.setContent {}; vm.closeReader() }
+            vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+            app.settings.number("preloadPages", prior.preloadPages)
+            app.settings.set("resume", prior.resume)
+            app.settings.set("continuousChapters", prior.continuousChapters)
+            app.settings.set("saver", prior.saver)
+            for (page in 0..2) for (saver in listOf(false, true)) File(app.cacheDir, "reader/$id-$page-$saver.img").delete()
+            for (table in listOf("progress", "shelf", "manga")) {
+                val column = if (table == "manga") "id" else "mangaId"
+                app.database.openHelper.writableDatabase.execSQL("DELETE FROM $table WHERE $column = ?", arrayOf(book.id))
+            }
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+    }
 
     @Test fun tallAnimationRestoresWithinItsSingleOfflineItem() = runBlocking<Unit> {
         val instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
