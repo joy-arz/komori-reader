@@ -16,11 +16,13 @@ internal class ReaderProgressStore(
     private var lastWrite = 0L
 
     suspend fun completeWithoutMovingCheckpoint(chapter: Release) = mutation.withLock {
-        val previous = dao.progress(chapter.id)
-        if (previous?.completed != true) dao.putProgress(
-            previous?.copy(completed = true)
-                ?: Progress(chapter.id, chapter.mangaId, chapter.key, chapter.pages - 1, completed = true)
-        )
+        database.withTransaction {
+            val previous = dao.progress(chapter.id)
+            if (previous?.completed != true) dao.putProgress(
+                previous?.copy(completed = true)
+                    ?: Progress(chapter.id, chapter.mangaId, chapter.key, chapter.pages - 1, completed = true)
+            )
+        }
     }
 
     suspend fun save(

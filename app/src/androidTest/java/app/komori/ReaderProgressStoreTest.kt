@@ -45,6 +45,7 @@ class ReaderProgressStoreTest {
             assertEquals(.75f, oldProgress.scroll, 0f)
             assertEquals(current.id, database.dao().shelf(current.mangaId)?.lastRelease)
             store.completeWithoutMovingCheckpoint(outgoing)
+            store.completeWithoutMovingCheckpoint(outgoing)
             assertEquals(oldProgress.copy(completed = true), database.dao().progress(outgoing.id))
             assertEquals(current.id, database.dao().shelf(current.mangaId)?.lastRelease)
         } finally { database.close() }

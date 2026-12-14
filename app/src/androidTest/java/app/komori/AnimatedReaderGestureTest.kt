@@ -8,10 +8,14 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
@@ -68,6 +72,52 @@ class AnimatedReaderGestureTest {
             compose.onAllNodesWithText("Retrying this page", substring = true).assertCountEquals(0)
             assertFalse("A final page file and valid image header are not completion",
                 checkNotNull(application.dao.progress(id)).completed)
+            val model = requireNotNull(vm)
+            withContext(kotlinx.coroutines.Dispatchers.Main) { model.finishChapter() }.join()
+            assertFalse("Advancing after a failed final decode must not complete the chapter",
+                checkNotNull(application.dao.progress(id)).completed)
+            assertTrue(app.komori.data.DownloadMaintenance(application).previewRead().chapters.none { it.releaseId == id })
+            compose.runOnUiThread { model.read(chapter) }
+            compose.waitUntil(5000) { model.readerError.value?.contains("animation") == true }
+            compose.onNodeWithText("Skip without marking read").performClick()
+            compose.waitUntil(5000) { model.reader.value == null }
+            assertFalse(requireNotNull(application.dao.progress(id)).completed)
+            compose.runOnUiThread { model.read(chapter) }
+            compose.waitUntil(5000) { model.readerError.value?.contains("animation") == true }
+            compose.runOnUiThread {
+                val activity = compose.activity
+                activity.volumeNavigation = model::navigateReader
+                try {
+                    assertTrue(activity.window.callback.dispatchKeyEvent(android.view.KeyEvent(
+                        android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_VOLUME_DOWN,
+                    )))
+                } finally { activity.volumeNavigation = null }
+            }
+            compose.waitUntil(5000) { model.reader.value == null }
+            assertFalse(requireNotNull(application.dao.progress(id)).completed)
+            assertTrue(DownloadMaintenance(application).previewRead().chapters.none { it.releaseId == id })
+            val next = chapter.copy(id = "$id-next", number = "2", pages = 2)
+            compose.runOnUiThread {
+                model.chapters.value = listOf(chapter, next)
+                model.read(chapter)
+                compose.activity.setContent {
+                    val current by model.reader.collectAsState()
+                    MaterialTheme { current?.let { app.komori.ui.ReaderScreen(model, it) } }
+                }
+            }
+            compose.waitUntil(5000) { model.readerError.value?.contains("animation") == true }
+            val show = compose.onNodeWithContentDescription("Reading area").fetchSemanticsNode()
+                .config[SemanticsActions.CustomActions].single { it.label == "Show reader controls" }
+            compose.runOnIdle { assertTrue(show.action()) }
+            compose.onNodeWithText("Next chapter").performClick()
+            compose.waitUntil(5000) { model.reader.value?.id == next.id && model.readerReady.value }
+            assertFalse(requireNotNull(application.dao.progress(id)).completed)
+            assertTrue(DownloadMaintenance(application).previewRead().chapters.none { it.releaseId == id })
+            withContext(kotlinx.coroutines.Dispatchers.Main) { model.batchChapters(listOf(chapter), true) }.join()
+            assertTrue(DownloadMaintenance(application).previewRead().chapters.any { it.releaseId == id })
+            withContext(kotlinx.coroutines.Dispatchers.Main) { model.batchChapters(listOf(chapter), false) }.join()
+            compose.runOnUiThread { model.read(chapter) }
+            compose.waitUntil(5000) { model.readerError.value?.contains("animation") == true }
             val completed = async(kotlinx.coroutines.Dispatchers.IO) {
                 application.dao.observeProgressForManga(chapter.mangaId).first { rows ->
                     rows.any { it.releaseId == id && it.completed }
@@ -78,6 +128,7 @@ class AnimatedReaderGestureTest {
                 compose.onNodeWithText("Retry").performClick()
                 compose.waitUntil(5000) { completed.isCompleted }
                 completed.await()
+                assertTrue(DownloadMaintenance(application).previewRead().chapters.any { it.releaseId == id })
             } finally { completed.cancel() }
         } finally {
             compose.runOnUiThread {
