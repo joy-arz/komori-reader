@@ -8,6 +8,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ManhwaSourceTest {
+    @Test fun unindexedReaderDoesNotInferPageNumbersFromFilenames() {
+        for ((key, attrs) in listOf("manhwa18" to "id='chapter-content'", "manhwa18cc" to "class='read-content'")) {
+            val source = ManhwaSource(key, "https://source.example", MangaDex.client())
+            val doc = Jsoup.parse("""
+                <img src='https://ads.example/ad.jpg'>
+                <div $attrs>
+                    <img data-src='https://cdn.example/3.jpg'>
+                    <img data-src='https://cdn.example/1.jpg'>
+                    <img data-src='https://cdn.example/1.jpg'>
+                </div>
+            """)
+            assertEquals(listOf("https://cdn.example/3.jpg", "https://cdn.example/1.jpg"), source.parsePages(doc))
+        }
+    }
+
     private fun comCard(slug: String = "fixture") = """<div class='thumb-item-flow'><div class='lazy-bg' data-bg='https://cdn.example/cover.jpg'></div><h4 class='series-title'><a href='/manga/$slug'>Fixture $slug</a></h4></div>"""
     private fun ccCard(slug: String = "fixture") = """<div class='page-item-detail'><h3><a href='/webtoon/$slug'>Fixture $slug</a></h3><img src='/placeholder.gif' data-src='https://cdn.example/cover.jpg'></div>"""
 

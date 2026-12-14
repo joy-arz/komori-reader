@@ -35,13 +35,70 @@ class ScanlationSourceTest {
         }
     }
     @Test fun readerSelectorsExcludeAdsAndKeepOrderAndSignedUrls() {
-        for ((key, attribute) in listOf("asura" to "data-page-index='0'", "hive" to "data-reader-page-image='true'")) {
+        for (key in scanlationSources) {
             val source = ScanlationSource(key, "https://source.example", MangaDex.client())
+            fun attribute(index: Int) = if (key == "asura") "data-page-index='$index'" else "data-reader-page-image='true'"
             val pages = source.parsePages(Jsoup.parse("""<img src='https://ads.example/a.webp'>
-                <img $attribute src='https://cdn.example/1.webp?v=2'><img $attribute src='https://cdn.example/2.webp'>
-                <img $attribute src='https://cdn.example/2.webp'>"""))
+                <img ${attribute(0)} src='https://cdn.example/1.webp?v=2'><img ${attribute(1)} src='https://cdn.example/2.webp'>
+                <img ${attribute(1)} src='https://cdn.example/2.webp'>"""))
             assertEquals(listOf("https://cdn.example/1.webp?v=2", "https://cdn.example/2.webp"), pages)
         }
+    }
+    @Test fun asuraRejectsAnIndexedPageWithoutAnImage() {
+        val source = ScanlationSource("asura", "https://source.example", MangaDex.client())
+        val doc = Jsoup.parse("""
+            <img data-page-index='0' src='https://cdn.example/first.webp'>
+            <img data-page-index='1' src='data:image/gif;base64,placeholder'>
+            <img data-page-index='2' src='https://cdn.example/last.webp'>
+        """)
+        assertThrows(ContentFailure::class.java) { source.parsePages(doc) }
+    }
+    @Test fun asuraGroupsVariantsByIndexAndKeepsRepeatedImagesAtDifferentIndices() {
+        val source = ScanlationSource("asura", "https://source.example", MangaDex.client())
+        val doc = Jsoup.parse("""
+            <img data-page-index='2' src='https://cdn.example/same.webp?sig=abc'>
+            <img data-page-index='0' src='https://cdn.example/same.webp?sig=abc'>
+            <img data-page-index='1' src=''>
+            <img data-page-index='1' src='https://cdn.example/middle.webp'>
+            <img data-page-index='1' src='https://cdn.example/middle-mobile.webp'>
+        """, "https://source.example/chapter")
+        assertEquals(
+            listOf("https://cdn.example/same.webp?sig=abc", "https://cdn.example/middle.webp", "https://cdn.example/same.webp?sig=abc"),
+            source.parsePages(doc),
+        )
+    }
+    @Test fun asuraRejectsMissingAndMalformedIndices() {
+        val source = ScanlationSource("asura", "https://source.example", MangaDex.client())
+        for (indices in listOf(listOf("0", "2"), listOf("1", "2"), listOf("0", "bad"), listOf("0", "-1"))) {
+            val doc = Jsoup.parse(indices.joinToString("") { "<img data-page-index='$it' src='https://cdn.example/page.webp'>" })
+            assertThrows(indices.toString(), ContentFailure::class.java) { source.parsePages(doc) }
+        }
+    }
+    @Test fun asuraResolvesResponsiveUrlsForTheirOwnSlots() {
+        val source = ScanlationSource("asura", "https://source.example", MangaDex.client())
+        val doc = Jsoup.parse("""
+            <img data-page-index='0' src='https://cdn.example/same.webp'>
+            <picture>
+                <source srcset='http://cdn.example/insecure.webp 1x, /images/wide.webp?sig=a%2Cb 2x'>
+                <img data-page-index='1' src=''>
+            </picture>
+            <img data-page-index='2' srcset='data:image/png;base64,abc 1x, https://cdn.example/same.webp 2x'>
+            <picture><source srcset='https://ads.example/extra.webp'><img src=''></picture>
+        """, "https://source.example/chapter")
+        assertEquals(
+            listOf("https://cdn.example/same.webp", "https://source.example/images/wide.webp?sig=a%2Cb", "https://cdn.example/same.webp"),
+            source.parsePages(doc),
+        )
+    }
+    @Test fun asuraDoesNotBorrowUnrelatedOrNonHttpsResponsiveUrls() {
+        val source = ScanlationSource("asura", "https://source.example", MangaDex.client())
+        val doc = Jsoup.parse("""
+            <img data-page-index='0' src='https://cdn.example/first.webp'>
+            <img data-page-index='1' srcset='data:image/png;base64,abc 1x, http://cdn.example/insecure.webp 2x'>
+            <picture><source srcset='https://ads.example/extra.webp'><img src=''></picture>
+            <img data-page-index='2' src='https://cdn.example/last.webp'>
+        """, "https://source.example/chapter")
+        assertThrows(ContentFailure::class.java) { source.parsePages(doc) }
     }
     @Test fun hiveUsesAllSsrChaptersIncludingUnrenderedRowsAndLockedState() {
         val source = ScanlationSource("hive", "https://hivetoons.org", MangaDex.client())
