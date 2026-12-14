@@ -35,6 +35,127 @@ import org.junit.Test
 class ReaderPageInventoryTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @Test fun pendingJumpDoesNotSaveTheOutgoingPage() = runBlocking<Unit> {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as KomoriApp
+        val title = "pending-${UUID.randomUUID()}"
+        val a = Release("$title-a", title, "1", null, "", "en", emptyList(), "", 40, local = true)
+        val b = a.copy(id = "$title-b", number = "2", pages = 12, local = false)
+        val db = Room.inMemoryDatabaseBuilder(app, LibraryDatabase::class.java).build()
+        val entered = CountDownLatch(1)
+        val deliver = CountDownLatch(1)
+        val state = SavedStateHandle()
+        val calls = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            if (request.url.host == "fixture.invalid") {
+                return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(404).message("Fixture does not render images").body("".toResponseBody()).build()
+            }
+            check(request.url.encodedPath == "/at-home/server/${b.id}")
+            val attempt = calls.incrementAndGet()
+            if (attempt == 1) {
+                entered.countDown()
+                check(deliver.await(10, TimeUnit.SECONDS))
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(if (attempt in 2..4) 404 else 200).message("Fixture")
+                .body("""{"baseUrl":"https://fixture.invalid","chapter":{"hash":"fixture","data":["1.png","2.png"],"dataSaver":["1.png","2.png"]}}""".toResponseBody()).build()
+        }.build()
+        val vm = withContext(Dispatchers.Main) {
+            ReaderViewModel(app, null, state, Sources(client, client), database = db, online = { true })
+        }
+        var recreated: ReaderViewModel? = null
+        try {
+            val book = Manga(title, "Fixture", "", "")
+            db.dao().putManga(book)
+            db.dao().putChapters(listOf(Chapter(b.id, title, """{"id":"${b.id}","attributes":{"chapter":"2","pages":12,"translatedLanguage":"en"},"relationships":[{"type":"manga","id":"$title"}]}""")))
+            db.dao().putProgress(Progress(b.id, title, b.key, page = 0))
+            compose.runOnUiThread {
+                vm.selected.value = book
+                vm.read(a, requestedPage = 39)
+            }
+            compose.waitUntil(5000) { vm.readerReady.value && vm.readerPage.value == 39 }
+            val snapshot = withContext(Dispatchers.Main) {
+                vm.jumpTo(b, 11)
+                requireNotNull(state.get<String>("navigation"))
+            }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val pending = requireNotNull(NavigationState.decode(snapshot))
+            assertEquals(b.id, pending.reader)
+            assertEquals("Pending page 12 must not inherit the outgoing page 40", 11, pending.page)
+            assertEquals(ReaderDestination.PAGE, pending.readerDestination)
+            assertEquals(0, db.dao().progress(b.id)?.page)
+            withContext(Dispatchers.Main) {
+                vm.closeReader()
+                assertEquals("", NavigationState.decode(state.get<String>("navigation"))?.reader)
+            }
+            deliver.countDown()
+            val restoredState = SavedStateHandle(mapOf("navigation" to snapshot))
+            val restored = withContext(Dispatchers.Main) {
+                ReaderViewModel(app, null, restoredState, Sources(client, client), database = db, online = { true })
+            }
+            recreated = restored
+            compose.waitUntil(5000) { restored.readerError.value != null }
+            assertFalse(restored.readerReady.value)
+            assertEquals(0, db.dao().progress(b.id)?.page)
+            compose.runOnUiThread { restored.refreshReader() }
+            compose.waitUntil(5000) { calls.get() >= 3 && restored.readerError.value != null }
+            assertEquals(11, NavigationState.decode(restoredState.get<String>("navigation"))?.page)
+            compose.runOnUiThread { restored.retrySource("mangadex") }
+            compose.waitUntil(5000) { calls.get() >= 4 && restored.readerError.value != null }
+            assertEquals(11, NavigationState.decode(restoredState.get<String>("navigation"))?.page)
+            compose.runOnUiThread { restored.retryPage() }
+            compose.waitUntil(5000) { restored.readerReady.value }
+            assertEquals(b.id, restored.reader.value?.id)
+            assertEquals(1, restored.readerPage.value)
+            assertEquals(39, db.dao().progress(a.id)?.page)
+            withContext(Dispatchers.Main) {
+                restored.jumpTo(b, Int.MAX_VALUE)
+                assertEquals(ReaderDestination.LAST, NavigationState.decode(restoredState.get<String>("navigation"))?.readerDestination)
+            }
+            compose.waitUntil(5000) { restored.readerReady.value }
+            assertEquals(1, restored.readerPage.value)
+            withContext(Dispatchers.Main) {
+                restored.read(b, restart = true)
+                assertEquals(ReaderDestination.FIRST, NavigationState.decode(restoredState.get<String>("navigation"))?.readerDestination)
+            }
+            compose.waitUntil(5000) { restored.readerReady.value }
+            assertEquals(0, restored.readerPage.value)
+            withContext(Dispatchers.Main) {
+                assertEquals(ReaderDestination.CHECKPOINT,
+                    NavigationState.decode(restoredState.get<String>("navigation"))?.readerDestination)
+                restored.page(1)
+                val checkpoint = requireNotNull(NavigationState.decode(restoredState.get<String>("navigation")))
+                assertEquals(b.id, checkpoint.reader)
+                assertEquals(1, checkpoint.page)
+                restored.closeReader()
+            }
+
+            val offlineState = SavedStateHandle(mapOf("navigation" to pending.copy(readerOffline = true).encode()))
+            val callCount = calls.get()
+            val offline = withContext(Dispatchers.Main) {
+                ReaderViewModel(app, null, offlineState, Sources(client, client), database = db, online = { true })
+            }
+            try {
+                compose.waitUntil(5000) { offline.navigationRestored.value }
+                assertNull(offline.reader.value)
+                assertEquals("The saved chapter is no longer available offline.", offline.notice.value)
+                assertEquals(callCount, calls.get())
+            } finally {
+                withContext(Dispatchers.Main) { offline.closeReader() }
+                offline.viewModelScope.coroutineContext.job.cancelAndJoin()
+            }
+        } finally {
+            deliver.countDown()
+            for (model in listOfNotNull(vm, recreated)) {
+                withContext(Dispatchers.Main) { model.closeReader() }
+                model.viewModelScope.coroutineContext.job.cancelAndJoin()
+            }
+            db.close()
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+    }
+
     @Test fun cachedOpeningStillResolvesTheCountBeforeNavigationOrCompletion() = runBlocking<Unit> {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as KomoriApp
         val id = "inventory-${UUID.randomUUID()}"

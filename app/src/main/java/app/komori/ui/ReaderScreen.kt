@@ -187,6 +187,7 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
                             if (ready && count > 0 && page == count - 1)
                                 TextButton(onClick = { vm.finishChapter() }) { Text("Skip without marking read") }
                         }
+                    else if (!ready) Text("Loading chapter…")
                     else if (rendered == null) CircularProgressIndicator()
                     else {
                         key(rendered) {

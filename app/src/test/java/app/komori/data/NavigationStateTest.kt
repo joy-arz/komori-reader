@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NavigationStateTest {
+    @Test fun pendingDestinationsAndReadyFractionRoundTripWithoutChangingLegacyDefaults() {
+        val old = NavigationState.decode("""{"title":"title","reader":"release","page":39}""")!!
+        assertEquals(ReaderDestination.CHECKPOINT, old.readerDestination)
+        assertEquals(39, old.page)
+        assertNull(old.readerOffline)
+        assertNull(old.readerFraction)
+        for (destination in ReaderDestination.entries) {
+            val state = old.copy(readerDestination = destination, readerOffline = true,
+                readerFraction = .25f.takeIf { destination == ReaderDestination.CHECKPOINT })
+            assertEquals(state, NavigationState.decode(state.encode()))
+        }
+    }
+
     @Test fun restoresIdentifiersAndFiltersWithoutCachingResultOrImagePayloads() {
         val state = NavigationState(1, "zap", "name", BrowseFilter("Popular", setOf("/tag/one/"), "Author", "/artist/name/", "en", "m"),
             sourceId("zap", "/gallery/1/"), sourceId("zap", "/gallery/1/"), 12,

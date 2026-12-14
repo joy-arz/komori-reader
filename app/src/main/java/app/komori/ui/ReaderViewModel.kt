@@ -134,6 +134,15 @@ class ReaderViewModel(
     private var prefetchJob: Job? = null
     private var prefetchAnchor: Pair<String, Int>? = null
     @Volatile private var readerInventory: ReaderInventorySession? = null
+    private data class ReadRequest(
+        val chapter: Release,
+        val offline: Boolean,
+        val destination: ReaderDestination,
+        val index: Int = 0,
+        val fraction: Float? = null,
+    )
+    private data class ReaderNavigation(val session: Int, val request: ReadRequest)
+    private val readerNavigation = MutableStateFlow<ReaderNavigation?>(null)
     private fun readerDataSaver() = readerInventory?.saver ?: settings.value.saver
     private val pageManifests = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
     private val transientReaderRetries = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<String, Int>>()
@@ -280,6 +289,7 @@ class ReaderViewModel(
         val current = reader.value ?: return
         val page = readerPage.value
         val session = readerSession.value
+        val request = readerNavigation.value?.takeIf { it.session == session }?.request ?: return
         val saver = settings.value.saver
         if (!readerReady.value && pageJob?.isActive == true) return
         refreshingReader.value = true
@@ -298,7 +308,7 @@ class ReaderViewModel(
                     }
                 }
                 if (session == readerSession.value && reader.value?.id == current.id)
-                    read(current, requestedPage = page)
+                    read(request)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { readerError.value = connectionMessage(e) }
             finally { refreshingReader.value = false }
@@ -568,7 +578,8 @@ class ReaderViewModel(
     fun retrySource(key: String) {
         val release = reader.value
         val title = selected.value
-        if (release != null && sourceKey(release.mangaId) == key) read(release)
+        if (release != null && sourceKey(release.mangaId) == key)
+            readerNavigation.value?.takeIf { it.session == readerSession.value }?.request?.let { read(it) }
         else if (title != null && sourceKey(title.id) == key) open(title)
         else if (activeSource.value == key) search() else chooseSource(key)
     }
@@ -1354,7 +1365,16 @@ class ReaderViewModel(
         read(next, restart = fromBeginning || next.key in completed)
     }
 
-    fun read(chapter: Release, restart: Boolean = false, preserveRetries: Boolean = false, requestedPage: Int? = null) {
+    fun read(chapter: Release, restart: Boolean = false, preserveRetries: Boolean = false, requestedPage: Int? = null) =
+        read(ReadRequest(chapter, offlineLanguage != null, when {
+            requestedPage == Int.MAX_VALUE -> ReaderDestination.LAST
+            requestedPage != null -> ReaderDestination.PAGE
+            restart -> ReaderDestination.FIRST
+            else -> ReaderDestination.RESUME
+        }, index = requestedPage?.takeUnless { it == Int.MAX_VALUE }?.coerceAtLeast(0) ?: 0), preserveRetries)
+
+    private fun read(request: ReadRequest, preserveRetries: Boolean = false) {
+        val chapter = request.chapter
         if (!chapter.readable) {
             notice.value =
                 if (chapter.unavailable)
@@ -1371,7 +1391,7 @@ class ReaderViewModel(
             readerProgressStore.save(outgoing, outgoingPage, false, outgoingScroll,
                 preserveCompleted = true, flush = true, updateContinue = false)
         }
-        if (offlineLanguage != null) offlineLanguage = chapter.language
+        offlineLanguage = chapter.language.takeIf { request.offline }
         prefetchJob?.cancel()
         prefetchAnchor = null
         pageJob?.cancel()
@@ -1381,8 +1401,12 @@ class ReaderViewModel(
         readerGapTarget.value = null
         readerSession.value += 1
         val session = readerSession.value
-        readerInventory = ReaderInventorySession(settings.value.saver, restart, requestedPage)
+        readerInventory = ReaderInventorySession(settings.value.saver)
+        readerNavigation.value = ReaderNavigation(session, request)
+        persistNavigation()
         reader.value = chapter
+        readerPage.value = 0
+        readerScroll.value = 0f
         readerFrame.value = null
         readerError.value = null
         readerRetryAllowed.value = true
@@ -1398,24 +1422,26 @@ class ReaderViewModel(
                     if (session != readerSession.value) return@launch
                     reader.value = resolved
                     pageCount.value = resolved.pages
-                    val page =
-                        requestedPage ?: if (restart || !settings.value.resume || previous?.completed == true) 0
-                        else previous?.page ?: 0
+                    val resume = settings.value.resume && previous?.completed != true
+                    val page = when (request.destination) {
+                        ReaderDestination.FIRST -> 0
+                        ReaderDestination.LAST -> resolved.pages - 1
+                        ReaderDestination.PAGE, ReaderDestination.CHECKPOINT -> request.index
+                        ReaderDestination.RESUME -> if (resume) previous?.page ?: 0 else 0
+                    }
                     readerPage.value = page.coerceIn(0, (resolved.pages - 1).coerceAtLeast(0))
                     pinReaderPages(readerCacheOwner, listOf(resolved to readerPage.value))
-                    readerScroll.value =
-                        if (
-                            readerPage.value == previous?.page &&
-                                !restart &&
-                                settings.value.resume &&
-                                !previous.completed
-                        )
-                            previous.scroll
-                        else 0f
-                    savePage(resolved, readerPage.value, scroll = readerScroll.value)
+                    readerScroll.value = when {
+                        request.fraction != null && page == readerPage.value -> request.fraction
+                        request.destination != ReaderDestination.FIRST && resume && readerPage.value == previous?.page -> previous.scroll
+                        else -> 0f
+                    }
+                    savePage(resolved, readerPage.value, scroll = readerScroll.value,
+                        preserveCompleted = request.destination == ReaderDestination.CHECKPOINT)
                     currentCoroutineContext().ensureActive()
                     if (session != readerSession.value) return@launch
                     readerWindowStart.value = ReaderWindowStart(session, resolved)
+                    rememberReaderCheckpoint(resolved, session)
                     readerReady.value = true
                 } catch (e: CancellationException) {
                     throw e
@@ -1427,6 +1453,14 @@ class ReaderViewModel(
                     readerError.value = connectionMessage(e)
                 }
             }
+    }
+
+    private fun rememberReaderCheckpoint(chapter: Release, session: Int = readerSession.value) {
+        if (session != readerSession.value || reader.value?.id != chapter.id) return
+        readerNavigation.value = ReaderNavigation(session, ReadRequest(
+            chapter, offlineLanguage != null, ReaderDestination.CHECKPOINT, readerPage.value, readerScroll.value,
+        ))
+        persistNavigation()
     }
 
     private fun rememberPages(key: String, urls: List<String>) {
@@ -1549,7 +1583,7 @@ class ReaderViewModel(
             .firstOrNull { it.key != chapter.key && it.readable }
 
     fun scrollChapterPosition(chapter: Release, page: Int, fraction: Float, session: Int, flush: Boolean = false) {
-        if (session != readerSession.value) return
+        if (!readerReady.value || session != readerSession.value) return
         val previous = reader.value
         if (previous == null) return
         if (previous.id != chapter.id) {
@@ -1565,6 +1599,7 @@ class ReaderViewModel(
         readerPage.value = page
         pinReaderPages(readerCacheOwner, listOf(chapter to page))
         readerScroll.value = fraction.coerceIn(0f, 1f)
+        rememberReaderCheckpoint(chapter, session)
         if (prefetchAnchor != (chapter.id to page)) prefetchAfter(chapter, page)
         task {
             if (!flush && session != readerSession.value) return@task
@@ -1586,14 +1621,14 @@ class ReaderViewModel(
         val chapter = reader.value ?: return
         val index = readerPage.value
         val session = readerSession.value
-        val inventory = readerInventory
+        val request = readerNavigation.value?.takeIf { it.session == session }?.request
         if (manual) resetPageRetries(chapter, index)
         task {
             if (session != readerSession.value || reader.value?.id != chapter.id) return@task
             if (!readerReady.value) {
                 pageManifests.remove("${chapter.id}-${readerDataSaver()}")
                 if (session == readerSession.value && reader.value?.id == chapter.id)
-                    read(chapter, restart = inventory?.restart == true, preserveRetries = true, requestedPage = inventory?.requestedPage)
+                    request?.let { read(it, preserveRetries = true) }
                 return@task
             }
             invalidateCachedPage(chapter, index)
@@ -2002,10 +2037,11 @@ class ReaderViewModel(
     }
 
     fun scrollPosition(chapter: Release, page: Int, fraction: Float) {
-        if (reader.value?.id != chapter.id) return
+        if (!readerReady.value || reader.value?.id != chapter.id) return
         readerPage.value = page
         pinReaderPages(readerCacheOwner, listOf(chapter to page))
         readerScroll.value = fraction.coerceIn(0f, 1f)
+        rememberReaderCheckpoint(chapter)
         if (prefetchAnchor != (chapter.id to page)) prefetchAfter(chapter, page)
         task {
             savePage(chapter, page, scroll = fraction.coerceIn(0f, 1f), preserveCompleted = true)
@@ -2022,6 +2058,7 @@ class ReaderViewModel(
         readerPage.value = index
         pinReaderPages(readerCacheOwner, listOf(chapter to index))
         readerScroll.value = 0f
+        rememberReaderCheckpoint(chapter)
         pageJob =
             viewModelScope.launch {
                 try {
@@ -2102,11 +2139,16 @@ class ReaderViewModel(
     }
 
     override fun onCleared() {
-        closeReader()
+        disposeReader()
         super.onCleared()
     }
 
     fun closeReader() {
+        disposeReader()
+        persistNavigation()
+    }
+
+    private fun disposeReader() {
         webtoonCheckpoint?.takeIf { it.first == readerSession.value }?.second?.invoke()
         webtoonCheckpoint = null
         readerSession.value += 1
@@ -2118,6 +2160,7 @@ class ReaderViewModel(
         pageJob?.cancel()
         manifestRequests.cancel()
         readerInventory = null
+        readerNavigation.value = null
         transientReaderRetries.clear()
         reader.value = null
         ReaderCacheFiles.releaseGroup(readerCacheOwner); ChapterFiles.releaseReaders(readerCacheOwner)
@@ -2154,15 +2197,24 @@ class ReaderViewModel(
     }
 
     fun deleteDownload(download: Download) = task { downloadCoordinator.delete(download) }
+
+    private fun persistNavigation() {
+        val request = readerNavigation.value?.request
+        savedState["navigation"] = NavigationState(
+            tab = currentTab.value, source = activeSource.value, query = searchQuery.value, filter = browseFilter.value,
+            title = request?.chapter?.mangaId ?: selected.value?.id.orEmpty(),
+            reader = request?.chapter?.id.orEmpty(), page = request?.index ?: 0, creator = activeCreator.value,
+            readerDestination = request?.destination ?: ReaderDestination.CHECKPOINT,
+            readerOffline = request?.offline, readerFraction = request?.fraction,
+        ).encode()
+    }
+
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     private fun observeNavigation() {
         viewModelScope.launch {
-            combine(currentTab, activeSource, searchQuery, browseFilter, selected) { tab, source, query, filter, title ->
-                NavigationState(tab, source, query, filter, title?.id.orEmpty())
-            }.combine(reader) { state, release -> state.copy(reader = release?.id.orEmpty()) }
-                .combine(readerPage) { state, page -> state.copy(page = page) }
-                .combine(activeCreator) { state, creator -> state.copy(creator = creator) }
-                .debounce(150).collect { savedState["navigation"] = it.encode() }
+            combine(currentTab, activeSource, searchQuery, browseFilter, selected) { _, _, _, _, _ -> Unit }
+                .combine(activeCreator) { _, _ -> Unit }
+                .debounce(150).collect { persistNavigation() }
         }
     }
 
@@ -2217,18 +2269,25 @@ class ReaderViewModel(
         chapters.value = rows
         val release = restored.reader.takeIf { it.isNotEmpty() }?.let { dao.chapter(it)?.release() }
         if (release == null || release.mangaId != title.id) {
-            open(title)
+            if (restored.readerOffline == true) notice.value = "The saved chapter is no longer available offline."
+            else open(title)
             return
         }
         val downloaded = dao.download(release.id)?.takeIf { it.state == "Complete" && it.total > 0 }
-        if (downloaded != null) {
+        val offline = restored.readerOffline ?: (downloaded != null)
+        if (offline) {
             val retained = dao.observeDownloads().first().filter {
                 it.mangaId == title.id && it.done > 0 && it.total > 0
             }.associate { it.releaseId to it.total }
             chapters.value = retainDownloadedChapters(emptyList(), (rows + release).distinctBy { it.id }, retained)
+            if (chapters.value.none { it.id == release.id } && sourceKey(title.id) != "local") {
+                notice.value = "The saved chapter is no longer available offline."
+                return
+            }
             offlineLanguage = release.language
             chapterStatus.value = "Saved chapter list · Offline"
         }
-        read(chapters.value.find { it.id == release.id } ?: release, requestedPage = restored.page)
+        read(ReadRequest(chapters.value.find { it.id == release.id } ?: release, offline,
+            restored.readerDestination, restored.page, restored.readerFraction))
     }
 }
