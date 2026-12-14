@@ -157,7 +157,7 @@ internal fun Details(
                 horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight),
             ) {
                 Button(
-                    onClick = { vm.startReading() },
+                    onClick = { vm.startReading(fromBeginning = start?.fromBeginning == true) },
                     enabled = start != null && !loading,
                     modifier = Modifier.heightIn(min = ShelfSpacing.Target).align(Alignment.CenterVertically),
                     shape = MaterialTheme.shapes.extraSmall,
@@ -543,13 +543,13 @@ internal fun Details(
         }
 }
 
-internal data class DetailReadingAction(val label: String, val resumeLabel: String? = null)
+internal data class DetailReadingAction(val label: String, val resumeLabel: String? = null, val fromBeginning: Boolean = false)
 
 /** Match startReading's chapter policy; the actual read still resolves live progress in the VM. */
 internal fun detailReadingAction(chapters: List<Release>, last: String?, completed: Set<String>): DetailReadingAction? {
     val next = ChapterPolicy.start(chapters, last, completed, reread = true) ?: return null
     return when {
-        next.key in completed -> DetailReadingAction("Read again")
+        next.key in completed -> DetailReadingAction("Read again", fromBeginning = true)
         next.id == last -> DetailReadingAction("Continue", next.label)
         last != null -> DetailReadingAction("Read next unread")
         else -> DetailReadingAction("Start reading")

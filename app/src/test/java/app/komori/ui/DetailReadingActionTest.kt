@@ -14,7 +14,7 @@ class DetailReadingActionTest {
         assertEquals(DetailReadingAction("Start reading"), detailReadingAction(chapters, null, emptySet()))
         assertEquals(DetailReadingAction("Continue", first.label), detailReadingAction(chapters, first.id, emptySet()))
         assertEquals(DetailReadingAction("Read next unread"), detailReadingAction(chapters, first.id, setOf(first.key)))
-        assertEquals(DetailReadingAction("Read again"), detailReadingAction(chapters, second.id, setOf(first.key, second.key)))
+        assertEquals(DetailReadingAction("Read again", fromBeginning = true), detailReadingAction(chapters, second.id, setOf(first.key, second.key)))
         assertNull(detailReadingAction(emptyList(), first.id, emptySet()))
     }
 
