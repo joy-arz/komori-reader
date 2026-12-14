@@ -129,6 +129,23 @@ class ReaderViewModel(
     val activeCreator = MutableStateFlow<Creator?>(null)
     private var searchJob: Job? = null
     private var detailJob: Job? = null
+    private var detailGeneration = 0L
+    private var pendingDetailFeed = false
+    private var readEntryJob: Job? = null
+    private var readEntryGeneration = 0L
+
+    private fun cancelReadEntry() {
+        readEntryGeneration++
+        readEntryJob?.cancel()
+        readEntryJob = null
+    }
+
+    private fun cancelDetails() {
+        detailGeneration++
+        detailJob?.cancel()
+        detailJob = null
+        pendingDetailFeed = false
+    }
     private var pageJob: Job? = null
     private val readerCacheOwner = Any()
     private var prefetchJob: Job? = null
@@ -203,11 +220,12 @@ class ReaderViewModel(
         val needsReload: Boolean,
         val updates: Boolean,
         val continuation: BrowseContinuation?,
+        val pendingDetailFeed: Boolean,
     )
 
     private val history = ArrayDeque<NavigationSnapshot>()
 
-    private fun pushScreen() {
+    private fun pushScreen(cancelDetail: Boolean = true) {
         history.addLast(
             NavigationSnapshot(
                 navigationEntry.value,
@@ -232,10 +250,13 @@ class ReaderViewModel(
                 browseNeedsReload,
                 updatesVisible.value,
                 browseContinuation,
+                pendingDetailFeed,
             )
         )
         if (history.size > 30) history.removeFirst()
         navigationEntry.value = ++nextEntry
+        cancelReadEntry()
+        if (cancelDetail) cancelDetails()
         canNavigateBack.value = true
     }
 
@@ -430,7 +451,6 @@ class ReaderViewModel(
 
     fun browseCreator(creator: Creator) {
         pushScreen()
-        detailJob?.cancel()
         selected.value = null
         chapters.value = emptyList()
         currentTab.value = 1
@@ -586,7 +606,6 @@ class ReaderViewModel(
 
     fun browseTag(manga: Manga, tag: SourceTag) {
         pushScreen()
-        detailJob?.cancel()
         selected.value = null
         chapters.value = emptyList()
         currentTab.value = 1
@@ -636,7 +655,6 @@ class ReaderViewModel(
 
     internal fun openDiscoverySettings() {
         pushScreen()
-        detailJob?.cancel()
         selected.value = null
         loading.value = false
         currentTab.value = 4
@@ -712,9 +730,12 @@ class ReaderViewModel(
         download: Download,
         startReading: Boolean = true,
         chooseStart: Boolean = false,
-    ) {
-        detailJob?.cancel()
-        detailJob = task {
+    ): Job {
+        cancelReadEntry()
+        cancelDetails()
+        val generation = detailGeneration
+        val initialReadGeneration = readEntryGeneration
+        return task {
             val checked =
                 withContext(Dispatchers.IO) {
                     val current = dao.download(download.releaseId)
@@ -729,6 +750,8 @@ class ReaderViewModel(
                             dao.download(download.releaseId)
                         }
                 } ?: return@task
+            currentCoroutineContext().ensureActive()
+            if (generation != detailGeneration || initialReadGeneration != readEntryGeneration) return@task
             if (checked.done == 0) {
                 notice.value = if (checked.state == "Needs repair")
                     "No intact saved pages remain. Choose Repair to download them again."
@@ -742,7 +765,11 @@ class ReaderViewModel(
                     .first()
                     .filter { it.done > 0 }
                     .associate { it.releaseId to it.total }
-            if (selected.value?.id != book.id) pushScreen()
+            currentCoroutineContext().ensureActive()
+            if (generation != detailGeneration || initialReadGeneration != readEntryGeneration) return@task
+            if (selected.value?.id != book.id) pushScreen(cancelDetail = false)
+            val entry = navigationEntry.value
+            val readGeneration = readEntryGeneration
             selected.value = book
             chapters.value =
                 retainDownloadedChapters(
@@ -769,11 +796,14 @@ class ReaderViewModel(
                         settings.value.reread,
                     ) ?: ordered.firstOrNull()
                 } else chapters.value.find { it.id == download.releaseId }
+            currentCoroutineContext().ensureActive()
+            if (generation != detailGeneration || entry != navigationEntry.value ||
+                readGeneration != readEntryGeneration || selected.value?.id != book.id) return@task
             if (release == null) return@task
             offlineLanguage = release.language
             chapterStatus.value = "Saved chapter list · Offline"
             if (startReading) read(release)
-        }
+        }.also { detailJob = it }
     }
 
     private suspend fun publishDiscovery(key: String, write: suspend () -> Unit) {
@@ -785,23 +815,39 @@ class ReaderViewModel(
         }
     }
 
-    fun open(manga: Manga, immediately: Boolean = false): Job {
-        if (selected.value?.id != manga.id) pushScreen()
+    fun open(manga: Manga, immediately: Boolean = false): Job = openDetails(manga, immediately)
+
+    private fun openDetails(manga: Manga, immediately: Boolean = false, restoring: Boolean = false): Job {
+        if (!restoring && selected.value?.id != manga.id) pushScreen()
         searchJob?.cancel()
         offlineLanguage = null
-        detailJob?.cancel()
+        cancelReadEntry()
+        cancelDetails()
+        val generation = detailGeneration
+        val entry = navigationEntry.value
+        val readGeneration = readEntryGeneration
         selected.value = manga
-        chapters.value = emptyList()
+        if (!restoring) chapters.value = emptyList()
         error.value = null
         sourceLanguages.value = emptyList()
         chapterStatus.value = "Loading complete chapter list…"
+        pendingDetailFeed = true
         return task {
+            fun ownsDetails() = generation == detailGeneration && entry == navigationEntry.value && selected.value?.id == manga.id
+            suspend fun checkDetails() {
+                currentCoroutineContext().ensureActive()
+                if (!ownsDetails()) throw CancellationException()
+            }
+            fun startIfRequested() {
+                if (immediately && readGeneration == readEntryGeneration) startReading()
+            }
             loading.value = true
             val source = pageSource ?: app.source
             try {
                 val language = sourceReadingLanguage(manga.id, app.settings.flow.first().language, dao.titlePreferences(manga.id)?.language.orEmpty())
                 dao.markUpdatesSeen(manga.id)
                 val stored = dao.manga(manga.id)
+                checkDetails()
                 val baseManga = stored ?: manga
                 selected.value = baseManga
                 val snapshot = dao.feed(manga.id, language)
@@ -829,22 +875,26 @@ class ReaderViewModel(
                         localChapters,
                         completedDownloads,
                     )
+                checkDetails()
                 chapters.value = cached
                 val key = sourceKey(manga.id)
                 if (key == "local") {
                     if (stored == null) dao.putManga(baseManga)
+                    checkDetails()
+                    pendingDetailFeed = false
                     chapterStatus.value = "Imported comic · Stored on this device"
                     sourceLanguages.value = listOf("en")
-                    if (immediately) startReading()
+                    startIfRequested()
                     return@task
                 }
                 fun showSavedDownloads(start: Boolean) {
+                    pendingDetailFeed = false
                     val available = retainDownloadedChapters(emptyList(), cachedRows.map { it.release() }, completedDownloads)
                     chapters.value = available
                     offlineLanguage = language.takeIf { it == "*" || available.any { row -> row.language == it } } ?: "*"
                     chapterStatus.value = "Downloaded chapters · Offline"
                     sourceLanguages.value = available.map { it.language }.distinct()
-                    if (start) startReading()
+                    if (start) startIfRequested()
                 }
                 if (!online() && completedDownloads.isNotEmpty()) {
                     showSavedDownloads(immediately)
@@ -861,16 +911,20 @@ class ReaderViewModel(
                             (completedDownloads.isNotEmpty() || snapshot != null && dao.shelf(manga.id)?.lastRelease != null)
                         ) {
                             discovery.check(key)
-                            startReading()
+                            checkDetails()
+                            startIfRequested()
                             started = true
                         }
                         try {
                             val fresh = source.chapters(manga.id, language)
                             publishDiscovery(key) {
+                                checkDetails()
                                 if (dao.manga(manga.id) == null) dao.putManga(baseManga)
                                 dao.saveFeed(manga.id, language, fresh)
+                                checkDetails()
                             }
                             discovery.check(key)
+                            checkDetails()
                             chapters.value = retainDownloadedChapters(
                                 fresh.map { it.release() }, localChapters, completedDownloads,
                             )
@@ -879,6 +933,7 @@ class ReaderViewModel(
                         } catch (e: DiscoveryDenied) {
                             throw e
                         } catch (e: IOException) {
+                            checkDetails()
                             chapterStatus.value =
                                 if (snapshot != null) "Saved chapter list · Refresh failed"
                                 else "Refresh failed · Cached list may be incomplete"
@@ -886,27 +941,37 @@ class ReaderViewModel(
                             notice.value = "Using saved chapters. ${connectionMessage(e)}"
                         }
                         discovery.check(key)
+                        checkDetails()
+                        pendingDetailFeed = false
                         if (immediately && !started) {
-                            startReading()
+                            startIfRequested()
                             started = true
                         }
                         // Metadata language hints are not proof that a readable chapter exists.
                         try {
                             val languages = source.languages(manga.id)
                             discovery.check(key)
+                            checkDetails()
                             sourceLanguages.value = languages
                             val details = source.details(baseManga)
-                            publishDiscovery(key) { dao.putManga(details) }
+                            publishDiscovery(key) {
+                                checkDetails()
+                                dao.putManga(details)
+                                checkDetails()
+                            }
                             discovery.check(key)
+                            checkDetails()
                             selected.value = details
                             try { OfflineTitleAssets.retain(app, details, source) } catch (_: IOException) { }
                         } catch (e: DiscoveryDenied) {
                             throw e
                         } catch (e: IOException) {
+                            checkDetails()
                             notice.value = "Metadata refresh failed. ${connectionMessage(e)}"
                         }
                     }
                 } catch (_: DiscoveryDenied) {
+                    checkDetails()
                     if (completedDownloads.isNotEmpty()) showSavedDownloads(immediately && !started)
                     else {
                         if (!publishedFeed) chapters.value = cached
@@ -915,14 +980,18 @@ class ReaderViewModel(
                     }
                 }
             } finally {
-                loading.value = false
+                if (ownsDetails()) {
+                    pendingDetailFeed = false
+                    loading.value = false
+                }
             }
         }.also { detailJob = it }
     }
 
     fun back() {
         browseGeneration++
-        detailJob?.cancel()
+        cancelReadEntry()
+        cancelDetails()
         searchJob?.cancel()
         tagsJob?.cancel()
         loading.value = false
@@ -963,7 +1032,8 @@ class ReaderViewModel(
             error.value = previous.error
             navigationEntry.value = previous.entry
             updatesVisible.value = previous.updates
-            if (previous.needsReload && previous.tab == 1 && previous.title == null && previous.source.isNotEmpty()) search()
+            if (previous.pendingDetailFeed && previous.title != null) openDetails(previous.title, restoring = true)
+            else if (previous.needsReload && previous.tab == 1 && previous.title == null && previous.source.isNotEmpty()) search()
         }
         canNavigateBack.value = history.isNotEmpty()
     }
@@ -1348,21 +1418,32 @@ class ReaderViewModel(
         selected.value?.let { open(it) }
     }
 
-    fun startReading(fromBeginning: Boolean = false) = task {
-        val available = selectedChapters()
-        val last = shelf.value.find { it.mangaId == selected.value?.id }?.lastRelease
-        val completed = dao.observeProgressForManga(selected.value?.id.orEmpty()).first()
-            .filter { it.completed }.map { it.chapterKey }.toSet()
-        val next =
-            if (fromBeginning) available.firstOrNull { it.readable }
-            else ChapterPolicy.start(available, last, completed, reread = true)
-        if (next == null) {
-            notice.value =
-                if (available.isEmpty()) "No chapters match your language and group preferences."
-                else "You're caught up. Use Read again to start at the beginning."
-            return@task
-        }
-        read(next, restart = fromBeginning || next.key in completed)
+    fun startReading(fromBeginning: Boolean = false): Job {
+        cancelReadEntry()
+        val generation = readEntryGeneration
+        val entry = navigationEntry.value
+        val title = selected.value?.id
+        val session = readerSession.value
+        return task {
+            val available = selectedChapters()
+            val last = shelf.value.find { it.mangaId == title }?.lastRelease
+            val completed = dao.observeProgressForManga(title.orEmpty()).first()
+                .filter { it.completed }.map { it.chapterKey }.toSet()
+            currentCoroutineContext().ensureActive()
+            if (generation != readEntryGeneration || entry != navigationEntry.value ||
+                title != selected.value?.id || session != readerSession.value) return@task
+            val next =
+                if (fromBeginning) available.firstOrNull { it.readable }
+                else ChapterPolicy.start(available, last, completed, reread = true)
+            if (next == null) {
+                notice.value =
+                    if (available.isEmpty()) "No chapters match your language and group preferences."
+                    else "You're caught up. Use Read again to start at the beginning."
+                return@task
+            }
+            readEntryJob = null
+            read(next, restart = fromBeginning || next.key in completed)
+        }.also { readEntryJob = it }
     }
 
     fun read(chapter: Release, restart: Boolean = false, preserveRetries: Boolean = false, requestedPage: Int? = null) =
@@ -1383,6 +1464,7 @@ class ReaderViewModel(
                     "This chapter has no native reader pages. Open its external link from the chapter row if available."
             return
         }
+        cancelReadEntry()
         webtoonCheckpoint?.takeIf { it.first == readerSession.value }?.second?.invoke()
         val outgoing = reader.value?.takeIf { readerReady.value && it.id != chapter.id }
         val outgoingPage = readerPage.value
@@ -1550,11 +1632,28 @@ class ReaderViewModel(
     fun checkLibraryNow() = task { LibraryCheckScheduler.now(app, app.settings.flow.first()); notice.value = "Library refresh queued. Your chapter-check Wi-Fi and battery constraints still apply." }
     fun markUpdatesSeen(id: String) = task { dao.markUpdatesSeen(id) }
     fun markAllUpdatesSeen() = task { dao.markAllUpdatesSeen() }
-    fun openLibraryUpdate(update: LibraryUpdate) = task {
-        val title = dao.manga(update.mangaId) ?: return@task
-        open(title)
+    fun closeLibraryUpdates() {
+        cancelReadEntry()
         updatesVisible.value = false
-        if (update.kind == "chapter") dao.chapter(update.releaseId)?.release()?.let { read(it) }
+    }
+
+    fun openLibraryUpdate(update: LibraryUpdate): Job {
+        cancelReadEntry()
+        val generation = readEntryGeneration
+        val entry = navigationEntry.value
+        val selection = selected.value?.id
+        val session = readerSession.value
+        return task {
+            val title = dao.manga(update.mangaId) ?: return@task
+            val release = if (update.kind == "chapter") dao.chapter(update.releaseId)?.release() else null
+            currentCoroutineContext().ensureActive()
+            if (generation != readEntryGeneration || entry != navigationEntry.value ||
+                selection != selected.value?.id || session != readerSession.value) return@task
+            readEntryJob = null
+            open(title)
+            updatesVisible.value = false
+            release?.takeIf { it.mangaId == title.id }?.let { read(it) }
+        }.also { readEntryJob = it }
     }
     val pendingAdultSource = MutableStateFlow<String?>(null)
     private val sourceConsentMutation = Mutex()
@@ -2149,6 +2248,7 @@ class ReaderViewModel(
     }
 
     private fun disposeReader() {
+        cancelReadEntry()
         webtoonCheckpoint?.takeIf { it.first == readerSession.value }?.second?.invoke()
         webtoonCheckpoint = null
         readerSession.value += 1

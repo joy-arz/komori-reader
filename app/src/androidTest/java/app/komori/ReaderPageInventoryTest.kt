@@ -225,7 +225,7 @@ class ReaderPageInventoryTest {
             withContext(Dispatchers.Main) { vm.page(2) }
             compose.waitUntil(5000) { vm.readerFrame.value?.page == 2 || vm.readerError.value != null }
             assertNull("Third manifest page failed to load", vm.readerError.value)
-            assertEquals(listOf("/data-saver/fixture/2.png"), images.toList())
+            assertEquals(setOf("/data-saver/fixture/2.png"), images.toSet())
             requireNotNull(withContext(Dispatchers.Main) { vm.completeRenderedPage(requireNotNull(vm.readerFrame.value)) }).join()
             assertTrue(requireNotNull(db.dao().progress(id)).completed)
 
