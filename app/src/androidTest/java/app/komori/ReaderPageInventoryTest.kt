@@ -97,7 +97,7 @@ class ReaderPageInventoryTest {
             compose.onNodeWithText("2 / 3").performClick()
             compose.onNodeWithText("Page (1–3)").assertExists()
             compose.onNodeWithText("Cancel").performClick()
-            withContext(Dispatchers.Main) { vm.completeRenderedPage(chapter, 1, vm.readerSession.value) }.join()
+            assertNull(withContext(Dispatchers.Main) { vm.completeRenderedPage(requireNotNull(vm.readerFrame.value)) })
             assertFalse(requireNotNull(db.dao().progress(id)).completed)
             app.settings.set("saver", false)
             compose.waitUntil(5000) { !vm.settings.value.saver }
@@ -105,7 +105,7 @@ class ReaderPageInventoryTest {
             compose.waitUntil(5000) { vm.readerFrame.value?.page == 2 || vm.readerError.value != null }
             assertNull("Third manifest page failed to load", vm.readerError.value)
             assertEquals(listOf("/data-saver/fixture/2.png"), images.toList())
-            withContext(Dispatchers.Main) { vm.completeRenderedPage(chapter, 2, vm.readerSession.value) }.join()
+            requireNotNull(withContext(Dispatchers.Main) { vm.completeRenderedPage(requireNotNull(vm.readerFrame.value)) }).join()
             assertTrue(requireNotNull(db.dao().progress(id)).completed)
 
             withContext(Dispatchers.Main) { vm.read(chapter.copy(pages = 3), requestedPage = 2) }

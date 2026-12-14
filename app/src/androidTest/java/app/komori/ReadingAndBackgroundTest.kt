@@ -3,6 +3,7 @@ package app.komori
 import android.content.Intent
 import android.graphics.Bitmap
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.ListenableWorker
 import androidx.work.testing.TestListenableWorkerBuilder
@@ -44,6 +45,7 @@ class ReadingAndBackgroundTest {
         app.dao.putManga(book); app.dao.saveFeed(book.id, "en", listOf(chapter)); app.dao.putShelf(Shelf(book.id, saved = true))
         chapterDirectory(app, id).mkdirs()
         repeat(3) { pageFile(app, id, it).writeBytes(png()) }
+        app.dao.putDownload(Download(id, book.id, "Reread fixture", 3, 3, "Complete"))
         val vm = withContext(Dispatchers.Main) { ReaderViewModel(app) }
         try {
             withContext(Dispatchers.Main) { vm.selected.value = book; vm.chapters.value = listOf(chapter.release().copy(local = true)); vm.read(vm.chapters.value.single()) }
@@ -51,11 +53,29 @@ class ReadingAndBackgroundTest {
             withContext(Dispatchers.Main) { vm.page(2) }
             until { vm.readerFrame.value?.page == 2 }
             assertFalse(app.dao.progress(id)!!.completed)
-            withContext(Dispatchers.Main) { vm.completeRenderedPage(vm.chapters.value.single(), 2, vm.readerSession.value) }.join()
+            val replaced = requireNotNull(vm.readerFrame.value)
+            withContext(Dispatchers.Main) { vm.page(2) }
+            until { vm.readerFrame.value?.let { it.page == 2 && it !== replaced } == true }
+            assertNull(withContext(Dispatchers.Main) { vm.completeRenderedPage(replaced) })
+            assertFalse("A stale success for the same page and session cannot complete it", app.dao.progress(id)!!.completed)
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val blocker = launch(Dispatchers.IO) { app.database.withTransaction { entered.complete(Unit); release.await() } }
+            val previousSession = vm.readerSession.value
+            val completion = try {
+                withTimeout(5000) { entered.await() }
+                withContext(Dispatchers.Main) {
+                    requireNotNull(vm.completeRenderedPage(requireNotNull(vm.readerFrame.value))).also { vm.closeReader() }
+                }
+            } finally {
+                release.complete(Unit)
+                blocker.join()
+            }
+            completion.join()
             until { app.dao.progress(id)?.completed == true }
             assertEquals(2, app.dao.progress(id)!!.page)
-            val previousSession = vm.readerSession.value
-            withContext(Dispatchers.Main) { vm.closeReader(); vm.startReading() }
+            assertTrue(DownloadMaintenance(app).previewRead().chapters.any { it.releaseId == id })
+            withContext(Dispatchers.Main) { vm.startReading() }
             until { vm.readerSession.value > previousSession && vm.readerReady.value }
             assertEquals(0, vm.readerPage.value)
         } finally {
@@ -66,6 +86,7 @@ class ReadingAndBackgroundTest {
             for (table in listOf("chapter_feeds", "chapter_index", "chapters", "chapter_preferences"))
                 app.database.openHelper.writableDatabase.execSQL("DELETE FROM $table WHERE mangaId = ?", arrayOf(book.id))
             app.database.openHelper.writableDatabase.execSQL("DELETE FROM manga WHERE id = ?", arrayOf(book.id))
+            app.dao.removeDownload(id)
             chapterDirectory(app, id).deleteRecursively()
         }
     }

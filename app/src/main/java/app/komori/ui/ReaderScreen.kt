@@ -184,15 +184,19 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
                                 onClick = { vm.retryPage() },
                                 modifier = Modifier.heightIn(min = ShelfSpacing.Target),
                             ) { Text("Retry") }
+                            if (ready && count > 0 && page == count - 1)
+                                TextButton(onClick = { vm.finishChapter() }) { Text("Skip without marking read") }
                         }
                     else if (rendered == null) CircularProgressIndicator()
                     else {
                         key(rendered) {
                             val renderFile = rendered.file
-                            fun currentImage() = vm.readerSession.value == session &&
+                            val active = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
+                            DisposableEffect(rendered) { onDispose { active.set(false) } }
+                            fun currentImage() = active.get() && vm.readerSession.value == session &&
                                 vm.readerPage.value == page && vm.readerFrame.value === rendered
                             fun reportRendered() {
-                                if (currentImage()) vm.completeRenderedPage(chapter, page, session)
+                                if (currentImage()) vm.completeRenderedPage(rendered, active::get)
                             }
                             fun reportFailure(message: String) {
                                 if (!currentImage()) return

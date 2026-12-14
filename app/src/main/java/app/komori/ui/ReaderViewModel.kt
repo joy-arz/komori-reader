@@ -2018,6 +2018,7 @@ class ReaderViewModel(
         prefetchJob?.cancel()
         prefetchAnchor = null
         pageJob?.cancel()
+        readerFrame.value = null
         readerPage.value = index
         pinReaderPages(readerCacheOwner, listOf(chapter to index))
         readerScroll.value = 0f
@@ -2042,7 +2043,6 @@ class ReaderViewModel(
     fun finishChapter(allowGap: Boolean = false): Job {
         val session = readerSession.value
         val chapter = reader.value
-        val page = readerPage.value
         return task {
             if (chapter == null || !readerReady.value || session != readerSession.value || reader.value?.id != chapter.id ||
                 finishingSession == session || readerGapTarget.value != null) return@task
@@ -2053,7 +2053,7 @@ class ReaderViewModel(
             }
             finishingSession = session
             try {
-                if (hasReaderEnd(chapter, session)) savePage(chapter, page, true)
+                // Advancing is navigation, not evidence of a rendered final page.
                 if (session != readerSession.value || reader.value?.id != chapter.id) return@task
                 if (next != null) read(next, restart = true)
                 else {
@@ -2066,15 +2066,25 @@ class ReaderViewModel(
         }
     }
 
-    fun completeRenderedPage(chapter: Release, page: Int, session: Int) = task {
-        val current = reader.value
-        if (current?.id == chapter.id && hasReaderEnd(current, session) && readerPage.value == page &&
-            page >= 0 && page == current.pages - 1) savePage(current, page, completed = true)
+    internal fun completeRenderedPage(frame: ReaderFrame, rendererActive: () -> Boolean = { true }): Job? {
+        val chapter = reader.value ?: return null
+        if (chapter.id != frame.releaseId || frame.page != chapter.pages - 1 ||
+            readerFrame.value !== frame || readerPage.value != frame.page ||
+            readerError.value != null || !rendererActive()) return null
+        return acceptRenderedEnd(chapter, frame.session)
     }
 
-    fun completeVisibleChapter(chapter: Release, session: Int) = task {
-        if (hasReaderEnd(chapter, session) && reader.value?.mangaId == chapter.mangaId)
+    internal fun completeVisibleChapter(chapter: Release, session: Int, onPersisted: () -> Unit): Job? =
+        acceptRenderedEnd(chapter, session, onPersisted)
+
+    private fun acceptRenderedEnd(chapter: Release, session: Int, onPersisted: () -> Unit = {}): Job? {
+        if (!readerReady.value || !hasReaderEnd(chapter, session) || reader.value?.mangaId != chapter.mangaId) return null
+        // Proof was current when delivered. Do not retract it if the reader advances
+        // while Room is busy; callbacks delivered after a frame/session change fail above.
+        return task {
             readerProgressStore.completeWithoutMovingCheckpoint(chapter)
+            onPersisted()
+        }
     }
 
     fun navigateReader(delta: Int) {

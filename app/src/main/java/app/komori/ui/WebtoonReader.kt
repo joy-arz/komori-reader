@@ -460,21 +460,32 @@ fun WebtoonReader(
             snapshotFlow {
                 if (!restored || pendingAnchor != null) return@snapshotFlow emptyList()
                 val layout = list.layoutInfo
-                window.filter { release ->
-                    if (!vm.hasReaderEnd(release, session)) return@filter false
+                window.mapNotNull { release ->
+                    if (!vm.hasReaderEnd(release, session)) return@mapNotNull null
                     val key = "${release.id}|${release.pages - 1}"
-                    val image = images[key] ?: return@filter false
+                    val image = images[key] ?: return@mapNotNull null
                     val lastStrip = "$key|${image.strips - 1}"
                     if (reloads[key] != null || pageErrors[key] != null || decodedItems[lastStrip] !== image)
-                        return@filter false
-                    layout.visibleItemsInfo.any {
+                        return@mapNotNull null
+                    val visibleEnd = layout.visibleItemsInfo.any {
                         val end = it.offset.toLong() + it.size
                         it.key == lastStrip && end > layout.viewportStartOffset && end <= layout.viewportEndOffset
                     }
+                    if (visibleEnd) release to image else null
                 }
             }.collect { rendered ->
-                rendered.forEach {
-                    if (completedChapters.add(it.id)) vm.completeVisibleChapter(it, session)
+                for ((release, image) in rendered) {
+                    if (release.id in completedChapters) continue
+                    val pageKey = "${release.id}|${release.pages - 1}"
+                    val stripKey = "$pageKey|${image.strips - 1}"
+                    val layout = list.layoutInfo
+                    val visibleEnd = layout.visibleItemsInfo.any {
+                        val end = it.offset.toLong() + it.size
+                        it.key == stripKey && end > layout.viewportStartOffset && end <= layout.viewportEndOffset
+                    }
+                    if (restored && pendingAnchor == null && visibleEnd && images[pageKey] === image &&
+                        decodedItems[stripKey] === image && reloads[pageKey] == null && pageErrors[pageKey] == null
+                    ) vm.completeVisibleChapter(release, session) { completedChapters.add(release.id) }
                 }
             }
         }
