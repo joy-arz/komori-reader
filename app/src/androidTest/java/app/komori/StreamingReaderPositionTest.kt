@@ -48,11 +48,14 @@ class StreamingReaderPositionTest {
         val chapter = Release(id, "$id-title", "1", null, "", "en", emptyList(), "", 2, local = true)
         val previous = app.settings.flow.first()
         val client = OkHttpClient.Builder().addInterceptor { throw AssertionError("Offline restore must not use the network") }.build()
-        val vm = withContext(Dispatchers.Main) { ReaderViewModel(app, Sources(client, client)) }
+        var fixtureVm: ReaderViewModel? = null
         val list = LazyListState()
         try {
             app.settings.set("resume", true)
             app.settings.set("continuousChapters", false)
+            // Configure the fixture before collecting settings in the reader.
+            val vm = withContext(Dispatchers.Main) { ReaderViewModel(app, Sources(client, client)) }
+            fixtureVm = vm
             val animation = instrumentation.context.assets.open("images/animated.gif").use { it.readBytes() }
             // GIF frames can be smaller than the logical canvas. Enlarge that canvas
             // to exercise an animated item extending beyond several nominal strips.
@@ -68,7 +71,7 @@ class StreamingReaderPositionTest {
             pageFile(app, id, 1).writeBytes(image(800))
             app.dao.putDownload(Download(id, chapter.mangaId, chapter.label, 2, 2, "Complete"))
             app.dao.putProgress(Progress(id, chapter.mangaId, chapter.key, 0, false, .6f))
-            withTimeout(5000) { vm.settings.first { it.resume && !it.continuousChapters } }
+            compose.waitUntil(5000) { vm.settings.value.let { it.resume && !it.continuousChapters } }
             compose.runOnUiThread { vm.read(chapter) }
             compose.waitUntil(5000) { vm.readerReady.value }
             compose.runOnUiThread {
@@ -84,8 +87,11 @@ class StreamingReaderPositionTest {
             }
             assertEquals("Previous row, animated item, one static page and end row", 4, list.layoutInfo.totalItemsCount)
         } finally {
-            compose.runOnUiThread { compose.activity.setContent {}; vm.closeReader(); vm.viewModelScope.cancel() }
-            vm.viewModelScope.coroutineContext[Job]?.join()
+            compose.runOnUiThread {
+                compose.activity.setContent {}
+                fixtureVm?.let { it.closeReader(); it.viewModelScope.cancel() }
+            }
+            fixtureVm?.viewModelScope?.coroutineContext?.get(Job)?.join()
             app.settings.set("resume", previous.resume)
             app.settings.set("continuousChapters", previous.continuousChapters)
             chapterDirectory(app, id).deleteRecursively()
