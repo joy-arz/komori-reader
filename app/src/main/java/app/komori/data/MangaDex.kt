@@ -205,13 +205,18 @@ class MangaDex(val client: OkHttpClient, private val baseUrl: String = "https://
 
     override suspend fun chapters(mangaId: String, language: String): List<Chapter> {
         val all = mutableListOf<Chapter>()
-        var offset = 0
-        do {
+        val ids = hashSetOf<String>()
+        val pagingLimit = 10_000
+        var expectedTotal: Int? = null
+        fun incomplete(): Nothing = throw IOException("Incomplete chapter list from MangaDex. Please refresh.")
+        while (true) {
+            val offset = all.size
+            val pageSize = minOf(500, pagingLimit - offset)
             val result =
                 json(
                     "manga/$mangaId/feed",
                     listOf(
-                        "limit" to "500",
+                        "limit" to "$pageSize",
                         "offset" to "$offset",
                         "includes[]" to "scanlation_group",
                         "order[chapter]" to "asc",
@@ -222,20 +227,25 @@ class MangaDex(val client: OkHttpClient, private val baseUrl: String = "https://
                         if (language == "*") emptyList()
                         else listOf("translatedLanguage[]" to language),
                 )
-            val batch = result.getJSONArray("data").objects()
-            val total = result.getInt("total")
-            if (result.getInt("offset") != offset || (batch.isEmpty() && offset < total))
-                throw IOException("Incomplete chapter list from MangaDex. Please refresh.")
-            val previousIds = all.map { it.id }.toHashSet()
-            if (batch.isNotEmpty() && batch.all { it.getString("id") in previousIds })
-                throw IOException("MangaDex repeated a chapter page. Please refresh.")
-            all += batch.map { Chapter(it.getString("id"), mangaId, it.toString()) }
-            offset += batch.size
-            if (batch.isEmpty()) break
-            if (offset >= 10000 && offset < result.optInt("total"))
+            val total = result.opt("total") as? Int ?: incomplete()
+            if (result.opt("offset") != offset || total < offset ||
+                (expectedTotal != null && total != expectedTotal)
+            ) incomplete()
+            if (total > pagingLimit)
                 throw IOException("This title exceeds the source's chapter paging limit.")
-        } while (offset < result.optInt("total"))
-        return all.distinctBy { it.id }
+            expectedTotal = total
+            val batch = result.optJSONArray("data") ?: incomplete()
+            val count = batch.length()
+            if (count > pageSize || count > total - offset || (count == 0 && offset < total)) incomplete()
+            // Each row must contribute a new release before the offset can advance.
+            for (i in 0 until count) {
+                val row = batch.optJSONObject(i) ?: incomplete()
+                val id = row.opt("id") as? String ?: incomplete()
+                if (id.isBlank() || !ids.add(id)) incomplete()
+                all += Chapter(id, mangaId, row.toString())
+            }
+            if (all.size == total) return all
+        }
     }
 
     override suspend fun languages(mangaId: String): List<String> {
