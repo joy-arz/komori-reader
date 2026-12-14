@@ -6,6 +6,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.SavedStateHandle
+import androidx.room.Room
 import app.komori.data.*
 import app.komori.ui.*
 import coil.imageLoader
@@ -16,6 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import okhttp3.Protocol
@@ -28,6 +31,131 @@ import org.junit.Test
 
 class OfflineLibraryTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun continueWaitsForDelayedNewChapterInsteadOfRereading() = continueAcrossRefresh("new")
+    @Test fun unchangedFeedLeavesCompletionUntilExplicitReadAgain() = continueAcrossRefresh("unchanged")
+    @Test fun failedRefreshLeavesCompletionUntouched() = continueAcrossRefresh("failure")
+    @Test fun stalledRefreshLeavesCompletionUntouched() = continueAcrossRefresh("timeout")
+    @Test fun leavingDetailsCancelsDeferredContinue() = continueAcrossRefresh("back")
+    @Test fun unfinishedCachedChapterResumesBeforeRefresh() = continueAcrossRefresh("unfinished")
+
+    private fun continueAcrossRefresh(scenario: String) = runBlocking<Unit> {
+        val app = compose.activity.application as KomoriApp
+        val db = Room.inMemoryDatabaseBuilder(app, LibraryDatabase::class.java).build()
+        val book = Manga(UUID.randomUUID().toString(), "Continue fixture", "", "")
+        val rows = (1..11).map { n ->
+            val id = "${book.id}-$n"
+            Chapter(id, book.id, """{"id":"$id","attributes":{"chapter":"$n","pages":2,"translatedLanguage":"en"},"relationships":[{"type":"manga","id":"${book.id}"}]}""")
+        }
+        val entered = CountDownLatch(1)
+        val deliver = CountDownLatch(1)
+        val manifests = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val feedCalls = AtomicInteger()
+        val connected = java.util.concurrent.atomic.AtomicBoolean(true)
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val path = request.url.encodedPath
+            val body = when {
+                path == "/manga/${book.id}/feed" -> {
+                    feedCalls.incrementAndGet()
+                    entered.countDown()
+                    check(deliver.await(25, TimeUnit.SECONDS))
+                    if (scenario == "failure") throw java.io.IOException("Fixture refresh failure")
+                    val feed = if (scenario == "unchanged") rows.take(10) else rows
+                    """{"data":[${feed.joinToString(",") { it.json }}],"offset":0,"total":${feed.size}}"""
+                }
+                path == "/manga/${book.id}" -> """{"data":{"id":"${book.id}","attributes":{"title":{"en":"Continue fixture"}},"relationships":[]}}"""
+                path.startsWith("/at-home/server/") -> {
+                    manifests.add(path.substringAfterLast('/'))
+                    """{"baseUrl":"https://fixture.invalid","chapter":{"hash":"fixture","data":["1.png","2.png"],"dataSaver":["1.png","2.png"]}}"""
+                }
+                else -> error("Unexpected request $path")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("Fixture").body(body.toResponseBody()).build()
+        }.build()
+        val vm = withContext(Dispatchers.Main) {
+            ReaderViewModel(app, null, SavedStateHandle(), Sources(client, client), database = db, online = connected::get,
+                discoverySettings = MutableStateFlow(Settings(enabledSources = "mangadex")))
+        }
+        suspend fun awaitReader(stage: String) {
+            val ready = withTimeoutOrNull(5000) { vm.readerReady.first { it } }
+            assertNotNull("$stage: reader=${vm.reader.value?.id}, notice=${vm.notice.value}, " +
+                "error=${vm.error.value}, readerError=${vm.readerError.value}, status=${vm.chapterStatus.value}",
+                ready)
+        }
+        try {
+            db.dao().putManga(book)
+            db.dao().putShelf(Shelf(book.id, saved = true, lastRelease = rows[9].id))
+            db.dao().putTitlePreferences(TitlePreferences(book.id, language = "en"))
+            db.dao().saveFeed(book.id, "en", rows.take(10))
+            val completed = rows.take(if (scenario == "unfinished") 9 else 10)
+            completed.forEach { db.dao().putProgress(Progress(it.id, book.id, it.release().key, completed = true)) }
+            if (scenario == "unfinished")
+                db.dao().putProgress(Progress(rows[9].id, book.id, rows[9].release().key, page = 1))
+            val initialSession = vm.readerSession.value
+            val open = withContext(Dispatchers.Main) { vm.open(book, immediately = true) }
+            assertTrue(withContext(Dispatchers.IO) { entered.await(5, TimeUnit.SECONDS) })
+            if (scenario == "unfinished") {
+                awaitReader("Before feed delivery")
+                assertEquals(rows[9].id, vm.reader.value?.id)
+                assertEquals(1, vm.readerPage.value)
+            } else if (scenario == "back") {
+                withContext(Dispatchers.Main) { vm.back() }
+            } else {
+                val early = withTimeoutOrNull(750) { vm.reader.first { it != null } }
+                assertNull("Continue must not reread a finished chapter while refresh is pending", early)
+            }
+            if (scenario != "timeout") deliver.countDown()
+            withTimeout(if (scenario == "timeout") 22_000 else 5000) { open.join() }
+            if (scenario == "timeout") {
+                assertTrue(vm.chapterStatus.value.contains("Refresh failed"))
+                deliver.countDown()
+            }
+            when (scenario) {
+                "new", "unfinished" -> {
+                    awaitReader("After feed handling")
+                    val expected = if (scenario == "new") rows.last().id else rows[9].id
+                    assertEquals(expected, vm.reader.value?.id)
+                    assertEquals(initialSession + 1, vm.readerSession.value)
+                    assertEquals(listOf(expected), manifests.toList())
+                }
+                "back" -> assertNull(vm.selected.value)
+                "failure", "timeout" -> {
+                    assertTrue(vm.notice.value.orEmpty().startsWith("Using saved chapters."))
+                    assertFalse(vm.notice.value.orEmpty().contains("caught up", ignoreCase = true))
+                    assertNull(vm.reader.value)
+                }
+                else -> {
+                    withTimeout(5000) { vm.notice.first { it.orEmpty().contains("caught up", ignoreCase = true) } }
+                    assertNull(vm.reader.value)
+                }
+            }
+            if (scenario == "unfinished") {
+                connected.set(false)
+                withContext(Dispatchers.Main) { vm.closeReader(); vm.open(book, immediately = true) }.join()
+                awaitReader("After connectivity drops")
+                assertEquals(rows[9].id, vm.reader.value?.id)
+                assertEquals(1, vm.readerPage.value)
+                assertEquals(1, feedCalls.get())
+                assertEquals(listOf(rows[9].id), manifests.toList())
+            }
+            completed.forEach { assertTrue(db.dao().progress(it.id)?.completed == true) }
+            if (scenario == "unchanged") {
+                assertTrue(manifests.isEmpty())
+                withContext(Dispatchers.Main) { vm.startReading(fromBeginning = true) }.join()
+                awaitReader("After explicit Read again")
+                assertEquals(rows.first().id, vm.reader.value?.id)
+            }
+            if (scenario in setOf("back", "failure", "timeout")) assertTrue(manifests.isEmpty())
+        } finally {
+            deliver.countDown()
+            withContext(Dispatchers.Main) { vm.closeReader() }
+            vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+            db.close()
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+    }
 
     @OptIn(coil.annotation.ExperimentalCoilApi::class)
     @Test fun downloadedTitleOpensWithoutNetworkAndCoverSurvivesCacheEviction() = runBlocking<Unit> {

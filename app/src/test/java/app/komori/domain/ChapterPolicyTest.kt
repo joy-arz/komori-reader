@@ -117,6 +117,15 @@ class ChapterPolicyTest {
     }
 
     @Test
+    fun `continue stays caught up until refresh adds an unread chapter`() {
+        val cached = (1..10).map { chapter("$it", "$it") }
+        val completed = cached.map { it.key }.toSet()
+        assertNull(ChapterPolicy.start(cached, "10", completed, reread = false))
+        assertEquals("11", ChapterPolicy.start(cached + chapter("11", "11"), "10", completed, reread = false)?.id)
+        assertEquals("1", ChapterPolicy.start(cached, "10", completed, reread = true)?.id)
+    }
+
+    @Test
     fun `new unread chapter takes precedence over reread`() {
         val releases = listOf(chapter("a"), chapter("b", "2"))
         assertEquals("b", ChapterPolicy.start(releases, "a", setOf(releases[0].key), true)?.id)
