@@ -10,9 +10,10 @@ class NavigationStateTest {
         assertEquals(39, old.page)
         assertNull(old.readerOffline)
         assertNull(old.readerFraction)
+        assertFalse(old.readerCompleteOnly)
         for (destination in ReaderDestination.entries) {
             val state = old.copy(readerDestination = destination, readerOffline = true,
-                readerFraction = .25f.takeIf { destination == ReaderDestination.CHECKPOINT })
+                readerFraction = .25f.takeIf { destination == ReaderDestination.CHECKPOINT }, readerCompleteOnly = true)
             assertEquals(state, NavigationState.decode(state.encode()))
         }
     }
