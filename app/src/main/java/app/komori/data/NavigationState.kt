@@ -18,6 +18,7 @@ data class NavigationState(
     val readerDestination: ReaderDestination = ReaderDestination.CHECKPOINT,
     val readerOffline: Boolean? = null,
     val readerFraction: Float? = null,
+    val readerCompleteOnly: Boolean = false,
 ) {
     fun encode(): String = JSONObject()
         .put("tab", tab.coerceIn(0, 4)).put("source", source.take(64)).put("query", query.take(512))
@@ -31,6 +32,7 @@ data class NavigationState(
                 put("readerDestination", readerDestination.name)
                 readerOffline?.let { put("readerOffline", it) }
                 readerFraction?.takeIf(Float::isFinite)?.let { put("readerFraction", it.coerceIn(0f, 1f).toDouble()) }
+                if (readerCompleteOnly) put("readerCompleteOnly", true)
             }
         }
         .apply { creator?.let { put("creator", JSONObject().put("id", it.id.take(2048)).put("name", it.name.take(512)).put("role", it.role.take(32))) } }
@@ -51,7 +53,8 @@ data class NavigationState(
                     ReaderDestination.entries.firstOrNull { it.name == o.optString("readerDestination") }
                         ?: ReaderDestination.CHECKPOINT,
                     o.opt("readerOffline") as? Boolean,
-                    o.optDouble("readerFraction").takeIf(Double::isFinite)?.coerceIn(0.0, 1.0)?.toFloat())
+                    o.optDouble("readerFraction").takeIf(Double::isFinite)?.coerceIn(0.0, 1.0)?.toFloat(),
+                    o.optBoolean("readerCompleteOnly"))
             } catch (_: org.json.JSONException) { null }
         }
     }

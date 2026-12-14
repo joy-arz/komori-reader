@@ -123,6 +123,13 @@ class ReaderViewModel(
 
     private var query = ""
     private var offlineLanguage: String? = null
+    private var readerCatalog: ReaderCatalog? = null
+
+    private fun showReaderCatalog(catalog: ReaderCatalog, saved: List<Download>) {
+        readerCatalog = catalog
+        chapters.value = catalog.project(saved)
+    }
+
     private var nextOffset = 1
     private val paginationIds = mutableSetOf<String>()
     private var creatorFilter: Creator? = null
@@ -157,6 +164,7 @@ class ReaderViewModel(
         val destination: ReaderDestination,
         val index: Int = 0,
         val fraction: Float? = null,
+        val completeOnly: Boolean = false,
     )
     private data class ReaderNavigation(val session: Int, val request: ReadRequest)
     private val readerNavigation = MutableStateFlow<ReaderNavigation?>(null)
@@ -221,6 +229,7 @@ class ReaderViewModel(
         val updates: Boolean,
         val continuation: BrowseContinuation?,
         val pendingDetailFeed: Boolean,
+        val readerCatalog: ReaderCatalog?,
     )
 
     private val history = ArrayDeque<NavigationSnapshot>()
@@ -251,6 +260,7 @@ class ReaderViewModel(
                 updatesVisible.value,
                 browseContinuation,
                 pendingDetailFeed,
+                readerCatalog,
             )
         )
         if (history.size > 30) history.removeFirst()
@@ -730,29 +740,17 @@ class ReaderViewModel(
         download: Download,
         startReading: Boolean = true,
         chooseStart: Boolean = false,
+        dismissUpdates: Boolean = false,
     ): Job {
         cancelReadEntry()
         cancelDetails()
         val generation = detailGeneration
         val initialReadGeneration = readEntryGeneration
         return task {
-            val checked =
-                withContext(Dispatchers.IO) {
-                    val current = dao.download(download.releaseId)
-                    if (current?.state in DownloadPolicy.activeStates) current
-                    else
-                        ChapterFiles.locked(download.releaseId) {
-                            if (
-                                dao.download(download.releaseId)?.state !in
-                                    DownloadPolicy.activeStates
-                            )
-                                reconcileDownload(app, download.releaseId)
-                            dao.download(download.releaseId)
-                        }
-                } ?: return@task
+            val checked = if (chooseStart) null else inspectReaderCopy(download.releaseId) ?: return@task
             currentCoroutineContext().ensureActive()
             if (generation != detailGeneration || initialReadGeneration != readEntryGeneration) return@task
-            if (checked.done == 0) {
+            if (checked?.done == 0) {
                 notice.value = if (checked.state == "Needs repair")
                     "No intact saved pages remain. Choose Repair to download them again."
                 else "No intact saved pages remain. See this chapter’s status in Downloads."
@@ -760,31 +758,20 @@ class ReaderViewModel(
             }
             val book = dao.manga(download.mangaId) ?: return@task
             val rows = dao.chapters(book.id).map { it.release() }
-            val complete =
-                dao.observeDownloads()
-                    .first()
-                    .filter { it.done > 0 }
-                    .associate { it.releaseId to it.total }
+            val saved = dao.observeDownloads().first()
             currentCoroutineContext().ensureActive()
             if (generation != detailGeneration || initialReadGeneration != readEntryGeneration) return@task
-            if (selected.value?.id != book.id) pushScreen(cancelDetail = false)
+            if (selected.value?.id != book.id || dismissUpdates && updatesVisible.value) pushScreen(cancelDetail = false)
+            if (dismissUpdates) updatesVisible.value = false
             val entry = navigationEntry.value
             val readGeneration = readEntryGeneration
             selected.value = book
-            chapters.value =
-                retainDownloadedChapters(
-                    emptyList(),
-                    rows,
-                    if (checked.done > 0) complete + (checked.releaseId to checked.total)
-                    else complete,
-                )
+            showReaderCatalog(ReaderCatalog(book.id, emptyList(), rows, offline = true), saved)
+            offlineLanguage = if (chooseStart) "*" else chapters.value.find { it.id == download.releaseId }?.language ?: "*"
             val release =
                 if (chooseStart) {
-                    val ordered =
-                        ChapterPolicy.select(
-                            chapters.value,
-                            ChapterPreferences("*", settings.value.smart),
-                        )
+                    val complete = saved.filter { it.completeReaderCopy }.mapTo(hashSetOf()) { it.releaseId }
+                    val ordered = selectReaderChapters(chapters.value.filter { it.id in complete })
                     ChapterPolicy.start(
                         ordered,
                         dao.shelf(book.id)?.lastRelease,
@@ -799,11 +786,23 @@ class ReaderViewModel(
             currentCoroutineContext().ensureActive()
             if (generation != detailGeneration || entry != navigationEntry.value ||
                 readGeneration != readEntryGeneration || selected.value?.id != book.id) return@task
-            if (release == null) return@task
+            if (release == null) {
+                if (startReading) notice.value = "No complete offline chapter is available. Open a partial copy from Downloads."
+                return@task
+            }
             offlineLanguage = release.language
             chapterStatus.value = "Saved chapter list · Offline"
-            if (startReading) read(release)
+            if (startReading) read(release, completeOnly = chooseStart)
         }.also { detailJob = it }
+    }
+
+    private suspend fun inspectReaderCopy(id: String): Download? = withContext(Dispatchers.IO) {
+        val current = dao.download(id)
+        if (current == null || current.state in DownloadPolicy.activeStates) return@withContext current
+        ChapterFiles.locked(id) {
+            reconcileDownload(app, id)
+            dao.download(id)
+        }
     }
 
     private suspend fun publishDiscovery(key: String, write: suspend () -> Unit) {
@@ -818,9 +817,10 @@ class ReaderViewModel(
     fun open(manga: Manga, immediately: Boolean = false): Job = openDetails(manga, immediately)
 
     private fun openDetails(manga: Manga, immediately: Boolean = false, restoring: Boolean = false): Job {
-        if (!restoring && selected.value?.id != manga.id) pushScreen()
+        if (!restoring && (selected.value?.id != manga.id || updatesVisible.value)) pushScreen()
         searchJob?.cancel()
         offlineLanguage = null
+        readerCatalog = null
         cancelReadEntry()
         cancelDetails()
         val generation = detailGeneration
@@ -852,31 +852,17 @@ class ReaderViewModel(
                 selected.value = baseManga
                 val snapshot = dao.feed(manga.id, language)
                 val cachedRows = dao.chapters(manga.id)
-                val snapshotIds =
-                    snapshot?.let {
-                        val ids = org.json.JSONArray(it.releaseIds)
-                        (0 until ids.length()).map { i -> ids.getString(i) }.toSet()
-                    }
-                val completedDownloads =
-                    dao.observeDownloads()
-                        .first()
-                        .filter { it.mangaId == manga.id && it.state == "Complete" }
-                        .associate { it.releaseId to it.total }
+                val saved = dao.observeDownloads().first()
+                val completedDownloads = saved.any { it.mangaId == manga.id && it.completeReaderCopy }
                 val localChapters =
                     cachedRows
                         .map { it.release() }
                         .filter { language == "*" || it.language == language }
-                val cached =
-                    retainDownloadedChapters(
-                        cachedRows
-                            .filter { snapshotIds == null || it.id in snapshotIds }
-                            .map { it.release() }
-                            .filter { language == "*" || it.language == language },
-                        localChapters,
-                        completedDownloads,
-                    )
                 checkDetails()
-                chapters.value = cached
+                val active = activeFeedReleases(localChapters, dao.feeds(manga.id))
+                checkDetails()
+                showReaderCatalog(ReaderCatalog(manga.id, active, localChapters, offline = false), saved)
+                val cached = chapters.value
                 val key = sourceKey(manga.id)
                 if (key == "local") {
                     if (stored == null) dao.putManga(baseManga)
@@ -889,14 +875,14 @@ class ReaderViewModel(
                 }
                 fun showSavedDownloads(start: Boolean) {
                     pendingDetailFeed = false
-                    val available = retainDownloadedChapters(emptyList(), cachedRows.map { it.release() }, completedDownloads)
-                    chapters.value = available
+                    showReaderCatalog(ReaderCatalog(manga.id, emptyList(), cachedRows.map { it.release() }, offline = true), saved)
+                    val available = chapters.value
                     offlineLanguage = language.takeIf { it == "*" || available.any { row -> row.language == it } } ?: "*"
                     chapterStatus.value = "Downloaded chapters · Offline"
                     sourceLanguages.value = available.map { it.language }.distinct()
                     if (start) startIfRequested()
                 }
-                if (!online() && completedDownloads.isNotEmpty()) {
+                if (!online() && saved.any { it.mangaId == manga.id && it.done > 0 }) {
                     showSavedDownloads(immediately)
                     return@task
                 }
@@ -904,11 +890,10 @@ class ReaderViewModel(
                 // for the full catalog rather than treating a partial legacy cache as complete.
                 loading.value = cached.isEmpty()
                 var started = false
-                var publishedFeed = false
                 try {
                     discovery.request(key) {
                         if (immediately && cached.isNotEmpty() &&
-                            (completedDownloads.isNotEmpty() || snapshot != null && dao.shelf(manga.id)?.lastRelease != null)
+                            (completedDownloads || snapshot != null && dao.shelf(manga.id)?.lastRelease != null)
                         ) {
                             discovery.check(key)
                             checkDetails()
@@ -925,11 +910,10 @@ class ReaderViewModel(
                             }
                             discovery.check(key)
                             checkDetails()
-                            chapters.value = retainDownloadedChapters(
-                                fresh.map { it.release() }, localChapters, completedDownloads,
-                            )
+                            val live = dao.observeDownloads().first()
+                            checkDetails()
+                            showReaderCatalog(ReaderCatalog(manga.id, fresh.map { it.release() }, localChapters, offline = false), live)
                             chapterStatus.value = "${fresh.size} releases returned by ${sourceName(manga.id)} · Updated now"
-                            publishedFeed = true
                         } catch (e: DiscoveryDenied) {
                             throw e
                         } catch (e: IOException) {
@@ -972,9 +956,8 @@ class ReaderViewModel(
                     }
                 } catch (_: DiscoveryDenied) {
                     checkDetails()
-                    if (completedDownloads.isNotEmpty()) showSavedDownloads(immediately && !started)
+                    if (saved.any { it.mangaId == manga.id && it.done > 0 }) showSavedDownloads(immediately && !started)
                     else {
-                        if (!publishedFeed) chapters.value = cached
                         sourceLanguages.value = emptyList()
                         chapterStatus.value = "Source disabled · Saved chapters only"
                     }
@@ -1002,6 +985,7 @@ class ReaderViewModel(
             previous = history.removeLastOrNull()
         }
         if (previous == null) {
+            readerCatalog = null
             selected.value = null
             chapters.value = emptyList()
             error.value = null
@@ -1026,6 +1010,7 @@ class ReaderViewModel(
             tags.value = previous.tags
             selected.value = previous.title
             chapters.value = previous.chapters
+            previous.readerCatalog?.let { showReaderCatalog(it, downloads.value) } ?: run { readerCatalog = null }
             sourceLanguages.value = previous.languages
             chapterStatus.value = previous.status
             offlineLanguage = previous.offlineLanguage
@@ -1043,11 +1028,13 @@ class ReaderViewModel(
             ?: sourceReadingLanguage(selected.value?.id.orEmpty(), settings.value.language,
                 preferences.value.find { it.mangaId == selected.value?.id }?.language.orEmpty())
 
-    fun selectedChapters(): List<Release> {
+    fun selectedChapters(): List<Release> = selectReaderChapters(chapters.value)
+
+    private fun selectReaderChapters(rows: List<Release>): List<Release> {
         val pref = preferences.value.find { it.mangaId == selected.value?.id }
         val current = shelf.value.find { it.mangaId == selected.value?.id }?.lastRelease
         return ChapterPolicy.select(
-            chapters.value,
+            rows,
             ChapterPreferences(
                 chapterLanguage(),
                 settings.value.smart,
@@ -1425,7 +1412,10 @@ class ReaderViewModel(
         val title = selected.value?.id
         val session = readerSession.value
         return task {
-            val available = selectedChapters()
+            val available = if (offlineLanguage == null || sourceKey(title.orEmpty()) == "local") selectedChapters() else {
+                val complete = dao.observeDownloads().first().filter { it.completeReaderCopy }.mapTo(hashSetOf()) { it.releaseId }
+                selectReaderChapters(chapters.value.filter { it.id in complete })
+            }
             val last = shelf.value.find { it.mangaId == title }?.lastRelease
             val completed = dao.observeProgressForManga(title.orEmpty()).first()
                 .filter { it.completed }.map { it.chapterKey }.toSet()
@@ -1442,28 +1432,33 @@ class ReaderViewModel(
                 return@task
             }
             readEntryJob = null
-            read(next, restart = fromBeginning || next.key in completed)
+            read(next, restart = fromBeginning || next.key in completed, completeOnly = offlineLanguage != null)
         }.also { readEntryJob = it }
     }
 
-    fun read(chapter: Release, restart: Boolean = false, preserveRetries: Boolean = false, requestedPage: Int? = null) =
+    fun read(chapter: Release, restart: Boolean = false, preserveRetries: Boolean = false, requestedPage: Int? = null,
+        completeOnly: Boolean = false,
+    ) =
         read(ReadRequest(chapter, offlineLanguage != null, when {
             requestedPage == Int.MAX_VALUE -> ReaderDestination.LAST
             requestedPage != null -> ReaderDestination.PAGE
             restart -> ReaderDestination.FIRST
             else -> ReaderDestination.RESUME
-        }, index = requestedPage?.takeUnless { it == Int.MAX_VALUE }?.coerceAtLeast(0) ?: 0), preserveRetries)
+        }, index = requestedPage?.takeUnless { it == Int.MAX_VALUE }?.coerceAtLeast(0) ?: 0,
+            completeOnly = completeOnly), preserveRetries)
 
     private fun read(request: ReadRequest, preserveRetries: Boolean = false) {
-        val chapter = request.chapter
-        if (!chapter.readable) {
+        val input = request.chapter
+        val sourceRow = readerCatalog?.takeIf { !it.offline && !request.offline }?.active?.find { it.id == input.id }
+        if (!input.readable) {
             notice.value =
-                if (chapter.unavailable)
-                    "${sourceName(chapter.id)} marks this chapter unavailable. Open its source page for access information."
+                if (input.unavailable)
+                    "${sourceName(input.id)} marks this chapter unavailable. Open its source page for access information."
                 else
                     "This chapter has no native reader pages. Open its external link from the chapter row if available."
             return
         }
+        val chapter = sourceRow ?: input
         cancelReadEntry()
         webtoonCheckpoint?.takeIf { it.first == readerSession.value }?.second?.invoke()
         val outgoing = reader.value?.takeIf { readerReady.value && it.id != chapter.id }
@@ -1498,7 +1493,17 @@ class ReaderViewModel(
         pageJob =
             viewModelScope.launch {
                 try {
-                    val resolved = resolveChapter(chapter, session = session)
+                    val imported = sourceKey(chapter.mangaId) == "local"
+                    val saved = dao.download(chapter.id)
+                    val savedOnly = !imported && (request.offline || !canStreamChapter(chapter))
+                    if (request.completeOnly && !imported && saved?.completeReaderCopy != true)
+                        throw ContentFailure("This copy is no longer complete. Choose Repair or explicitly open its saved pages.")
+                    if (!chapter.readable && saved?.completeReaderCopy != true)
+                        throw ContentFailure("This chapter is no longer available to read.")
+                    val standalone = !request.offline && saved == null && standaloneLocalChapter(chapter)
+                    if (savedOnly && !standalone && (saved == null || saved.done == 0 || saved.total <= 0))
+                        throw ContentFailure("The saved chapter is unavailable. Repair the download or open it online.")
+                    val resolved = resolveChapter(chapter, session = session, offlineOnly = savedOnly, allowPartial = !request.completeOnly)
                     val previous = dao.progress(chapter.id)
                     currentCoroutineContext().ensureActive()
                     if (session != readerSession.value) return@launch
@@ -1511,7 +1516,17 @@ class ReaderViewModel(
                         ReaderDestination.PAGE, ReaderDestination.CHECKPOINT -> request.index
                         ReaderDestination.RESUME -> if (resume) previous?.page ?: 0 else 0
                     }
-                    readerPage.value = page.coerceIn(0, (resolved.pages - 1).coerceAtLeast(0))
+                    val bounded = page.coerceIn(0, (resolved.pages - 1).coerceAtLeast(0))
+                    val opening = if (savedOnly && saved != null && !saved.completeReaderCopy) withContext(Dispatchers.IO) {
+                        fun intact(index: Int) = !repairMarker(app, chapter.id, index).exists() && validImage(pageFile(app, chapter.id, index))
+                        bounded.takeIf(::intact) ?: (0 until resolved.pages).firstOrNull {
+                            currentCoroutineContext().ensureActive()
+                            intact(it)
+                        } ?: throw ContentFailure("No intact saved pages remain. Repair the download.")
+                    } else bounded
+                    currentCoroutineContext().ensureActive()
+                    if (session != readerSession.value) return@launch
+                    readerPage.value = opening
                     pinReaderPages(readerCacheOwner, listOf(resolved to readerPage.value))
                     readerScroll.value = when {
                         request.fraction != null && page == readerPage.value -> request.fraction
@@ -1541,6 +1556,7 @@ class ReaderViewModel(
         if (session != readerSession.value || reader.value?.id != chapter.id) return
         readerNavigation.value = ReaderNavigation(session, ReadRequest(
             chapter, offlineLanguage != null, ReaderDestination.CHECKPOINT, readerPage.value, readerScroll.value,
+            completeOnly = readerNavigation.value?.request?.completeOnly == true,
         ))
         persistNavigation()
     }
@@ -1564,17 +1580,41 @@ class ReaderViewModel(
         }
     }
 
-    suspend fun resolveChapter(chapter: Release, speculative: Boolean = false, session: Int = readerSession.value): Release {
+    private fun canStreamChapter(chapter: Release): Boolean {
+        val catalog = readerCatalog?.takeIf { !it.offline && it.titleId == chapter.mangaId }
+        val active = catalog?.active?.find { it.id == chapter.id }
+        return when {
+            active != null -> active.copy(local = false).readable
+            catalog?.retained?.any { it.id == chapter.id } == true -> false
+            else -> !chapter.local && chapter.readable
+        }
+    }
+
+    private fun standaloneLocalChapter(chapter: Release): Boolean =
+        chapter.local && chapter.pages > 0 && readerCatalog?.titleId != chapter.mangaId
+
+    suspend fun resolveChapter(
+        chapter: Release, speculative: Boolean = false, session: Int = readerSession.value,
+        offlineOnly: Boolean = readerNavigation.value?.request?.offline == true,
+        allowPartial: Boolean = false,
+    ): Release {
         if (session != readerSession.value) throw CancellationException()
         val inventory = readerInventory
-        inventory?.get(chapter.id)?.let { return chapter.copy(pages = it.count) }
+        if (!offlineOnly || allowPartial)
+            inventory?.get(chapter.id)?.let { return chapter.copy(pages = it.count, local = it.savedOnly || offlineOnly) }
         val saver = inventory?.saver ?: settings.value.saver
-        val saved = dao.download(chapter.id)
         val imported = sourceKey(chapter.mangaId) == "local"
+        val savedOnly = offlineOnly || imported || !canStreamChapter(chapter)
+        val saved = if (offlineOnly && !allowPartial && !imported && !speculative) inspectReaderCopy(chapter.id) else dao.download(chapter.id)
+        if (offlineOnly && !allowPartial && !imported && saved?.completeReaderCopy != true)
+            throw ContentFailure("This copy is no longer complete. Choose Repair or explicitly open its saved pages.")
         val offline = when {
-            saved?.state == "Complete" && saved.total > 0 && saved.done == saved.total ->
+            saved?.completeReaderCopy == true ->
                 ReaderInventorySession.Chapter(saved.total, authoritative = true)
-            chapter.local || imported -> ReaderInventorySession.Chapter(
+            savedOnly && !imported && !(saved == null && standaloneLocalChapter(chapter)) &&
+                (saved == null || saved.done == 0 || saved.total <= 0) ->
+                throw ContentFailure("The saved chapter is unavailable. Repair the download or open it online.")
+            savedOnly -> ReaderInventorySession.Chapter(
                 saved?.total?.takeIf { it > 0 } ?: chapter.pages,
                 authoritative = imported && saved == null,
             )
@@ -1592,8 +1632,8 @@ class ReaderViewModel(
         }
         currentCoroutineContext().ensureActive()
         if (session != readerSession.value || inventory !== readerInventory) throw CancellationException()
-        if (!speculative) inventory?.put(chapter.id, resolved)
-        return chapter.copy(pages = resolved.count)
+        if (!speculative) inventory?.put(chapter.id, resolved.copy(savedOnly = savedOnly))
+        return chapter.copy(pages = resolved.count, local = savedOnly)
     }
 
     internal fun knownReaderPageCount(chapter: Release): Int? =
@@ -1613,13 +1653,13 @@ class ReaderViewModel(
         pageRetries.reset("manifest-${chapter.id}-${readerDataSaver()}")
     }
 
-    fun previousChapter(chapter: Release): Release? = ReaderContinuity.previous(selectedChapters(), chapter)
+    fun previousChapter(chapter: Release): Release? = ReaderContinuity.previous(continuationChapters(chapter), chapter)
 
     fun jumpTo(chapter: Release, page: Int = 0) = read(chapter, requestedPage = page.coerceAtLeast(0))
 
     fun previousChapter() {
         val current = reader.value ?: return
-        previousChapter(current)?.let { jumpTo(it, Int.MAX_VALUE) }
+        previousChapter(current)?.let { read(it, requestedPage = Int.MAX_VALUE, completeOnly = offlineLanguage != null) }
     }
 
     fun numberSetting(key: String, value: Int) = task {
@@ -1646,13 +1686,22 @@ class ReaderViewModel(
         return task {
             val title = dao.manga(update.mangaId) ?: return@task
             val release = if (update.kind == "chapter") dao.chapter(update.releaseId)?.release() else null
+            val saved = release?.let { dao.download(it.id) }
             currentCoroutineContext().ensureActive()
             if (generation != readEntryGeneration || entry != navigationEntry.value ||
                 selection != selected.value?.id || session != readerSession.value) return@task
             readEntryJob = null
-            open(title)
-            updatesVisible.value = false
-            release?.takeIf { it.mangaId == title.id }?.let { read(it) }
+            if (release?.mangaId == title.id && !online() && saved != null && saved.done > 0) {
+                readOffline(saved, dismissUpdates = true)
+            } else {
+                open(title)
+                updatesVisible.value = false
+                release?.takeIf { it.mangaId == title.id }?.let {
+                    if (!online() && sourceKey(title.id) != "local") {
+                        notice.value = "The chapter is not available offline."
+                    } else read(if (saved?.completeReaderCopy == true) it.copy(pages = saved.total, local = true) else it)
+                }
+            }
         }.also { readEntryJob = it }
     }
     val pendingAdultSource = MutableStateFlow<String?>(null)
@@ -1675,8 +1724,14 @@ class ReaderViewModel(
     }
     fun choiceSetting(key: String, value: String) = task { app.settings.choice(key, value) }
 
+    private fun continuationChapters(chapter: Release): List<Release> {
+        if (offlineLanguage == null || sourceKey(chapter.mangaId) == "local") return selectedChapters()
+        val complete = downloads.value.filter { it.completeReaderCopy }.mapTo(hashSetOf()) { it.releaseId }
+        return selectReaderChapters(chapters.value.filter { it.id == chapter.id || it.id in complete })
+    }
+
     fun nextChapter(chapter: Release): Release? =
-        selectedChapters()
+        continuationChapters(chapter)
             .dropWhile { it.id != chapter.id }
             .drop(1)
             .firstOrNull { it.key != chapter.key && it.readable }
@@ -1972,6 +2027,9 @@ class ReaderViewModel(
         ignoreDownload: Boolean = false,
     ): File {
         val saver = dataSaver
+        val offlineOnly = readerInventory?.get(chapter.id)?.savedOnly == true ||
+            readerNavigation.value?.request?.offline == true || !canStreamChapter(chapter)
+        val imported = sourceKey(chapter.mangaId) == "local"
         val inventoryUrls = readerInventory?.takeIf { it.saver == saver }?.get(chapter.id)?.urls
         val useSaved = !ignoreDownload && (chapter.id to page) !in transientReaderRetries
         // Disk hits must never queue behind an unrelated slow network request.
@@ -1981,7 +2039,7 @@ class ReaderViewModel(
             val cachedPage = cachedReaderPage(chapter.id, page, saver)
             when {
                 useSaved && validImage(offline) -> offline
-                validImage(cachedPage) -> cachedPage.also { ReaderCacheAccess.touch(it) }
+                !offlineOnly && !imported && validImage(cachedPage) -> cachedPage.also { ReaderCacheAccess.touch(it) }
                 else -> null
             }
         }
@@ -1994,7 +2052,7 @@ class ReaderViewModel(
                     return@withContext downloaded
                 }
                 // A missing or invalid file in a completed remote download is different from a transient decoder retry.
-                if (useSaved && !speculative && !chapter.local && sourceKey(chapter.mangaId) != "local" &&
+                if (useSaved && !speculative && !imported &&
                     dao.download(chapter.id)?.state == "Complete") {
                     ChapterFiles.locked(chapter.id) {
                         if (dao.download(chapter.id)?.state == "Complete" &&
@@ -2005,8 +2063,10 @@ class ReaderViewModel(
                     }
                 }
                 val repairVersion = ChapterFiles.version(chapter.id)
-                if (chapter.local || sourceKey(chapter.mangaId) == "local")
+                if (imported)
                     throw ContentFailure("This local page is unavailable. Import the comic again to restore its files.")
+                if (offlineOnly)
+                    throw ContentFailure("This saved page is unavailable. Repair the download to restore it.")
                 val cacheDir = File(app.cacheDir, "reader").apply { mkdirs() }
                 val target = cachedReaderPage(chapter.id, page, saver)
                 if (validImage(target) && !repairMarker(app, chapter.id, page).exists()) {
@@ -2191,7 +2251,7 @@ class ReaderViewModel(
             try {
                 // Advancing is navigation, not evidence of a rendered final page.
                 if (session != readerSession.value || reader.value?.id != chapter.id) return@task
-                if (next != null) read(next, restart = true)
+                if (next != null) read(next, restart = true, completeOnly = offlineLanguage != null)
                 else {
                     closeReader()
                     notice.value = "You're caught up with the available chapters."
@@ -2306,6 +2366,7 @@ class ReaderViewModel(
             reader = request?.chapter?.id.orEmpty(), page = request?.index ?: 0, creator = activeCreator.value,
             readerDestination = request?.destination ?: ReaderDestination.CHECKPOINT,
             readerOffline = request?.offline, readerFraction = request?.fraction,
+            readerCompleteOnly = request?.completeOnly == true,
         ).encode()
     }
 
@@ -2319,6 +2380,11 @@ class ReaderViewModel(
     }
 
     init {
+        viewModelScope.launch {
+            downloads.collect { saved ->
+                readerCatalog?.takeIf { it.titleId == selected.value?.id }?.let { chapters.value = it.project(saved) }
+            }
+        }
         viewModelScope.launch {
             discovery.sources.collect { keys ->
                 val previous = allowedDiscoverySources.value
@@ -2366,21 +2432,20 @@ class ReaderViewModel(
         val title = restored.title.takeIf { it.isNotEmpty() }?.let { dao.manga(it) } ?: return
         selected.value = title
         val rows = dao.chapters(title.id).map { it.release() }
-        chapters.value = rows
         val release = restored.reader.takeIf { it.isNotEmpty() }?.let { dao.chapter(it)?.release() }
         if (release == null || release.mangaId != title.id) {
             if (restored.readerOffline == true) notice.value = "The saved chapter is no longer available offline."
             else open(title)
             return
         }
-        val downloaded = dao.download(release.id)?.takeIf { it.state == "Complete" && it.total > 0 }
-        val offline = restored.readerOffline ?: (downloaded != null)
+        val saved = dao.observeDownloads().first()
+        val downloaded = saved.firstOrNull { it.releaseId == release.id }
+        val offline = restored.readerOffline ?: (downloaded?.completeReaderCopy == true && !online())
+        val imported = sourceKey(title.id) == "local"
+        val active = activeFeedReleases(rows, dao.feeds(title.id))
+        showReaderCatalog(ReaderCatalog(title.id, active, rows, offline && !imported), saved)
         if (offline) {
-            val retained = dao.observeDownloads().first().filter {
-                it.mangaId == title.id && it.done > 0 && it.total > 0
-            }.associate { it.releaseId to it.total }
-            chapters.value = retainDownloadedChapters(emptyList(), (rows + release).distinctBy { it.id }, retained)
-            if (chapters.value.none { it.id == release.id } && sourceKey(title.id) != "local") {
+            if (chapters.value.none { it.id == release.id } && !imported) {
                 notice.value = "The saved chapter is no longer available offline."
                 return
             }
@@ -2388,6 +2453,6 @@ class ReaderViewModel(
             chapterStatus.value = "Saved chapter list · Offline"
         }
         read(ReadRequest(chapters.value.find { it.id == release.id } ?: release, offline,
-            restored.readerDestination, restored.page, restored.readerFraction))
+            restored.readerDestination, restored.page, restored.readerFraction, completeOnly = restored.readerCompleteOnly))
     }
 }

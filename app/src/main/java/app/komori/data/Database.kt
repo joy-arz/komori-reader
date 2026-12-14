@@ -323,8 +323,14 @@ private fun feedSnapshots(feeds: List<ChapterFeed>) = feeds.map { feed ->
     FeedSnapshot(feed.language, ids)
 }
 
+private fun List<FeedSnapshot>.includes(id: String, language: String): Boolean =
+    firstOrNull { it.language == "*" || it.language == language }?.let { id in it.ids } ?: true
+
 private fun List<FeedSnapshot>.active(id: String, release: Release): Boolean =
-    release.readable && (firstOrNull { it.language == "*" || it.language == release.language }?.let { id in it.ids } ?: true)
+    release.readable && includes(id, release.language)
+
+internal fun activeFeedReleases(rows: List<Release>, feeds: List<ChapterFeed>): List<Release> =
+    feedSnapshots(feeds).let { snapshots -> rows.filter { snapshots.includes(it.id, it.language) } }
 
 @Database(
     entities =

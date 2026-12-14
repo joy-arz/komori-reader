@@ -135,6 +135,7 @@ fun WebtoonReader(
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val chapterFeed by vm.chapters.collectAsStateWithLifecycle()
+    val downloads by vm.downloads.collectAsStateWithLifecycle()
     val titlePreferences by vm.preferences.collectAsStateWithLifecycle()
     val shelf by vm.shelf.collectAsStateWithLifecycle()
     val initialChapter = remember { chapter }
@@ -207,10 +208,10 @@ fun WebtoonReader(
     var previousLoading by remember { mutableStateOf(false) }
     var previousAttempt by remember { mutableIntStateOf(0) }
     val allowedGaps = remember { mutableStateListOf<String>() }
-    val previous = remember(head, chapterFeed, titlePreferences, shelf, settings) { vm.previousChapter(head) }
+    val previous = remember(head, chapterFeed, downloads, titlePreferences, shelf, settings) { vm.previousChapter(head) }
     val tail = window.last()
     val next =
-        remember(tail, chapterFeed, titlePreferences, shelf, settings) { vm.nextChapter(tail) }
+        remember(tail, chapterFeed, downloads, titlePreferences, shelf, settings) { vm.nextChapter(tail) }
     val nextCountdown =
         key(tail.id) {
             imageRetryCountdown(
