@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
@@ -42,6 +43,127 @@ class StreamingReaderPositionTest {
     }
 
     @Test fun delayedShortPageDoesNotSkipIntoFollowingPages() = delayedShortPage(1)
+
+    @Test fun scrollingPastSlowOpeningPageSavesTheLaterPosition() = openingAnchor(deliberateScroll = true)
+    @Test fun passiveSlowOpeningPageStillRestoresItsFraction() = openingAnchor(deliberateScroll = false)
+
+    private fun openingAnchor(deliberateScroll: Boolean) = runBlocking<Unit> {
+        val app = compose.activity.application as KomoriApp
+        val book = Manga(UUID.randomUUID().toString(), "Opening anchor fixture", "", "")
+        val chapter = Release("${book.id}-chapter", book.id, "1", null, "", "en", emptyList(), "", 4)
+        val entered = CountDownLatch(1)
+        val deliver = CountDownLatch(1)
+        val tall = image(1600)
+        val manifest = """{"baseUrl":"https://opening.invalid","chapter":{"hash":"${book.id}","data":["0.png","1.png","2.png","3.png"],"dataSaver":["0.png","1.png","2.png","3.png"]}}"""
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val body = if (request.url.host != "opening.invalid") manifest.toResponseBody() else {
+                if (request.url.pathSegments.last() == "0.png") {
+                    entered.countDown()
+                    check(deliver.await(20, TimeUnit.SECONDS))
+                }
+                tall.toResponseBody()
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("Fixture").body(body).build()
+        }.build()
+        val previous = app.settings.flow.first()
+        val vm = withContext(Dispatchers.Main) { ReaderViewModel(app, Sources(client, client)) }
+        fun show(list: LazyListState) = compose.runOnUiThread {
+            compose.activity.setContent {
+                MaterialTheme {
+                    Box(Modifier.width(300.dp).height(550.dp).testTag("opening-viewport")) {
+                        key(list) { WebtoonReader(vm, chapter, state = list) }
+                    }
+                }
+            }
+        }
+        try {
+            app.settings.set("resume", true)
+            app.settings.number("preloadPages", 0)
+            app.settings.set("continuousChapters", false)
+            withTimeout(5000) { vm.settings.first { it.resume && it.preloadPages == 0 && !it.continuousChapters } }
+            app.dao.putManga(book)
+            app.dao.putProgress(Progress(chapter.id, book.id, chapter.key, page = 0, scroll = .35f))
+            withContext(Dispatchers.Main) { vm.selected.value = book; vm.chapters.value = listOf(chapter); vm.read(chapter) }
+            withTimeout(5000) { vm.readerReady.first { it } }
+            val list = LazyListState(1)
+            show(list)
+            compose.waitUntil(10000) { entered.count == 0L }
+            if (!deliberateScroll) {
+                withContext(Dispatchers.Main) { list.scrollBy(32f) }
+                assertEquals(.35f, vm.readerScroll.value, .002f)
+                deliver.countDown()
+                compose.waitUntil(10000) {
+                    val first = list.layoutInfo.visibleItemsInfo.firstOrNull()
+                    first?.key == "${chapter.id}|0|0" && first.size > 0 &&
+                        kotlin.math.abs((-first.offset).toFloat() / first.size * (1024f / 1600f) - .35f) < .01f
+                }
+                assertEquals(.35f, vm.readerScroll.value, .01f)
+            } else {
+                val viewport = compose.onNodeWithTag("opening-viewport")
+                compose.waitUntil(5000) {
+                    compose.onAllNodesWithContentDescription("Ch. 1, page 2, part 1 of 2").fetchSemanticsNodes().isNotEmpty()
+                }
+                viewport.performTouchInput {
+                    swipe(start = center, end = center.copy(y = center.y - height * .40f), durationMillis = 700)
+                }
+                val oldKey = "${chapter.id}|0|0"
+                val laterKey = "${chapter.id}|1|0"
+                compose.waitUntil(5000) {
+                    !list.isScrollInProgress && list.layoutInfo.visibleItemsInfo.firstOrNull()?.key == oldKey &&
+                        list.firstVisibleItemScrollOffset > 0
+                }
+                compose.waitUntil(5000) { vm.readerPage.value == 1 }
+                val y = list.layoutInfo.visibleItemsInfo.single { it.key == laterKey }.offset
+                val count = list.layoutInfo.totalItemsCount
+                deliver.countDown()
+                compose.waitUntil(10000) { list.layoutInfo.totalItemsCount == count + 1 }
+                compose.waitUntil(5000) {
+                    list.layoutInfo.visibleItemsInfo.any { it.key == laterKey && kotlin.math.abs(it.offset - y) <= 1 }
+                }
+                assertEquals("Late image publication must not restore page 1", 1, vm.readerPage.value)
+                val visiblePage = list.layoutInfo.visibleItemsInfo.single { it.key == laterKey }
+                val newPixels = visiblePage.size / 3
+                val expected = newPixels.toFloat() / visiblePage.size * (1024f / 1600f)
+                withTimeout(5000) {
+                    while (app.dao.progress(chapter.id)?.let { it.page == 1 && it.scroll < .01f } != true) delay(20)
+                }
+                withContext(Dispatchers.Main) {
+                    list.scrollToItem(visiblePage.index, newPixels)
+                    assertEquals("The debounced position has not run yet", 0f, vm.readerScroll.value, .01f)
+                    vm.closeReader()
+                }
+                withTimeout(5000) {
+                    while (app.dao.progress(chapter.id)?.let { it.page == 1 && kotlin.math.abs(it.scroll - expected) < .015f } != true)
+                        delay(20)
+                }
+                withContext(Dispatchers.Main) { vm.read(chapter) }
+                withTimeout(5000) { vm.readerReady.first { it } }
+                assertEquals(1, vm.readerPage.value)
+                assertEquals(expected, vm.readerScroll.value, .015f)
+                val reopened = LazyListState(2)
+                show(reopened)
+                compose.waitUntil(10000) {
+                    reopened.layoutInfo.visibleItemsInfo.firstOrNull()?.key.toString().startsWith("${chapter.id}|1|") &&
+                        reopened.firstVisibleItemScrollOffset > 0
+                }
+            }
+        } finally {
+            deliver.countDown()
+            compose.runOnUiThread { vm.closeReader(); compose.activity.setContent {} }
+            vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+            app.settings.set("resume", previous.resume)
+            app.settings.number("preloadPages", previous.preloadPages)
+            app.settings.set("continuousChapters", previous.continuousChapters)
+            File(app.cacheDir, "reader").listFiles().orEmpty().filter { it.name.startsWith(chapter.id) }.forEach { it.delete() }
+            for (table in listOf("progress", "shelf", "manga")) {
+                val column = if (table == "manga") "id" else "mangaId"
+                app.database.openHelper.writableDatabase.execSQL("DELETE FROM $table WHERE $column = ?", arrayOf(book.id))
+            }
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+    }
 
     @Test fun webtoonIncludesTheThirdManifestPageDespiteAShorterFeed() = webtoonInventory(2, 3, 0)
 

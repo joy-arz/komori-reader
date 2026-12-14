@@ -40,3 +40,14 @@
 - An interim run passed **12/13**; the unfinished-resume fixture timed out without identifying its checkpoint. A clean rebuild and rerun with explicit checkpoint diagnostics is required before opening the PR.
 - The rerun isolated a real ordering race: the cached destination was selected, but MangaDex's serialized feed request could acquire the source lock before its manifest. Give the cached open a bounded head start before starting the feed; no changes to source throttling.
 - **Green:** Final disposable API 30 **13/13**, including the six Continue fixtures, offline library and partial-copy behavior, and C.2 navigation ownership checks. Both debug APKs built; JVM **322 passed / 9 skipped**, lint and `git diff --check` passed. Independent re-review ready. Full CI required; no release or C.5 changes.
+
+## C.5 / R1 — Webtoon opening anchor and deliberate scroll
+
+- Started at `0fe88a3` after PR #31 passed all required GitHub checks and merged. No release action.
+- Added a gated opening-image fixture with an untouched saved fraction and a deliberate touch-scroll variant. The deliberate variant checks the later page/fraction, late opening image response, exit checkpoint, and reopening; the passive variant checks that waiting still restores the original fraction. API 30 baseline pending.
+- Initial fixture run did not reach the image request; retrying with Compose idling to drive newly attached content. That first run is not reproduction evidence.
+- **Red:** Corrected API 30 fixture reached the later decoded page using touch input, but timed out waiting for its checkpoint before the opening image was released. Passive delayed restore passed on the same unmodified production code.
+- **Candidate:** Model the initial anchor as waiting, applied, or abandoned. Only a consumed user scroll abandons it; track decoded visible geometry thereafter and flush the latest usable position on exit. Programmatic movement must still allow passive restore.
+- **Review follow-up:** Keep the opening placeholder partially visible in the late-publication test and wait for its real strip-count change. Preserve the later decoded image's viewport offset when that placeholder grows. For the exit test, move to a new offset and close in the same main-thread turn, then verify the exact Room fraction before reopening.
+- Independent re-review ready. One emulator run stalled before installing APKs and yielded no test results; fresh API 30 validation pending.
+- **Green:** Fresh disposable API 30 **9/9**, including late publishing plus same-turn exit, passive/programmatic restore, tall animation, placeholder resizing, and completion/gesture controls. JVM **322 passed / 9 skipped**, lint and both debug APKs passed. Full CI required; no release or C.6 changes.
