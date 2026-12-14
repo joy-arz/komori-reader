@@ -25,6 +25,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -53,6 +56,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
 private data class WebtoonAnchor(val key: String, val scrollOffset: Int, val beforeLayout: LazyListLayoutInfo)
+private enum class OpeningAnchor { Waiting, Applied, Abandoned }
 
 private class ScrollImage(val file: File, val geometry: WebtoonPageGeometry, replacement: Long = 0L) {
     val strips get() = geometry.strips
@@ -159,9 +163,23 @@ fun WebtoonReader(
     val defaultList = remember { LazyListState(initialPage + 1) }
     val list = state ?: defaultList
     val cacheOwner = remember { Any() }
-    var restored by remember { mutableStateOf(false) }
+    var openingAnchor by remember { mutableStateOf(OpeningAnchor.Waiting) }
+    val tracking = openingAnchor != OpeningAnchor.Waiting
     var pendingAnchor by remember { mutableStateOf<WebtoonAnchor?>(null) }
     var retainedAnchor by remember { mutableStateOf<WebtoonAnchor?>(null) }
+    var lastAfterGesture by remember { mutableStateOf<Triple<Release, Int, Float>?>(null) }
+    val openingScroll = remember(list) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (openingAnchor == OpeningAnchor.Waiting && source == NestedScrollSource.UserInput && consumed.y != 0f) {
+                    openingAnchor = OpeningAnchor.Abandoned
+                    retainedAnchor = null
+                    pendingAnchor = null
+                }
+                return Offset.Zero
+            }
+        }
+    }
     fun anchorIndex(key: String): Int? {
         val pageKey = key.substringBeforeLast('|')
         val strip = key.substringAfterLast('|').toIntOrNull() ?: return null
@@ -257,9 +275,9 @@ fun WebtoonReader(
         }
     }
 
-    LaunchedEffect(head.id, previous?.id, settings.continuousChapters, previousAttempt, restored) {
+    LaunchedEffect(head.id, previous?.id, settings.continuousChapters, previousAttempt, tracking) {
         previousError = null
-        if (!restored || !settings.continuousChapters || previous == null) return@LaunchedEffect
+        if (!tracking || !settings.continuousChapters || previous == null) return@LaunchedEffect
         snapshotFlow { window.size < 4 && pendingAnchor == null && !list.isScrollInProgress && list.firstVisibleItemIndex <= 2 }.first { it }
         // Gaps warn only in the forward reading direction, like paged/volume navigation.
         previousLoading = true
@@ -306,6 +324,10 @@ fun WebtoonReader(
         val widthPixels = with(LocalDensity.current) { maxWidth.roundToPx().toFloat() }
         val currentWidth by rememberUpdatedState(widthPixels)
         val placeholderPixels = with(LocalDensity.current) { 420.dp.roundToPx() }
+        fun isDecoded(item: LazyListItemInfo): Boolean {
+            val key = item.key.toString()
+            return decodedItems[key]?.let { images[key.substringBeforeLast('|')] === it } == true
+        }
         fun measuredAnchor(target: WebtoonAnchor): LazyListItemInfo? {
             val index = anchorIndex(target.key) ?: return null
             val strip = target.key.substringAfterLast('|').toIntOrNull() ?: return null
@@ -319,7 +341,14 @@ fun WebtoonReader(
         fun publishImage(key: String, image: ScrollImage) {
             val old = images[key]
             val layout = list.layoutInfo
-            var anchor = pendingAnchor ?: retainedPosition() ?: layout.visibleItemsInfo.firstOrNull()?.let {
+            // If the opening placeholder is still partly visible, growing it must not
+            // push the later image the reader scrolled to off screen.
+            val laterAnchor = if (old == null && openingAnchor == OpeningAnchor.Abandoned &&
+                key == "${initialChapter.id}|$initialPage") {
+                layout.visibleItemsInfo.firstOrNull { isDecoded(it) && it.key.toString().substringBeforeLast('|') != key }
+            } else null
+            var anchor = laterAnchor?.let { WebtoonAnchor(it.key.toString(), -it.offset, layout) }
+                ?: pendingAnchor ?: retainedPosition() ?: layout.visibleItemsInfo.firstOrNull()?.let {
                 WebtoonAnchor(it.key.toString(), -it.offset, layout)
             }
             val target = anchor
@@ -335,7 +364,7 @@ fun WebtoonReader(
             images[key] = image
             // A placeholder keeps its key when it becomes strip zero; only intervene
             // for a now-invalid offset (or an already pending anchor).
-            if (old != null || anchor != target || pendingAnchor != null || retainedAnchor != null)
+            if (laterAnchor != null || old != null || anchor != target || pendingAnchor != null || retainedAnchor != null)
                 anchor?.let(::requestAnchor)
         }
         fun reloadPage(key: String, release: Release, page: Int, repair: Boolean) {
@@ -368,9 +397,14 @@ fun WebtoonReader(
         fun position(flushPending: Boolean = false): Triple<Release, Int, Float>? {
             val pending = pendingAnchor
             if (pending != null && !flushPending) return null
-            val anchor = pending?.takeIf { measuredAnchor(it) == null || list.layoutInfo === it.beforeLayout }
-            val item = list.layoutInfo.visibleItemsInfo.firstOrNull {
-                it.key.toString().split('|').size == 3
+            val abandoned = openingAnchor == OpeningAnchor.Abandoned
+            val anchor = pending?.takeIf { !abandoned && (measuredAnchor(it) == null || list.layoutInfo === it.beforeLayout) }
+            val items = list.layoutInfo.visibleItemsInfo
+            val retained = retainedAnchor.takeIf { abandoned }
+            val item = items.firstOrNull {
+                retained != null && it.key == retained.key && it.offset == -retained.scrollOffset && isDecoded(it)
+            } ?: items.firstOrNull {
+                it.key.toString().split('|').size == 3 && (!abandoned || isDecoded(it))
             }
             val parts = (anchor?.key ?: item?.key?.toString() ?: return null).split('|')
             if (parts.size != 3) return null
@@ -408,24 +442,24 @@ fun WebtoonReader(
                 }
             }
         }
-        LaunchedEffect(images["${initialChapter.id}|$initialPage"], widthPixels) {
+        LaunchedEffect(images["${initialChapter.id}|$initialPage"], widthPixels, openingAnchor) {
+            if (openingAnchor != OpeningAnchor.Waiting) return@LaunchedEffect
             val image = images["${initialChapter.id}|$initialPage"] ?: return@LaunchedEffect
-            withContext(Dispatchers.Main.immediate) {
-                if (!restored) {
-                    val offset = image.geometry.restore(initialFraction, widthPixels)
-                    val preceding =
-                        (0 until initialPage).sumOf { images["${initialChapter.id}|$it"]?.strips ?: 1 }
-                    list.scrollToItem(
-                        1 + preceding + offset.strip,
-                        offset.pixels,
-                    )
-                    restored = true
-                }
+            snapshotFlow { list.isScrollInProgress }.first { !it }
+            if (openingAnchor == OpeningAnchor.Waiting && vm.readerSession.value == session) {
+                val offset = image.geometry.restore(initialFraction, widthPixels)
+                val preceding = (0 until initialPage).sumOf { images["${initialChapter.id}|$it"]?.strips ?: 1 }
+                list.scrollToItem(1 + preceding + offset.strip, offset.pixels)
+                if (openingAnchor == OpeningAnchor.Waiting) openingAnchor = OpeningAnchor.Applied
             }
         }
-        LaunchedEffect(restored) {
-            if (restored)
-                snapshotFlow { position()?.let { it to list.isScrollInProgress } }
+        LaunchedEffect(tracking) {
+            if (tracking)
+                snapshotFlow { position() to list.isScrollInProgress }
+                    .map { (position, scrolling) ->
+                        if (position != null && openingAnchor == OpeningAnchor.Abandoned) lastAfterGesture = position
+                        position?.let { it to scrolling }
+                    }
                     .filterNotNull()
                     .distinctUntilChanged()
                     .debounce(150)
@@ -459,7 +493,7 @@ fun WebtoonReader(
         }
         LaunchedEffect(list, session) {
             snapshotFlow {
-                if (!restored || pendingAnchor != null) return@snapshotFlow emptyList()
+                if (openingAnchor == OpeningAnchor.Waiting || pendingAnchor != null) return@snapshotFlow emptyList()
                 val layout = list.layoutInfo
                 window.mapNotNull { release ->
                     if (!vm.hasReaderEnd(release, session)) return@mapNotNull null
@@ -484,15 +518,15 @@ fun WebtoonReader(
                         val end = it.offset.toLong() + it.size
                         it.key == stripKey && end > layout.viewportStartOffset && end <= layout.viewportEndOffset
                     }
-                    if (restored && pendingAnchor == null && visibleEnd && images[pageKey] === image &&
+                    if (openingAnchor != OpeningAnchor.Waiting && pendingAnchor == null && visibleEnd && images[pageKey] === image &&
                         decodedItems[stripKey] === image && reloads[pageKey] == null && pageErrors[pageKey] == null
                     ) vm.completeVisibleChapter(release, session) { completedChapters.add(release.id) }
                 }
             }
         }
         fun flushCheckpoint() {
-            if (restored)
-                position(flushPending = true)?.let { (release, page, fraction) ->
+            if (openingAnchor != OpeningAnchor.Waiting)
+                (position(flushPending = true) ?: lastAfterGesture)?.let { (release, page, fraction) ->
                     vm.scrollChapterPosition(release, page, fraction, session, flush = true)
                 }
         }
@@ -506,6 +540,7 @@ fun WebtoonReader(
             }
         }
         if (initialized) LazyColumn(state = list, modifier = Modifier.fillMaxSize().background(Color.Black)
+            .nestedScroll(openingScroll)
             .graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = pan.x, translationY = pan.y)
             .transformable(zoomState, canPan = { zoom > 1f })) {
             item(key = "previous-chapter") {
@@ -554,6 +589,8 @@ fun WebtoonReader(
                                     vm.prefetchAfter(release, page)
                                     val revision = if (attempt > 0) replacementRevision.incrementAndGet() else 0L
                                     val image = withContext(Dispatchers.IO) { scrollImage(file, page, revision) }
+                                    if (imageKey == "${initialChapter.id}|$initialPage" && openingAnchor == OpeningAnchor.Abandoned)
+                                        snapshotFlow { list.isScrollInProgress }.first { !it }
                                     withContext(Dispatchers.Main.immediate) { publishImage(imageKey, image) }
                                 } catch (e: CancellationException) {
                                     throw e
