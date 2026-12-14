@@ -200,12 +200,88 @@ class MangaDexTest {
             )
 
     @Test
+    fun `overlapping pages cannot satisfy the reported total`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(response(0, 4, listOf("A", "B")))
+            server.enqueue(response(2, 4, listOf("B", "C")))
+            val source = MangaDex(MangaDex.client(), server.url("/").toString().trimEnd('/'))
+            try {
+                val ids = source.chapters("manga", "en").map { it.id }
+                fail("Expected rejection of incomplete feed, got $ids")
+            } catch (_: IOException) {}
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test
+    fun `inconsistent feed envelopes are rejected without retrying`() = runBlocking {
+        val cases = mapOf(
+            "duplicate within page" to listOf(response(0, 2, listOf("A", "A"))),
+            "total shrank" to listOf(response(0, 4, listOf("A", "B")), response(2, 3, listOf("C"))),
+            "total grew" to listOf(response(0, 3, listOf("A", "B")), response(2, 4, listOf("C", "D"))),
+            "wrong offset" to listOf(response(0, 4, listOf("A", "B")), response(1, 4, listOf("C", "D"))),
+            "more rows than total" to listOf(response(0, 1, listOf("A", "B"))),
+            "negative total" to listOf(response(0, -1, emptyList())),
+            "blank ID" to listOf(response(0, 1, listOf(" "))),
+        )
+        for ((name, pages) in cases) MockWebServer().use { server ->
+            pages.forEach { server.enqueue(it) }
+            val source = MangaDex(MangaDex.client(), server.url("/").toString().trimEnd('/'))
+            try {
+                source.chapters("manga", "en")
+                fail("Expected rejection: $name")
+            } catch (e: IOException) {
+                assertTrue("$name: ${e.message}", e.message.orEmpty().contains("Please refresh"))
+            }
+            assertEquals(name, pages.size, server.requestCount)
+        }
+    }
+
+    @Test
+    fun `feed above the source paging limit is rejected before another page`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(response(0, 10_001, (0 until 500).map(Int::toString)))
+            val source = MangaDex(MangaDex.client(), server.url("/").toString().trimEnd('/'))
+            try {
+                source.chapters("manga", "en")
+                fail("Expected source paging limit failure")
+            } catch (e: IOException) {
+                assertTrue(e.message.orEmpty().contains("paging limit"))
+            }
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test
+    fun `feed exactly at the source paging limit is accepted in order`() = runBlocking {
+        MockWebServer().use { server ->
+            val ids = (0 until 10_000).map(Int::toString)
+            val pages = listOf(ids.take(499)) + ids.drop(499).chunked(500)
+            var offset = 0
+            for (batch in pages) {
+                server.enqueue(response(offset, ids.size, batch))
+                offset += batch.size
+            }
+            val source = MangaDex(MangaDex.client(), server.url("/").toString().trimEnd('/'))
+            assertEquals(ids, source.chapters("manga", "en").map { it.id })
+            assertEquals(21, server.requestCount)
+            offset = 0
+            for (batch in pages) {
+                val url = server.takeRequest().requestUrl!!
+                assertEquals("${minOf(500, 10_000 - offset)}", url.queryParameter("limit"))
+                assertEquals("$offset", url.queryParameter("offset"))
+                offset += batch.size
+            }
+        }
+    }
+
+    @Test
     fun `walks every feed page and keeps hosted and external releases`() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(response(0, 503, (0 until 500).map { "$it" }))
             server.enqueue(response(500, 503, listOf("500", "501", "502")))
             val source = MangaDex(MangaDex.client(), server.url("/").toString().trimEnd('/'))
-            assertEquals(503, source.chapters("manga", "en").size)
+            assertEquals((0 until 503).map(Int::toString), source.chapters("manga", "en").map { it.id })
             val first = server.takeRequest().requestUrl!!
             assertEquals("en", first.queryParameter("translatedLanguage[]"))
             assertEquals("1", first.queryParameter("includeUnavailable"))
