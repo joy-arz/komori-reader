@@ -141,7 +141,7 @@ fun WebtoonReader(
     val session = remember { vm.readerSession.value }
     val initialPage = remember { vm.readerPage.value }
     val initialFraction = remember { vm.readerScroll.value }
-    var window by remember { mutableStateOf(listOf(chapter)) }
+    var window by remember { mutableStateOf(listOf(initialChapter)) }
     val images = remember { mutableStateMapOf<String, ScrollImage>() }
     val reloads = remember { mutableStateMapOf<String, PageReload>() }
     val pageErrors = remember { mutableStateMapOf<String, Exception>() }
@@ -238,11 +238,11 @@ fun WebtoonReader(
             .first { it }
         nextLoading = true
         try {
-            val resolved = vm.resolveChapter(next)
+            val resolved = vm.resolveChapter(next, session = session)
             val saved = savedScrollImages(vm, resolved)
             snapshotFlow { window.size < 4 }.first { it }
             withContext(Dispatchers.Main.immediate) {
-                if (window.none { it.id == resolved.id }) {
+                if (vm.readerSession.value == session && window.none { it.id == resolved.id }) {
                     images.putAll(saved)
                     updateWindow(window + resolved)
                 }
@@ -263,11 +263,11 @@ fun WebtoonReader(
         // Gaps warn only in the forward reading direction, like paged/volume navigation.
         previousLoading = true
         try {
-            val resolved = vm.resolveChapter(previous)
+            val resolved = vm.resolveChapter(previous, session = session)
             val saved = savedScrollImages(vm, resolved)
             snapshotFlow { window.size < 4 && !list.isScrollInProgress }.first { it }
             withContext(Dispatchers.Main.immediate) {
-                if (window.none { it.id == resolved.id }) {
+                if (vm.readerSession.value == session && window.none { it.id == resolved.id }) {
                     images.putAll(saved)
                     updateWindow(listOf(resolved) + window)
                 }
@@ -461,6 +461,7 @@ fun WebtoonReader(
                 if (!restored || pendingAnchor != null) return@snapshotFlow emptyList()
                 val layout = list.layoutInfo
                 window.filter { release ->
+                    if (!vm.hasReaderEnd(release, session)) return@filter false
                     val key = "${release.id}|${release.pages - 1}"
                     val image = images[key] ?: return@filter false
                     val lastStrip = "$key|${image.strips - 1}"

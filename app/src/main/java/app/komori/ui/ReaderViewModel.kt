@@ -104,6 +104,8 @@ class ReaderViewModel(
     val readerPage = MutableStateFlow(0)
     val readerScroll = MutableStateFlow(0f)
     val readerReady = MutableStateFlow(false)
+    internal data class ReaderWindowStart(val session: Int, val chapter: Release)
+    internal val readerWindowStart = MutableStateFlow<ReaderWindowStart?>(null)
     private val imageFetch = Array(16) { Mutex() }
     private val imageConnections = Semaphore(2)
     val downloadTransfers = DownloadTransfers.progress
@@ -131,6 +133,8 @@ class ReaderViewModel(
     private val readerCacheOwner = Any()
     private var prefetchJob: Job? = null
     private var prefetchAnchor: Pair<String, Int>? = null
+    @Volatile private var readerInventory: ReaderInventorySession? = null
+    private fun readerDataSaver() = readerInventory?.saver ?: settings.value.saver
     private val pageManifests = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
     private val transientReaderRetries = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<String, Int>>()
     private val longReaderCacheNames = mutableMapOf<String, String>()
@@ -275,11 +279,13 @@ class ReaderViewModel(
         if (refreshingReader.value) return
         val current = reader.value ?: return
         val page = readerPage.value
+        val session = readerSession.value
+        val saver = settings.value.saver
         if (!readerReady.value && pageJob?.isActive == true) return
         refreshingReader.value = true
         // Offline pages remain authoritative. Only transient manifests and online cache are refreshed.
-        manifestRequests.invalidate("${current.id}-${settings.value.saver}")
-        pageManifests.remove("${current.id}-${settings.value.saver}")
+        manifestRequests.invalidate("${current.id}-$saver")
+        pageManifests.remove("${current.id}-$saver")
         pageRetries.clear()
         prefetchJob?.cancel()
         prefetchAnchor = null
@@ -288,14 +294,11 @@ class ReaderViewModel(
             try {
                 withContext(Dispatchers.IO) {
                     imageFetch[("${current.id}-$page".hashCode() and Int.MAX_VALUE) % imageFetch.size].withLock {
-                        cachedReaderPage(current.id, page, settings.value.saver).delete()
+                        cachedReaderPage(current.id, page, saver).delete()
                     }
                 }
-                if (reader.value?.id == current.id) {
-                    val saved = dao.download(current.id)
-                    val offline = current.local || saved?.state == "Complete" || sourceKey(current.mangaId) == "local"
-                    read(if (offline) current else current.copy(pages = -1), requestedPage = page)
-                }
+                if (session == readerSession.value && reader.value?.id == current.id)
+                    read(current, requestedPage = page)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { readerError.value = connectionMessage(e) }
             finally { refreshingReader.value = false }
@@ -1373,23 +1376,28 @@ class ReaderViewModel(
         prefetchAnchor = null
         pageJob?.cancel()
         readerReady.value = false
+        readerWindowStart.value = null
         if (!preserveRetries) pageRetries.clear()
         readerGapTarget.value = null
         readerSession.value += 1
+        val session = readerSession.value
+        readerInventory = ReaderInventorySession(settings.value.saver, restart, requestedPage)
         reader.value = chapter
         readerFrame.value = null
         readerError.value = null
         readerRetryAllowed.value = true
         readerRetryAt.value = 0L
         readerSourceAction.value = false
-        pageCount.value = chapter.pages
+        pageCount.value = 0
         pageJob =
             viewModelScope.launch {
                 try {
-                    val resolved = resolveChapter(chapter)
+                    val resolved = resolveChapter(chapter, session = session)
+                    val previous = dao.progress(chapter.id)
+                    currentCoroutineContext().ensureActive()
+                    if (session != readerSession.value) return@launch
                     reader.value = resolved
                     pageCount.value = resolved.pages
-                    val previous = dao.progress(chapter.id)
                     val page =
                         requestedPage ?: if (restart || !settings.value.resume || previous?.completed == true) 0
                         else previous?.page ?: 0
@@ -1397,18 +1405,22 @@ class ReaderViewModel(
                     pinReaderPages(readerCacheOwner, listOf(resolved to readerPage.value))
                     readerScroll.value =
                         if (
-                            page == previous?.page &&
+                            readerPage.value == previous?.page &&
                                 !restart &&
                                 settings.value.resume &&
                                 !previous.completed
                         )
                             previous.scroll
                         else 0f
-                    savePage(chapter, readerPage.value, scroll = readerScroll.value)
+                    savePage(resolved, readerPage.value, scroll = readerScroll.value)
+                    currentCoroutineContext().ensureActive()
+                    if (session != readerSession.value) return@launch
+                    readerWindowStart.value = ReaderWindowStart(session, resolved)
                     readerReady.value = true
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    if (session != readerSession.value) return@launch
                     readerRetryAllowed.value = automaticRetryAllowed(e)
                     readerRetryAt.value = retryAtMillis(e)
                     readerSourceAction.value = requiresSourceAction(e)
@@ -1436,23 +1448,53 @@ class ReaderViewModel(
         }
     }
 
-    suspend fun resolveChapter(chapter: Release, speculative: Boolean = false): Release {
-        if (chapter.pages >= 0) return chapter
-        val saver = settings.value.saver
+    suspend fun resolveChapter(chapter: Release, speculative: Boolean = false, session: Int = readerSession.value): Release {
+        if (session != readerSession.value) throw CancellationException()
+        val inventory = readerInventory
+        inventory?.get(chapter.id)?.let { return chapter.copy(pages = it.count) }
+        val saver = inventory?.saver ?: settings.value.saver
+        val saved = dao.download(chapter.id)
+        val imported = sourceKey(chapter.mangaId) == "local"
+        val offline = when {
+            saved?.state == "Complete" && saved.total > 0 && saved.done == saved.total ->
+                ReaderInventorySession.Chapter(saved.total, authoritative = true)
+            chapter.local || imported -> ReaderInventorySession.Chapter(
+                saved?.total?.takeIf { it > 0 } ?: chapter.pages,
+                authoritative = imported && saved == null,
+            )
+            else -> null
+        }
         val key = "manifest-${chapter.id}-$saver"
-        if (!speculative) pageRetries.check(key)
-        try { return chapter.copy(pages = manifestFor(chapter.id, saver).size) }
-        catch (e: CancellationException) { throw e }
-        catch (e: Exception) { throw if (speculative) e else pageRetries.failed(key, e) }
+        if (offline == null && !speculative) pageRetries.check(key)
+        val resolved = offline ?: try {
+            val pages = manifestFor(chapter.id, saver)
+            ReaderInventorySession.Chapter(pages.size, authoritative = true, urls = pages)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            if (session != readerSession.value) throw CancellationException()
+            throw if (speculative) e else pageRetries.failed(key, e)
+        }
+        currentCoroutineContext().ensureActive()
+        if (session != readerSession.value || inventory !== readerInventory) throw CancellationException()
+        if (!speculative) inventory?.put(chapter.id, resolved)
+        return chapter.copy(pages = resolved.count)
     }
 
+    internal fun knownReaderPageCount(chapter: Release): Int? =
+        readerInventory?.get(chapter.id)?.count?.takeIf { it > 0 }
+
+    internal fun hasReaderEnd(chapter: Release, session: Int): Boolean =
+        session == readerSession.value && readerInventory?.get(chapter.id)?.let {
+            it.authoritative && it.count > 0 && it.count == chapter.pages
+        } == true
+
     fun resetPageRetries(chapter: Release, page: Int) {
-        pageRetries.reset("${chapter.id}-$page-${settings.value.saver}")
+        pageRetries.reset("${chapter.id}-$page-${readerDataSaver()}")
         resetChapterRetries(chapter)
     }
 
     fun resetChapterRetries(chapter: Release) {
-        pageRetries.reset("manifest-${chapter.id}-${settings.value.saver}")
+        pageRetries.reset("manifest-${chapter.id}-${readerDataSaver()}")
     }
 
     fun previousChapter(chapter: Release): Release? = ReaderContinuity.previous(selectedChapters(), chapter)
@@ -1461,7 +1503,7 @@ class ReaderViewModel(
 
     fun previousChapter() {
         val current = reader.value ?: return
-        previousChapter(current)?.let { jumpTo(it, if (it.pages < 0) Int.MAX_VALUE else (it.pages - 1).coerceAtLeast(0)) }
+        previousChapter(current)?.let { jumpTo(it, Int.MAX_VALUE) }
     }
 
     fun numberSetting(key: String, value: Int) = task {
@@ -1513,6 +1555,7 @@ class ReaderViewModel(
         if (previous.id != chapter.id) {
             reader.value = chapter
             pageCount.value = chapter.pages
+            readerWindowStart.value = ReaderWindowStart(session, chapter)
             readerFrame.value = null
             readerError.value = null
             readerRetryAllowed.value = true
@@ -1531,7 +1574,7 @@ class ReaderViewModel(
 
     suspend fun invalidateCachedPage(chapter: Release, page: Int) =
         withContext(Dispatchers.IO) {
-            cachedReaderPage(chapter.id, page, settings.value.saver).delete()
+            cachedReaderPage(chapter.id, page, readerDataSaver()).delete()
             val key = chapter.id to page
             if (!chapter.local && sourceKey(chapter.mangaId) != "local" && online())
                 transientReaderRetries.add(key)
@@ -1543,12 +1586,14 @@ class ReaderViewModel(
         val chapter = reader.value ?: return
         val index = readerPage.value
         val session = readerSession.value
+        val inventory = readerInventory
         if (manual) resetPageRetries(chapter, index)
         task {
+            if (session != readerSession.value || reader.value?.id != chapter.id) return@task
             if (!readerReady.value) {
-                pageManifests.remove("${chapter.id}-${settings.value.saver}")
+                pageManifests.remove("${chapter.id}-${readerDataSaver()}")
                 if (session == readerSession.value && reader.value?.id == chapter.id)
-                    read(chapter, preserveRetries = true)
+                    read(chapter, restart = inventory?.restart == true, preserveRetries = true, requestedPage = inventory?.requestedPage)
                 return@task
             }
             invalidateCachedPage(chapter, index)
@@ -1789,10 +1834,11 @@ class ReaderViewModel(
         chapter: Release,
         page: Int,
         speculative: Boolean = false,
-        dataSaver: Boolean = settings.value.saver,
+        dataSaver: Boolean = readerDataSaver(),
         ignoreDownload: Boolean = false,
     ): File {
         val saver = dataSaver
+        val inventoryUrls = readerInventory?.takeIf { it.saver == saver }?.get(chapter.id)?.urls
         val useSaved = !ignoreDownload && (chapter.id to page) !in transientReaderRetries
         // Disk hits must never queue behind an unrelated slow network request.
         val cached = withContext(Dispatchers.IO) {
@@ -1836,7 +1882,7 @@ class ReaderViewModel(
                 val retryKey = "$key-${saver}"
                 if (!speculative) pageRetries.check(retryKey)
                 try {
-                    val pageUrls = manifestFor(chapter.id, saver)
+                    val pageUrls = inventoryUrls ?: manifestFor(chapter.id, saver)
                     val url =
                         pageUrls.getOrNull(page)
                             ?: throw ContentFailure(
@@ -1916,14 +1962,6 @@ class ReaderViewModel(
         val file = pageFileFor(chapter, page)
         currentCoroutineContext().ensureActive()
         if (session != readerSession.value || reader.value?.id != chapter.id || readerPage.value != page) return
-        val authoritativeCount = pageManifests["${chapter.id}-${settings.value.saver}"]?.size
-        if (!chapter.local && dao.download(chapter.id)?.done?.let { it > 0 } != true &&
-            authoritativeCount != null && page < authoritativeCount && pageCount.value != authoritativeCount &&
-            session == readerSession.value && readerPage.value == page) {
-            pageCount.value = authoritativeCount
-            reader.value = chapter.copy(pages = authoritativeCount)
-        }
-        if (session != readerSession.value || reader.value?.id != chapter.id || readerPage.value != page) return
         readerFrame.value = ReaderFrame(file, chapter.id, page, session)
         if (settings.value.detectWebtoon && preferences.value.none { it.mangaId == chapter.mangaId && it.readerMode.isNotEmpty() }) {
             val dimensions = withContext(Dispatchers.IO) { ImageFormats.info(file) }
@@ -1952,7 +1990,7 @@ class ReaderViewModel(
                             settings.value.gapWarnings && ReaderContinuity.gap(current, it) != null
                         }
                     },
-                    resolve = { resolveChapter(it, speculative = true) },
+                    resolve = { resolveChapter(it, speculative = true, session = session) },
                     fetch = { target, nextPage -> pageFileFor(target, nextPage, speculative = true); Unit },
                 )
             } catch (e: CancellationException) {
@@ -1976,7 +2014,7 @@ class ReaderViewModel(
 
     fun page(index: Int) {
         val chapter = reader.value ?: return
-        if (index !in 0 until pageCount.value) return
+        if (!readerReady.value || index !in 0 until pageCount.value) return
         prefetchJob?.cancel()
         prefetchAnchor = null
         pageJob?.cancel()
@@ -2006,7 +2044,7 @@ class ReaderViewModel(
         val chapter = reader.value
         val page = readerPage.value
         return task {
-            if (chapter == null || session != readerSession.value || reader.value?.id != chapter.id ||
+            if (chapter == null || !readerReady.value || session != readerSession.value || reader.value?.id != chapter.id ||
                 finishingSession == session || readerGapTarget.value != null) return@task
             val next = nextChapter(chapter)
             if (!allowGap && settings.value.gapWarnings && next != null && ReaderContinuity.gap(chapter, next) != null) {
@@ -2015,7 +2053,7 @@ class ReaderViewModel(
             }
             finishingSession = session
             try {
-                savePage(chapter, page, true)
+                if (hasReaderEnd(chapter, session)) savePage(chapter, page, true)
                 if (session != readerSession.value || reader.value?.id != chapter.id) return@task
                 if (next != null) read(next, restart = true)
                 else {
@@ -2029,12 +2067,13 @@ class ReaderViewModel(
     }
 
     fun completeRenderedPage(chapter: Release, page: Int, session: Int) = task {
-        if (session == readerSession.value && reader.value?.id == chapter.id && readerPage.value == page &&
-            page >= 0 && page == pageCount.value - 1) savePage(chapter, page, completed = true)
+        val current = reader.value
+        if (current?.id == chapter.id && hasReaderEnd(current, session) && readerPage.value == page &&
+            page >= 0 && page == current.pages - 1) savePage(current, page, completed = true)
     }
 
     fun completeVisibleChapter(chapter: Release, session: Int) = task {
-        if (session == readerSession.value && chapter.pages > 0 && reader.value?.mangaId == chapter.mangaId)
+        if (hasReaderEnd(chapter, session) && reader.value?.mangaId == chapter.mangaId)
             readerProgressStore.completeWithoutMovingCheckpoint(chapter)
     }
 
@@ -2062,11 +2101,13 @@ class ReaderViewModel(
         webtoonCheckpoint = null
         readerSession.value += 1
         readerReady.value = false
+        readerWindowStart.value = null
         readerGapTarget.value = null
         prefetchJob?.cancel()
         prefetchAnchor = null
         pageJob?.cancel()
         manifestRequests.cancel()
+        readerInventory = null
         transientReaderRetries.clear()
         reader.value = null
         ReaderCacheFiles.releaseGroup(readerCacheOwner); ChapterFiles.releaseReaders(readerCacheOwner)

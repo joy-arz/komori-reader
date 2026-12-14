@@ -72,10 +72,10 @@ internal fun SettingSlider(value: Int, range: IntRange, label: String, steps: In
 internal fun ReaderJumpDialog(vm: ReaderViewModel, current: Release, page: Int, count: Int, dismiss: () -> Unit) {
     var target by remember { mutableStateOf(current) }
     var pageText by remember { mutableStateOf((page + 1).toString()) }
-    val targetCount = if (target.id == current.id) count else target.pages
+    val targetCount = if (target.id == current.id) count else
+        vm.knownReaderPageCount(target) ?: target.pages.takeIf { target.local } ?: 0
     fun validRequestedPage(): Int? {
-        val pages = if (target.id == current.id) count else target.pages
-        return pageText.toIntOrNull()?.takeIf { it >= 1 && (pages <= 0 || it <= pages) }
+        return pageText.toIntOrNull()?.takeIf { it >= 1 && (targetCount <= 0 || it <= targetCount) }
     }
     val validPage = validRequestedPage()
     val chapters = vm.selectedChapters().filter { it.readable }

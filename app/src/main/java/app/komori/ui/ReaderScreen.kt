@@ -65,6 +65,7 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val preferences by vm.preferences.collectAsStateWithLifecycle()
     val ready by vm.readerReady.collectAsStateWithLifecycle()
+    val windowStart by vm.readerWindowStart.collectAsStateWithLifecycle()
     val refreshing by vm.refreshingReader.collectAsStateWithLifecycle()
     val retryCountdown =
         key(chapter.id, page) {
@@ -101,7 +102,8 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
     val gapTarget by vm.readerGapTarget.collectAsStateWithLifecycle()
     val view = LocalView.current
     val window = (view.context as? Activity)?.window
-    LaunchedEffect(mode, ready) {
+    val progressLabel = if (ready && count > 0) "${page + 1} / $count" else "—"
+    LaunchedEffect(mode, ready, session) {
         if (ready && mode != ReadingMode.WEBTOON) vm.page(vm.readerPage.value)
     }
     DisposableEffect(window, controls) {
@@ -155,9 +157,10 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
                     onRefresh = vm::refreshReader,
                     onSettings = { options = true },
                 )
-            if (mode == ReadingMode.WEBTOON && ready) {
+            val start = windowStart?.takeIf { it.session == session }
+            if (mode == ReadingMode.WEBTOON && ready && start != null) {
                 key(session) {
-                    WebtoonReader(vm, chapter, Modifier.weight(1f).graphicsLayer(alpha = 1f - settings.dim / 100f), onTap = { controls = !controls }, controlBounds = { viewportBounds },
+                    WebtoonReader(vm, start.chapter, Modifier.weight(1f).graphicsLayer(alpha = 1f - settings.dim / 100f), onTap = { controls = !controls }, controlBounds = { viewportBounds },
                         onLongPressPage = { release, page -> requestImageSave(ReaderSaveTarget(release, page)) })
                 }
             } else
@@ -289,7 +292,7 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
             if (controls) {
                 ReaderFooter(
                     mode = mode,
-                    progress = "${page + 1} / $count",
+                    progress = progressLabel,
                     onSettings = { options = true },
                     onJump = { jump = true },
                     onHide = { controls = false },
@@ -316,7 +319,7 @@ fun ReaderScreen(vm: ReaderViewModel, chapter: Release) {
                 shape = MaterialTheme.shapes.small,
             ) {
                 Text(
-                    "${page + 1} / $count",
+                    progressLabel,
                     Modifier.padding(horizontal = ShelfSpacing.Medium, vertical = ShelfSpacing.Tight),
                     style = MaterialTheme.typography.labelMedium,
                 )
