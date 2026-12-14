@@ -137,7 +137,7 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
         return
     }
     if (updatesVisible) {
-        LibraryUpdatesScreen(vm) { vm.updatesVisible.value = false }
+        LibraryUpdatesScreen(vm, vm::closeLibraryUpdates)
         return
     }
     LibraryFrame(header = header@{
