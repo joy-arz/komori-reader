@@ -978,13 +978,16 @@ class WebSource(
             val total = first.selectFirst("input#pages")?.attr("value")?.toIntOrNull()
                 ?.takeIf { it in 1..10000 }
                 ?: throw IOException("No valid page count returned by ImHentai.")
-            val seen = mutableSetOf<String>()
             return (1..total).map { page ->
                 val pagePath = "/view/$expected/$page/"
                 val d = if (page == 1) first else document(pagePath, galleryPath = pagePath)
-                if (d.selectFirst("img#gimg.image_$page") == null)
-                    throw IOException("ImHentai did not return reader page $page.")
-                parsePages(d).singleOrNull()?.takeIf(seen::add)
+                val image = d.select("img#gimg.image_$page").singleOrNull()
+                    ?: throw IOException("ImHentai did not return reader page $page.")
+                d.selectFirst("input#pages")?.let {
+                    if (it.attr("value").toIntOrNull() != total)
+                        throw ContentFailure("ImHentai changed the declared reader page count.")
+                }
+                image.httpsReaderImage()
                     ?: throw IOException("No image returned for ImHentai page $page.")
             }
         }
@@ -1004,12 +1007,30 @@ class WebSource(
         if (key == "nhentai") return parseNhentaiPages(d)
         if (key == "zap") return parseZapPages(d)
         if (key == "imhentai")
-            return d.select("img#gimg").map { it.absUrl("src") }.filter { it.startsWith("https://") }
-        return d.select(if (key == "demonic") "img.imgholder[alt]" else "section[x-data~=scroll] > img")
-            .map { it.absUrl("src") }
-            .filter { it.startsWith("https://") }
-            .distinct()
+            return d.select("img#gimg").mapNotNull { it.httpsReaderImage() }
+        val images = d.select(if (key == "demonic") "img.imgholder[alt]" else "section[x-data~=scroll] > img")
+        if (key == "demonic") {
+            val labels = images.map { demonicPageLabel.matchEntire(it.attr("alt").trim()) }
+            if (labels.any { it != null }) {
+                val numbered = images.zip(labels).mapNotNull { (image, label) ->
+                    if (label == null) return@mapNotNull null
+                    val index = label.groupValues[1].toIntOrNull()
+                        ?: throw ContentFailure("Invalid page index from DemonicScans.")
+                    index to image.httpsIndexedReaderImage()
+                }
+                val pages = indexedReaderImages(numbered, firstIndex = 1, sourceName = "DemonicScans")
+                // Only exact duplicates of known candidates can be ignored. Never use an
+                // unnumbered image to fill a gap or assume it does not represent a page.
+                val knownUrls = numbered.mapNotNull { it.second }.toHashSet()
+                if (images.indices.any { labels[it] == null && images[it].httpsIndexedReaderImage() !in knownUrls })
+                    throw ContentFailure("Ambiguous page order from DemonicScans.")
+                return pages
+            }
+        }
+        return images.mapNotNull { it.httpsReaderImage() }.distinct()
     }
+
+    private val demonicPageLabel = Regex("chapter\\s+\\S+\\s+page\\s+(\\d+)", RegexOption.IGNORE_CASE)
 
     private val galleryCategories = listOf(
         SourceTag("m", "Manga"),

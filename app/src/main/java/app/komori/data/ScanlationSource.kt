@@ -222,8 +222,16 @@ class ScanlationSource(private val key: String, private val base: String, privat
     suspend fun pages(id: String): List<String> = parsePages(document(sourcePath(id)))
     fun parsePages(d: Document): List<String> {
         if (props(d, "ChapterReader")?.optBoolean("isLocked") == true) throw ContentFailure("This chapter is locked on AsuraScans. Open the source website for access information.")
-        return d.select(if (asura) "img[data-page-index]" else "img[data-reader-page-image=true]")
-            .map { it.absUrl("src") }.filter { it.toHttpUrlOrNull()?.isHttps == true }.distinct()
-            .ifEmpty { throw ContentFailure("No public reader images returned by ${sourceNames[key]}. This chapter may require source access.") }
+        val pages = if (asura) {
+            indexedReaderImages(d.select("img[data-page-index]").map { image ->
+                val index = image.attr("data-page-index").toIntOrNull()
+                    ?: throw ContentFailure("Invalid page index from AsuraScans.")
+                index to image.httpsIndexedReaderImage()
+            }, firstIndex = 0, sourceName = "AsuraScans")
+        } else {
+            // Hive's reader marker identifies images, but does not give them ordinals.
+            d.select("img[data-reader-page-image=true]").mapNotNull { it.httpsReaderImage() }.distinct()
+        }
+        return pages.ifEmpty { throw ContentFailure("No public reader images returned by ${sourceNames[key]}. This chapter may require source access.") }
     }
 }

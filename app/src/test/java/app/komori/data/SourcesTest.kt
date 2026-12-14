@@ -55,6 +55,44 @@ class SourcesTest {
     }
 
     @Test
+    fun numberedDemonicPagesUseOneBasedIndicesWithoutDroppingRepeatedImages() {
+        val source = WebSource("demonic", "https://example.com", MangaDex.client())
+        fun img(index: Int, src: String) = """<img class="imgholder" alt="Chapter 3.5 Page $index" src="$src">"""
+        val same = "https://cdn.example/same.webp"
+        val middle = "https://cdn.example/middle.webp"
+        assertEquals(
+            listOf(same, middle, same),
+            source.parsePages(Jsoup.parse(img(3, same) + img(1, same) + img(2, "") + img(2, middle), "https://example.com/reader")),
+        )
+        for (html in listOf(img(1, same) + img(3, same), img(1, same) + img(2, "") + img(3, same))) {
+            assertThrows(ContentFailure::class.java) { source.parsePages(Jsoup.parse(html, "https://example.com/reader")) }
+        }
+        // Some readers use a generic alt instead of a page number.
+        val unnumbered = """<img class="imgholder" alt="page" src="$same">""".repeat(2)
+        assertEquals(listOf(same), source.parsePages(Jsoup.parse(unnumbered)))
+    }
+
+    @Test
+    fun mixedDemonicLabelsCannotHideMissingOrAmbiguousSlots() {
+        val source = WebSource("demonic", "https://example.com", MangaDex.client())
+        val prefix = """<img class="imgholder" alt="Chapter 3 Page 1" src="https://cdn.example/first.webp">"""
+        val suffix = """<img class="imgholder" alt="Chapter 3 Page 3" src="https://cdn.example/last.webp">
+            <img class="imgholder" alt="page" src="https://cdn.example/first.webp">"""
+        val missing = """<img class="imgholder" alt="Chapter 3 Page 2" src="">"""
+        val middle = """<img class="imgholder" alt="Chapter 3 Page 2" src="https://cdn.example/middle.webp">"""
+        val unassigned = """<img class="imgholder" alt="page" src="https://cdn.example/unassigned.webp">"""
+        fun parse(html: String) = source.parsePages(Jsoup.parse(html, "https://example.com/reader"))
+
+        assertThrows(ContentFailure::class.java) { parse(prefix + missing + suffix) }
+        assertThrows(ContentFailure::class.java) { parse(prefix + suffix) }
+        assertThrows(ContentFailure::class.java) { parse(prefix + middle + suffix + unassigned) }
+        assertEquals(
+            listOf("https://cdn.example/first.webp", "https://cdn.example/middle.webp", "https://cdn.example/last.webp"),
+            parse(prefix + middle + suffix),
+        )
+    }
+
+    @Test
     fun demonicBrowseSendsSortAndTagsOnEveryPage() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(
@@ -276,6 +314,41 @@ class SourcesTest {
             } catch (e: IOException) {
                 assertTrue(e.message.orEmpty().contains("page 2"))
             }
+        }
+    }
+
+    @Test
+    fun imhentaiKeepsTheSameImageAtTwoVerifiedReaderPages() = runBlocking {
+        MockWebServer().use { server ->
+            val first = fixture("imhentai-reader")
+            server.enqueue(MockResponse().setBody(first))
+            server.enqueue(MockResponse().setBody(first.replace("image_1", "image_2")))
+            val source = WebSource("imhentai", server.url("/").toString().trimEnd('/'), MangaDex.client())
+            assertEquals(
+                List(2) { "https://cdn.example.com/im/1.webp" },
+                source.pages(sourceId("imhentai", "/view/8/1/")),
+            )
+        }
+    }
+
+    @Test
+    fun imhentaiRequiresTheUrlToBelongToTheRequestedSlotAndKeepsTheDeclaredCount() = runBlocking {
+        val first = fixture("imhentai-reader")
+        val second = first.replace("image_1", "image_2")
+        val cases = listOf(
+            second.replace("value=\"2\"", "value=\"3\""),
+            second.replace("src=\"https://cdn.example.com/im/1.webp\"", "src=\"\"") +
+                """<img id="gimg" class="image_1" src="https://cdn.example.com/other.webp">""",
+        )
+        for (invalid in cases) MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(first))
+            server.enqueue(MockResponse().setBody(invalid))
+            val source = WebSource("imhentai", server.url("/").toString().trimEnd('/'), MangaDex.client())
+            try {
+                source.pages(sourceId("imhentai", "/view/8/1/"))
+                fail("Expected inconsistent ImHentai manifest to fail")
+            } catch (_: IOException) {}
+            assertEquals(2, server.requestCount)
         }
     }
 
