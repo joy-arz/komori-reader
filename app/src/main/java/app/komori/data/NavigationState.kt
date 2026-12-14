@@ -3,6 +3,8 @@ package app.komori.data
 import org.json.JSONArray
 import org.json.JSONObject
 
+enum class ReaderDestination { RESUME, FIRST, LAST, PAGE, CHECKPOINT }
+
 /** Saved identifiers, never result lists, page manifests, images or session credentials. */
 data class NavigationState(
     val tab: Int = 0,
@@ -13,6 +15,9 @@ data class NavigationState(
     val reader: String = "",
     val page: Int = 0,
     val creator: Creator? = null,
+    val readerDestination: ReaderDestination = ReaderDestination.CHECKPOINT,
+    val readerOffline: Boolean? = null,
+    val readerFraction: Float? = null,
 ) {
     fun encode(): String = JSONObject()
         .put("tab", tab.coerceIn(0, 4)).put("source", source.take(64)).put("query", query.take(512))
@@ -21,6 +26,13 @@ data class NavigationState(
         .put("facet", filter.facetPath.take(2048)).put("language", filter.language.take(64))
         .put("category", filter.category.take(128)).put("tags", JSONArray(filter.tags.take(20)))
         .put("status", filter.status.take(32)).put("ratings", JSONArray(filter.ratings.sorted()))
+        .apply {
+            if (reader.isNotEmpty()) {
+                put("readerDestination", readerDestination.name)
+                readerOffline?.let { put("readerOffline", it) }
+                readerFraction?.takeIf(Float::isFinite)?.let { put("readerFraction", it.coerceIn(0f, 1f).toDouble()) }
+            }
+        }
         .apply { creator?.let { put("creator", JSONObject().put("id", it.id.take(2048)).put("name", it.name.take(512)).put("role", it.role.take(32))) } }
         .toString()
 
@@ -35,7 +47,11 @@ data class NavigationState(
                     BrowseFilter(o.optString("sort"), (0 until minOf(tags.length(), 20)).map { tags.getString(it) }.toSet(),
                         o.optString("searchType", "Title"), o.optString("facet"), o.optString("language"), o.optString("category"), o.optString("status"),
                         o.optJSONArray("ratings")?.let { r -> (0 until minOf(r.length(), 4)).map { r.getString(it) }.toSet() } ?: setOf("safe", "suggestive")),
-                    o.optString("title"), o.optString("reader"), o.optInt("page").coerceAtLeast(0), creator)
+                    o.optString("title"), o.optString("reader"), o.optInt("page").coerceAtLeast(0), creator,
+                    ReaderDestination.entries.firstOrNull { it.name == o.optString("readerDestination") }
+                        ?: ReaderDestination.CHECKPOINT,
+                    o.opt("readerOffline") as? Boolean,
+                    o.optDouble("readerFraction").takeIf(Double::isFinite)?.coerceIn(0.0, 1.0)?.toFloat())
             } catch (_: org.json.JSONException) { null }
         }
     }
