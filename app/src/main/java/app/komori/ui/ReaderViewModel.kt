@@ -716,7 +716,9 @@ class ReaderViewModel(
                         }
                 } ?: return@task
             if (checked.done == 0) {
-                notice.value = "No intact saved pages remain. Choose Repair to download them again."
+                notice.value = if (checked.state == "Needs repair")
+                    "No intact saved pages remain. Choose Repair to download them again."
+                else "No intact saved pages remain. See this chapter’s status in Downloads."
                 return@task
             }
             val book = dao.manga(download.mangaId) ?: return@task

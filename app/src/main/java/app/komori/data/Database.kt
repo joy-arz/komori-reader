@@ -178,6 +178,14 @@ interface LibraryDao {
         WHERE releaseId = :id AND (state != :state OR total != :total OR done != :done OR error != :error)""")
     suspend fun updateDownloadTransfer(id: String, state: String, total: Int, done: Int, error: String)
 
+    @Query("""UPDATE downloads SET state = :state, done = :done, error = :error
+        WHERE releaseId = :id AND state = :previousState AND total = :previousTotal
+        AND done = :previousDone AND error = :previousError""")
+    suspend fun updateInspectedDownload(
+        id: String, previousState: String, previousTotal: Int, previousDone: Int, previousError: String,
+        state: String, done: Int, error: String,
+    )
+
     @Query("SELECT * FROM progress") fun observeProgress(): Flow<List<Progress>>
     @Query("SELECT * FROM progress WHERE mangaId = :id") fun observeProgressForManga(id: String): Flow<List<Progress>>
     @Query("SELECT * FROM progress WHERE chapterKey IN (:keys)") suspend fun progressForKeys(keys: List<String>): List<Progress>

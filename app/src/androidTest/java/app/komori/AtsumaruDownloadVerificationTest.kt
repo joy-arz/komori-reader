@@ -4,6 +4,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.komori.data.Download
 import app.komori.data.LibraryDatabase
+import app.komori.data.applyDownloadInspection
 import app.komori.data.sourceId
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -30,10 +31,18 @@ class AtsumaruDownloadVerificationTest {
 
             listOf(regular, adult, paused).forEach { dao.putDownload(it) }
             assertTrue(dao.hasAtsumaruDownloadWaitingForVerification())
+            dao.applyDownloadInspection(regular, valid = 4)
+            val inspectingAdult = requireNotNull(dao.download(adult.releaseId))
+            assertEquals(regular.copy(done = 4), dao.download(regular.releaseId))
+            assertTrue(dao.hasAtsumaruDownloadWaitingForVerification())
+            assertTrue(dao.orderedQueue().isEmpty())
+
             dao.requeueVerifiedAtsumaruDownloads()
+            // The verifier can commit while an older file inspection is still running.
+            dao.applyDownloadInspection(inspectingAdult, valid = 3)
 
             assertFalse(dao.hasAtsumaruDownloadWaitingForVerification())
-            assertEquals(listOf(regular, adult).map { it.copy(state = "Queued", error = "") }, dao.orderedQueue())
+            assertEquals(listOf(regular.copy(done = 4), adult).map { it.copy(state = "Queued", error = "") }, dao.orderedQueue())
             assertEquals(other, dao.download(other.releaseId))
             assertEquals(paused, dao.download(paused.releaseId))
         } finally {

@@ -68,6 +68,7 @@ class DownloadMaintenance(private val app: KomoriApp) {
             try { ChapterFiles.locked(row.releaseId) {
                 val latest = app.dao.download(row.releaseId)
                 if (latest == null || latest.state in DownloadPolicy.activeStates || latest.total <= 0) { skipped++; return@locked }
+                if (PublishedChapter(chapterStorageRoot(app, row.releaseId)).hasPendingCheckpoint()) { skipped++; return@locked }
                 val directory = chapterDirectory(app, row.releaseId)
                 var valid = 0
                 var signed = 0
@@ -92,8 +93,7 @@ class DownloadMaintenance(private val app: KomoriApp) {
                         // The absent directory already proves all its pages are missing.
                         if (directory.isDirectory && !marker.exists()) marker.writeText("")
                     }
-                    app.dao.updateDownloadTransfer(row.releaseId, if (valid == latest.total) "Complete" else "Needs repair",
-                        latest.total, valid, if (valid == latest.total) "" else "${latest.total - valid} pages failed the integrity scan. Other saved pages are retained.")
+                    app.dao.applyDownloadInspection(latest, valid)
                 }
                 checked++
                 damaged += invalidPages.size

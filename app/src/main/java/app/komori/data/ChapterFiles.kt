@@ -1,12 +1,17 @@
 package app.komori.data
 
 import app.komori.KomoriApp
+import app.komori.domain.DownloadPolicy
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Worker writes and destructive actions share a chapter lock. Epochs reject stale reader repairs.
@@ -74,31 +79,54 @@ fun repairMarker(app: KomoriApp, id: String, page: Int) =
     File(chapterDirectory(app, id), "$page.img.repair")
 
 /** Must be called under the chapter lock. File names persist the affected page indices. */
-suspend fun markPageForRepair(app: KomoriApp, id: String, page: Int) {
+internal suspend fun markPageForRepair(app: KomoriApp, id: String, page: Int, afterQuarantine: () -> Unit = {}) {
     val record = app.dao.download(id) ?: return
-    if (page !in 0 until record.total) return
-    app.dao.updateDownloadTransfer(
-        id, "Needs repair", record.total, (record.done - 1).coerceAtLeast(0), "Page ${page + 1} needs repair.",
-    )
+    if (page !in 0 until record.total || record.state in DownloadPolicy.activeStates ||
+        PublishedChapter(chapterStorageRoot(app, id)).hasPendingCheckpoint()) return
     val file = pageFile(app, id, page)
     val marker = repairMarker(app, id, page)
-    marker.parentFile!!.mkdirs()
-    if (file.exists()) {
-        if (!file.renameTo(marker)) throw IOException("Could not prepare this page for repair.")
-    } else if (!marker.exists()) marker.writeText("")
-    reconcileDownload(app, id)
+    currentCoroutineContext().ensureActive()
+    // A reader may close mid-repair. Finish the Room checkpoint once files start changing.
+    withContext(NonCancellable) {
+        marker.parentFile!!.mkdirs()
+        if (file.exists()) {
+            if (!file.renameTo(marker)) throw IOException("Could not prepare this page for repair.")
+        } else if (!marker.exists()) marker.writeText("")
+        afterQuarantine()
+        reconcileDownload(app, id)
+    }
 }
 
 /** Must be called under the chapter lock, after a repair or integrity scan. */
 suspend fun reconcileDownload(app: KomoriApp, id: String) {
     val record = app.dao.download(id) ?: return
+    if (record.state in DownloadPolicy.activeStates || record.total <= 0 ||
+        PublishedChapter(chapterStorageRoot(app, id)).hasPendingCheckpoint()) return
+    val directory = chapterDirectory(app, id)
     val valid =
         (0 until record.total).count {
-            !repairMarker(app, id, it).exists() && validImage(pageFile(app, id, it))
+            currentCoroutineContext().ensureActive()
+            !File(directory, "$it.img.repair").exists() && validImage(File(directory, "$it.img"))
         }
-    val complete = record.total > 0 && valid == record.total
-    app.dao.updateDownloadTransfer(
-        id, if (complete) "Complete" else "Needs repair", record.total, valid,
-        if (complete) "" else "${record.total - valid} pages need repair. Other saved pages are retained.",
+    app.dao.applyDownloadInspection(record, valid)
+}
+
+/** Inspection checks file health; only an explicit action may change stopped transfer intent. */
+internal suspend fun LibraryDao.applyDownloadInspection(record: Download, valid: Int) {
+    if (record.state in DownloadPolicy.activeStates || record.total <= 0) return
+    val state = when (record.state) {
+        "Complete", "Needs repair" -> if (valid == record.total) "Complete" else "Needs repair"
+        else -> record.state
+    }
+    val error = when {
+        state == "Needs repair" -> "${record.total - valid} pages need repair. Other saved pages are retained."
+        state != record.state && state == "Complete" -> ""
+        else -> record.error
+    }
+    if (state == record.state && valid == record.done && error == record.error) return
+    // Successful source verification can requeue in Room without taking the chapter lock.
+    // A scan that started earlier must not overwrite that explicit action.
+    updateInspectedDownload(
+        record.releaseId, record.state, record.total, record.done, record.error, state, valid, error,
     )
 }
