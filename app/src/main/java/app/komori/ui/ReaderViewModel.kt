@@ -190,6 +190,7 @@ class ReaderViewModel(
     private val manifestRequests = SharedRequests<List<String>>(viewModelScope)
     private val mutation = Mutex()
     private val readerProgressStore = ReaderProgressStore(database, mutation)
+    private var foregroundReaderTitle: String? = null
     private var webtoonCheckpoint: Pair<Int, () -> Unit>? = null
 
     internal fun setWebtoonCheckpoint(session: Int, checkpoint: (() -> Unit)?) {
@@ -1509,7 +1510,7 @@ class ReaderViewModel(
         val outgoingScroll = readerScroll.value
         if (outgoing != null) task {
             readerProgressStore.save(outgoing, outgoingPage, false, outgoingScroll,
-                preserveCompleted = true, flush = true, updateContinue = false)
+                preserveCompleted = true, flush = true)
         }
         offlineLanguage = chapter.language.takeIf { request.offline }
         prefetchJob?.cancel()
@@ -1577,9 +1578,11 @@ class ReaderViewModel(
                         else -> 0f
                     }
                     savePage(resolved, readerPage.value, scroll = readerScroll.value,
-                        preserveCompleted = request.destination == ReaderDestination.CHECKPOINT)
+                        preserveCompleted = request.destination == ReaderDestination.CHECKPOINT,
+                        continueUpdate = if (foregroundReaderTitle == resolved.mangaId) ContinueUpdate.Chapter else ContinueUpdate.Visit)
                     currentCoroutineContext().ensureActive()
                     if (session != readerSession.value) return@launch
+                    foregroundReaderTitle = resolved.mangaId
                     readerWindowStart.value = ReaderWindowStart(session, resolved)
                     rememberReaderCheckpoint(resolved, session)
                     readerReady.value = true
@@ -1798,7 +1801,8 @@ class ReaderViewModel(
         if (!readerReady.value || session != readerSession.value) return
         val previous = reader.value
         if (previous == null) return
-        if (previous.id != chapter.id) {
+        val chapterChanged = previous.id != chapter.id
+        if (chapterChanged) {
             reader.value = chapter
             pageCount.value = chapter.pages
             readerWindowStart.value = ReaderWindowStart(session, chapter)
@@ -1815,7 +1819,10 @@ class ReaderViewModel(
         if (prefetchAnchor != (chapter.id to page)) prefetchAfter(chapter, page, acrossChapters = false)
         task {
             if (!flush && session != readerSession.value) return@task
-            savePage(chapter, page, scroll = fraction.coerceIn(0f, 1f), preserveCompleted = true, flush = flush)
+            savePage(chapter, page, scroll = fraction.coerceIn(0f, 1f), preserveCompleted = true, flush = flush,
+                // Exit may supersede a queued chapter transition. Reassert the accepted
+                // destination without touching recency; an unchanged pointer is a no-op.
+                continueUpdate = if (chapterChanged || flush) ContinueUpdate.Chapter else ContinueUpdate.None)
         }
     }
 
@@ -1960,8 +1967,9 @@ class ReaderViewModel(
         scroll: Float = 0f,
         preserveCompleted: Boolean = false,
         flush: Boolean = false,
+        continueUpdate: ContinueUpdate = ContinueUpdate.None,
     ) {
-        readerProgressStore.save(chapter, page, completed, scroll, preserveCompleted, flush)
+        readerProgressStore.save(chapter, page, completed, scroll, preserveCompleted, flush, continueUpdate)
     }
 
     fun pinReaderPages(owner: Any, pages: List<Pair<Release, Int>>) {
@@ -2378,6 +2386,7 @@ class ReaderViewModel(
         pageJob?.cancel()
         manifestRequests.cancel()
         readerInventory = null
+        foregroundReaderTitle = null
         readerNavigation.value = null
         transientReaderRetries.clear()
         reader.value = null
