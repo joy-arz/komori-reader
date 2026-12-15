@@ -57,6 +57,8 @@ import kotlinx.coroutines.flow.*
 
 private data class WebtoonAnchor(val key: String, val scrollOffset: Int, val beforeLayout: LazyListLayoutInfo)
 private enum class OpeningAnchor { Waiting, Applied, Abandoned }
+private enum class WindowMotion { None, Forward, Backward }
+private const val ChapterWindowLimit = 4
 
 private class ScrollImage(val file: File, val geometry: WebtoonPageGeometry, replacement: Long = 0L) {
     val strips get() = geometry.strips
@@ -168,13 +170,17 @@ fun WebtoonReader(
     var pendingAnchor by remember { mutableStateOf<WebtoonAnchor?>(null) }
     var retainedAnchor by remember { mutableStateOf<WebtoonAnchor?>(null) }
     var lastAfterGesture by remember { mutableStateOf<Triple<Release, Int, Float>?>(null) }
+    var motion by remember { mutableStateOf(WindowMotion.None) }
     val openingScroll = remember(list) {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (openingAnchor == OpeningAnchor.Waiting && source == NestedScrollSource.UserInput && consumed.y != 0f) {
-                    openingAnchor = OpeningAnchor.Abandoned
-                    retainedAnchor = null
-                    pendingAnchor = null
+                if (source == NestedScrollSource.UserInput && consumed.y != 0f) {
+                    motion = if (consumed.y < 0f) WindowMotion.Forward else WindowMotion.Backward
+                    if (openingAnchor == OpeningAnchor.Waiting) {
+                        openingAnchor = OpeningAnchor.Abandoned
+                        retainedAnchor = null
+                        pendingAnchor = null
+                    }
                 }
                 return Offset.Zero
             }
@@ -218,50 +224,58 @@ fun WebtoonReader(
         window = value
         anchor?.let(::requestAnchor)
     }
-    var nextError by remember { mutableStateOf<Exception?>(null) }
     var nextLoading by remember { mutableStateOf(false) }
-    var nextAttempt by remember { mutableIntStateOf(0) }
     val head = window.first()
-    var previousError by remember { mutableStateOf<Exception?>(null) }
     var previousLoading by remember { mutableStateOf(false) }
-    var previousAttempt by remember { mutableIntStateOf(0) }
-    val allowedGaps = remember { mutableStateListOf<String>() }
+    val allowedGaps = remember { mutableStateListOf<Pair<String, String>>() }
     val previous = remember(head, chapterFeed, downloads, titlePreferences, shelf, settings) { vm.previousChapter(head) }
     val tail = window.last()
     val next =
         remember(tail, chapterFeed, downloads, titlePreferences, shelf, settings) { vm.nextChapter(tail) }
+    val edgeErrors = remember { mutableStateMapOf<Pair<String, String>, Exception>() }
+    val nextEdge = next?.let { tail.id to it.id }
+    val previousEdge = previous?.let { head.id to it.id }
+    val nextError = nextEdge?.let { edgeErrors[it] }
+    var nextAttempt by remember { mutableIntStateOf(0) }
+    val previousError = previousEdge?.let { edgeErrors[it] }
+    var previousAttempt by remember(head.id, previous?.id) { mutableIntStateOf(0) }
     val nextCountdown =
-        key(tail.id) {
+        key(tail.id, next?.id) {
             imageRetryCountdown(
                 nextError != null && automaticRetryAllowed(nextError),
                 settings.retrySeconds,
                 retryAtMillis(nextError),
             ) {
+                nextEdge?.let { edgeErrors.remove(it) }
                 nextAttempt++
             }
         }
 
-    LaunchedEffect(tail.id, next?.id, settings.continuousChapters, settings.gapWarnings, allowedGaps.toList(), nextAttempt) {
-        nextError = null
-        if (!settings.continuousChapters || next == null ||
-            (settings.gapWarnings && ReaderContinuity.gap(tail, next) != null && next.id !in allowedGaps)) return@LaunchedEffect
-        snapshotFlow {
-                val visible = list.layoutInfo.visibleItemsInfo
-                val current = visible.firstOrNull { it.key.toString().split('|').size == 3 }
-                window.size < 4 && pendingAnchor == null && current?.key?.toString()?.substringBefore('|') == tail.id && visible.any {
-                    val parts = it.key.toString().split('|')
-                    parts.size == 3 && parts[0] == tail.id &&
-                        (parts[1].toIntOrNull() ?: -1) >= tail.pages - 2
-                }
-            }
-            .first { it }
+    val forwardAllowed = motion != WindowMotion.Backward
+    LaunchedEffect(tail.id, next?.id, settings.continuousChapters, settings.gapWarnings, allowedGaps.toList(), nextAttempt, forwardAllowed) {
+        if (!forwardAllowed || !settings.continuousChapters || next == null || nextError != null ||
+            (settings.gapWarnings && ReaderContinuity.gap(tail, next) != null && (tail.id to next.id) !in allowedGaps))
+            return@LaunchedEffect
+        fun canAppend(): Boolean {
+            val visible = list.layoutInfo.visibleItemsInfo
+            val trailing = visible.lastOrNull { it.key.toString().split('|').size == 3 }
+            val nearTail = trailing?.key?.toString()?.split('|')?.let { parts ->
+                parts[0] == tail.id && (parts[1].toIntOrNull() ?: -1) >= tail.pages - 2
+            } == true
+            val atFooter = !list.canScrollForward && visible.any { it.key == "window-end" }
+            return window.size < ChapterWindowLimit && window.last().id == tail.id && pendingAnchor == null &&
+                !previousLoading && motion != WindowMotion.Backward && (nearTail || atFooter)
+        }
+        do {
+            snapshotFlow { canAppend() }.first { it }
+        } while (!canAppend())
         nextLoading = true
         try {
-            val resolved = vm.resolveChapter(next, session = session)
+            val resolved = vm.resolveChapter(next, session = session, windowOwned = true)
             val saved = savedScrollImages(vm, resolved)
-            snapshotFlow { window.size < 4 }.first { it }
             withContext(Dispatchers.Main.immediate) {
-                if (vm.readerSession.value == session && window.none { it.id == resolved.id }) {
+                if (vm.readerSession.value == session && motion != WindowMotion.Backward && window.size < ChapterWindowLimit &&
+                    window.last().id == tail.id && window.none { it.id == resolved.id }) {
                     images.putAll(saved)
                     updateWindow(window + resolved)
                 }
@@ -269,30 +283,39 @@ fun WebtoonReader(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            nextError = e
+            nextEdge?.let { edgeErrors[it] = e }
         } finally {
             nextLoading = false
         }
     }
 
-    LaunchedEffect(head.id, previous?.id, settings.continuousChapters, previousAttempt, tracking) {
-        previousError = null
-        if (!tracking || !settings.continuousChapters || previous == null) return@LaunchedEffect
-        snapshotFlow { window.size < 4 && pendingAnchor == null && !list.isScrollInProgress && list.firstVisibleItemIndex <= 2 }.first { it }
+    val backwardAllowed = motion != WindowMotion.Forward
+    LaunchedEffect(head.id, previous?.id, settings.continuousChapters, previousAttempt, tracking, backwardAllowed) {
+        if (!backwardAllowed || !tracking || !settings.continuousChapters || previous == null || previousError != null)
+            return@LaunchedEffect
+        fun canPrepend(): Boolean {
+            val seekPrevious = motion == WindowMotion.Backward || previousAttempt > 0
+            return window.size < ChapterWindowLimit && window.first().id == head.id && pendingAnchor == null && !nextLoading &&
+                !list.isScrollInProgress && seekPrevious && list.firstVisibleItemIndex <= 2
+        }
+        do {
+            snapshotFlow { canPrepend() }.first { it }
+        } while (!canPrepend())
         // Gaps warn only in the forward reading direction, like paged/volume navigation.
         previousLoading = true
         try {
-            val resolved = vm.resolveChapter(previous, session = session)
+            val resolved = vm.resolveChapter(previous, session = session, windowOwned = true)
             val saved = savedScrollImages(vm, resolved)
-            snapshotFlow { window.size < 4 && !list.isScrollInProgress }.first { it }
+            snapshotFlow { !list.isScrollInProgress }.first { it }
             withContext(Dispatchers.Main.immediate) {
-                if (vm.readerSession.value == session && window.none { it.id == resolved.id }) {
+                if (vm.readerSession.value == session && motion != WindowMotion.Forward && window.size < ChapterWindowLimit &&
+                    window.first().id == head.id && window.none { it.id == resolved.id }) {
                     images.putAll(saved)
                     updateWindow(listOf(resolved) + window)
                 }
             }
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { previousError = e }
+        catch (e: Exception) { previousEdge?.let { edgeErrors[it] = e } }
         finally { previousLoading = false }
     }
 
@@ -455,33 +478,48 @@ fun WebtoonReader(
         }
         LaunchedEffect(tracking) {
             if (tracking)
-                snapshotFlow { position() to list.isScrollInProgress }
-                    .map { (position, scrolling) ->
+                snapshotFlow { position() }
+                    .map { position ->
                         if (position != null && openingAnchor == OpeningAnchor.Abandoned) lastAfterGesture = position
-                        position?.let { it to scrolling }
+                        position
                     }
                     .filterNotNull()
                     .distinctUntilChanged()
                     .debounce(150)
-                    .collect { (position, scrolling) ->
+                    .collect { position ->
                         val (release, page, fraction) = position
                         withContext(Dispatchers.Main.immediate) {
                             if (pendingAnchor != null) return@withContext
                             vm.scrollChapterPosition(release, page, fraction, session)
-                            val index = window.indexOfFirst { it.id == release.id }
-                            if (!scrolling && !list.isScrollInProgress && (index > 1 || window.size > 3)) {
-                                updateWindow(window.drop((index - 1).coerceAtLeast(0)).take(3))
-                                val retained = window.map { it.id }.toSet()
-                                images.keys
-                                    .filter { it.substringBefore('|') !in retained }
-                                    .forEach {
-                                        images.remove(it)
-                                        pageErrors.remove(it)
-                                        reloads.remove(it)
-                                    }
-                            }
                         }
                     }
+        }
+        fun trimCandidate(): List<Release>? {
+            if (openingAnchor == OpeningAnchor.Waiting || pendingAnchor != null || list.isScrollInProgress ||
+                nextLoading || previousLoading || window.size < ChapterWindowLimit - 1) return null
+            val leading = position()?.first ?: return null
+            val index = window.indexOfFirst { it.id == leading.id }
+            val keys = list.layoutInfo.visibleItemsInfo.map { it.key.toString() }
+            fun visible(id: String) = keys.any { it.startsWith("$id|") || it == "chapter-$id" }
+            return when {
+                motion != WindowMotion.Backward && index > 1 && !visible(window.first().id) -> window.drop(1)
+                window.size == ChapterWindowLimit && motion == WindowMotion.Backward &&
+                    index in 0..1 && !visible(window.last().id) -> window.dropLast(1)
+                else -> null
+            }
+        }
+        LaunchedEffect(list, session) {
+            snapshotFlow { trimCandidate() }.filterNotNull().collect {
+                if (vm.readerSession.value != session) return@collect
+                val trimmed = trimCandidate() ?: return@collect
+                updateWindow(trimmed)
+                val retained = window.mapTo(hashSetOf()) { it.id }
+                images.keys.filter { it.substringBefore('|') !in retained }.forEach { key ->
+                    images.remove(key)
+                    pageErrors.remove(key)
+                    reloads.remove(key)
+                }
+            }
         }
         LaunchedEffect(list, window) {
             snapshotFlow { list.layoutInfo.visibleItemsInfo.mapNotNull { item ->
@@ -547,14 +585,32 @@ fun WebtoonReader(
                 Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (previousLoading) CircularProgressIndicator(Modifier.size(24.dp))
                     if (previousError != null) {
-                        Text(connectionMessage(previousError!!), color = Color.LightGray)
+                        Text(connectionMessage(previousError), color = Color.LightGray)
                         if (requiresSourceAction(previousError)) VerifySourceButton(vm, sourceKey(head.mangaId))
                     }
                     if (previous != null && settings.continuousChapters) {
-                        TextButton(onClick = {
-                            vm.resetChapterRetries(previous)
-                            previousAttempt++
-                        }) { Text(if (previousError != null) "Retry previous chapter" else "Load previous chapter") }
+                        TextButton(
+                            enabled = !previousLoading,
+                            onClick = {
+                                if (window.first().id != head.id || vm.readerSession.value != session ||
+                                    !vm.settings.value.continuousChapters) return@TextButton
+                                if (window.size == ChapterWindowLimit) {
+                                    flushCheckpoint()
+                                    vm.retreatFromWebtoonHead(head, previous, session)
+                                } else {
+                                    motion = WindowMotion.Backward
+                                    vm.resetChapterRetries(previous)
+                                    previousEdge?.let { edgeErrors.remove(it) }
+                                    previousAttempt++
+                                }
+                            },
+                        ) {
+                            Text(when {
+                                window.size == ChapterWindowLimit -> "Go to previous chapter"
+                                previousError != null -> "Retry previous chapter"
+                                else -> "Load previous chapter"
+                            })
+                        }
                     }
                 }
             }
@@ -586,7 +642,7 @@ fun WebtoonReader(
                                 try {
                                     if (attempt > 0) vm.invalidateCachedPage(release, page)
                                     val file = vm.pageFileFor(release, page)
-                                    vm.prefetchAfter(release, page)
+                                    vm.prefetchAfter(release, page, acrossChapters = false)
                                     val revision = if (attempt > 0) replacementRevision.incrementAndGet() else 0L
                                     val image = withContext(Dispatchers.IO) { scrollImage(file, page, revision) }
                                     if (imageKey == "${initialChapter.id}|$initialPage" && openingAnchor == OpeningAnchor.Abandoned)
@@ -726,46 +782,70 @@ fun WebtoonReader(
                         }
                 }
             }
-            item(key = "end-${tail.id}") {
+            item(key = "window-end") {
+                val footerTail = window.last()
+                val footerNext = remember(footerTail, chapterFeed, downloads, titlePreferences, shelf, settings) {
+                    vm.nextChapter(footerTail)
+                }
+                fun ownsFooterEdge(next: Release): Boolean =
+                    vm.readerSession.value == session && vm.settings.value.continuousChapters &&
+                        window.last().id == footerTail.id && vm.nextChapter(window.last())?.id == next.id
                 Column(
                     Modifier.fillMaxWidth().padding(32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    if (settings.continuousChapters && next != null) {
-                        val gap = ReaderContinuity.gap(tail, next)
-                        if (settings.gapWarnings && gap != null && next.id !in allowedGaps) {
-                            Text(gap, color = Color.LightGray)
-                            Button(onClick = { allowedGaps.add(next.id); nextAttempt++ }) { Text("Continue across gap") }
-                        } else Text(
-                            nextError?.let(::connectionMessage) ?: "Loading ${next.label}…",
-                            color = Color.LightGray,
-                        )
-                        if (nextLoading) CircularProgressIndicator(Modifier.padding(12.dp))
-                        if (requiresSourceAction(nextError))
-                            VerifySourceButton(vm, sourceKey(next.mangaId))
-                        if (nextError != null) {
-                            if (nextCountdown > 0)
-                                Text("Retrying in ${nextCountdown}s", color = Color.LightGray)
-                            Button(
-                                onClick = {
-                                    vm.resetChapterRetries(next)
+                    if (settings.continuousChapters && footerNext != null) {
+                        val gap = ReaderContinuity.gap(footerTail, footerNext)
+                        val edge = footerTail.id to footerNext.id
+                        val blockedGap = settings.gapWarnings && gap != null && edge !in allowedGaps
+                        if (window.size == ChapterWindowLimit) {
+                            if (blockedGap) Text(requireNotNull(gap), color = Color.LightGray)
+                            Button(onClick = {
+                                if (window.size != ChapterWindowLimit || !ownsFooterEdge(footerNext)) return@Button
+                                flushCheckpoint()
+                                vm.advanceFromWebtoonTail(window.last(), footerNext, session, allowGap = blockedGap || edge in allowedGaps)
+                            }) { Text(if (blockedGap) "Continue across gap" else "Continue to next chapter") }
+                        } else if (blockedGap) {
+                            Text(requireNotNull(gap), color = Color.LightGray)
+                            Button(onClick = {
+                                if (!ownsFooterEdge(footerNext)) return@Button
+                                motion = WindowMotion.Forward
+                                allowedGaps.add(edge)
+                                nextAttempt++
+                            }) { Text("Continue across gap") }
+                        } else {
+                            val failure = edgeErrors[footerTail.id to footerNext.id]
+                            if (nextLoading) {
+                                Text("Loading ${footerNext.label}…", color = Color.LightGray)
+                                CircularProgressIndicator(Modifier.padding(12.dp))
+                            } else if (failure != null) {
+                                Text(connectionMessage(failure), color = Color.LightGray)
+                                if (requiresSourceAction(failure)) VerifySourceButton(vm, sourceKey(footerNext.mangaId))
+                                if (nextCountdown > 0) Text("Retrying in ${nextCountdown}s", color = Color.LightGray)
+                                Button(onClick = {
+                                    if (!ownsFooterEdge(footerNext)) return@Button
+                                    vm.resetChapterRetries(footerNext)
+                                    motion = WindowMotion.Forward
+                                    edgeErrors.remove(footerTail.id to footerNext.id)
                                     nextAttempt++
+                                }) { Text("Retry next chapter") }
+                            } else if (motion == WindowMotion.Backward) {
+                                Button(onClick = { motion = WindowMotion.Forward }) {
+                                    Text("Load next chapter")
                                 }
-                            ) {
-                                Text("Retry next chapter")
                             }
                         }
                     } else {
                         Text(
-                            if (next == null) "End of available chapters" else "End of chapter",
+                            if (footerNext == null) "End of available chapters" else "End of chapter",
                             color = Color.White,
                             style = MaterialTheme.typography.titleLarge,
                         )
                         Button(onClick = {
                             flushCheckpoint()
-                            if (next == null) vm.startReading(true) else vm.finishChapter()
+                            if (footerNext == null) vm.startReading(true) else vm.finishChapter()
                         }) {
-                            Text(if (next == null) "Read again" else "Continue to next chapter")
+                            Text(if (footerNext == null) "Read again" else "Continue to next chapter")
                         }
                     }
                 }

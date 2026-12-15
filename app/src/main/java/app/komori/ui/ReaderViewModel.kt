@@ -1613,14 +1613,15 @@ class ReaderViewModel(
             .forEach { pageManifests.remove(it) }
     }
 
-    private suspend fun manifestFor(id: String, saver: Boolean): List<String> {
+    private suspend fun manifestFor(id: String, saver: Boolean, shared: Boolean = true): List<String> {
         val key = "$id-$saver"
-        return pageManifests[key] ?: manifestRequests.get(key) {
+        suspend fun fetch() =
             pageManifests[key] ?: (pageSource ?: app.source).pages(id, saver).also {
                 if (it.isEmpty()) throw ContentFailure("This chapter has no available pages.")
                 rememberPages(key, it)
             }
-        }
+        // Window edge loads have a single renderer owner and must cancel with it.
+        return pageManifests[key] ?: if (shared) manifestRequests.get(key) { fetch() } else fetch()
     }
 
     private fun canStreamChapter(chapter: Release): Boolean {
@@ -1640,6 +1641,7 @@ class ReaderViewModel(
         chapter: Release, speculative: Boolean = false, session: Int = readerSession.value,
         offlineOnly: Boolean = readerNavigation.value?.request?.offline == true,
         allowPartial: Boolean = false,
+        windowOwned: Boolean = false,
     ): Release {
         if (session != readerSession.value) throw CancellationException()
         val inventory = readerInventory
@@ -1666,7 +1668,7 @@ class ReaderViewModel(
         val key = "manifest-${chapter.id}-$saver"
         if (offline == null && !speculative) pageRetries.check(key)
         val resolved = offline ?: try {
-            val pages = manifestFor(chapter.id, saver)
+            val pages = manifestFor(chapter.id, saver, shared = !windowOwned)
             ReaderInventorySession.Chapter(pages.size, authoritative = true, urls = pages)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
@@ -1779,6 +1781,19 @@ class ReaderViewModel(
             .drop(1)
             .firstOrNull { it.key != chapter.key && it.readable }
 
+    internal fun advanceFromWebtoonTail(tail: Release, expected: Release, session: Int, allowGap: Boolean) {
+        if (session != readerSession.value || !readerReady.value || !settings.value.continuousChapters) return
+        val next = nextChapter(tail)?.takeIf { it.id == expected.id } ?: return
+        if (!allowGap && settings.value.gapWarnings && ReaderContinuity.gap(tail, next) != null) return
+        read(next, restart = true, completeOnly = offlineLanguage != null)
+    }
+
+    internal fun retreatFromWebtoonHead(head: Release, expected: Release, session: Int) {
+        if (session != readerSession.value || !readerReady.value || !settings.value.continuousChapters) return
+        val previous = previousChapter(head)?.takeIf { it.id == expected.id } ?: return
+        read(previous, requestedPage = Int.MAX_VALUE, completeOnly = offlineLanguage != null)
+    }
+
     fun scrollChapterPosition(chapter: Release, page: Int, fraction: Float, session: Int, flush: Boolean = false) {
         if (!readerReady.value || session != readerSession.value) return
         val previous = reader.value
@@ -1797,7 +1812,7 @@ class ReaderViewModel(
         pinReaderPages(readerCacheOwner, listOf(chapter to page))
         readerScroll.value = fraction.coerceIn(0f, 1f)
         rememberReaderCheckpoint(chapter, session)
-        if (prefetchAnchor != (chapter.id to page)) prefetchAfter(chapter, page)
+        if (prefetchAnchor != (chapter.id to page)) prefetchAfter(chapter, page, acrossChapters = false)
         task {
             if (!flush && session != readerSession.value) return@task
             savePage(chapter, page, scroll = fraction.coerceIn(0f, 1f), preserveCompleted = true, flush = flush)
@@ -2208,7 +2223,7 @@ class ReaderViewModel(
         prefetchAfter(chapter, page)
     }
 
-    fun prefetchAfter(chapter: Release, page: Int) {
+    fun prefetchAfter(chapter: Release, page: Int, acrossChapters: Boolean = true) {
         if (reader.value?.id != chapter.id || page != readerPage.value) return
         val anchor = chapter.id to page
         if (prefetchAnchor == anchor && prefetchJob?.isActive == true) return
@@ -2222,7 +2237,7 @@ class ReaderViewModel(
                 pageFileFor(chapter, page, speculative = true)
                 prefetchReaderPages(chapter, page, count,
                     nextChapter = { current ->
-                        if (!settings.value.continuousChapters || readerSession.value != session) null
+                        if (!acrossChapters || !settings.value.continuousChapters || readerSession.value != session) null
                         else nextChapter(current)?.takeUnless {
                             settings.value.gapWarnings && ReaderContinuity.gap(current, it) != null
                         }
