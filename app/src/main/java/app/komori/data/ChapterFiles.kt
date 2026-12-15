@@ -38,6 +38,11 @@ object ChapterFiles {
         invalidate(id)
     }
 
+    @Synchronized internal fun withoutReaderPins(id: String, cleanup: () -> Unit) {
+        requireNotReading(id)
+        cleanup()
+    }
+
     internal fun requireNoPendingPublication(directory: File) {
         if (PublishedChapter(directory).hasPendingCheckpoint())
             throw ContentFailure("A download update is still pending for this chapter. Let it finish before deleting.")

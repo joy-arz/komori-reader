@@ -18,6 +18,9 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import okhttp3.mockwebserver.*
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
@@ -342,16 +345,138 @@ class WorkManagerLifecycleTest {
         }
     }
 
+    @Test fun fiveFailedReplacementRevisionsKeepOnlyTheCurrentCandidate() = runBlocking<Unit> {
+        Fixture().use { fixture ->
+            val id = id()
+            var revision = 0
+            var fail = true
+            val calls = ConcurrentHashMap<String, Int>()
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                val path = request.url.encodedPath
+                calls.merge(path, 1, Int::plus)
+                val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("Fixture")
+                when {
+                    path.startsWith("/at-home/") -> response.code(200)
+                        .body("""{"baseUrl":"https://revision.invalid","chapter":{"hash":"rev$revision","data":["0.png","1.png"],"dataSaver":["0.png","1.png"]}}""".toResponseBody())
+                    fail && path.endsWith("/1.png") -> response.code(404).body("".toResponseBody())
+                    else -> response.code(200).body(fixture.bytes.toResponseBody())
+                }.build()
+            }.build()
+            val source = Sources(client, client)
+            val runtime = app.downloadRuntime
+            suspend fun attempt(): ListenableWorker.Result {
+                val old = app.dao.download(id) ?: Download(id, id, "Revision fixture", 0)
+                app.dao.putDownload(old.copy(state = "Queued"))
+                val worker = TestListenableWorkerBuilder<ChapterDownloadWorker>(app)
+                    .setInputData(workDataOf("chapter" to id)).build()
+                return worker.download(source)
+            }
+            fun firstPageRequests() = (calls["/data/rev$revision/0.png"] ?: 0) + (calls["/data-saver/rev$revision/0.png"] ?: 0)
+            val root = chapterStorageRoot(app, id)
+            try {
+                app.startupRecovery?.join()
+                assertEquals(ListenableWorker.Result.failure(), attempt())
+                assertEquals("Failed", app.dao.download(id)?.state)
+                val original = pageFile(app, id, 0)
+                val originalDigest = original.readBytes()
+                val unknown = java.io.File(root, "unknown-fixture").apply { writeText("unowned") }
+                repeat(5) { n ->
+                    revision = n + 1
+                    assertEquals(ListenableWorker.Result.failure(), attempt())
+                    assertEquals("Failed", app.dao.download(id)?.state)
+                    assertEquals(root, chapterDirectory(app, id))
+                    assertArrayEquals(originalDigest, original.readBytes())
+                    assertEquals("unowned", unknown.readText())
+                }
+                val stages = root.listFiles().orEmpty().filter { it.isDirectory && it.name.startsWith("generation-") }
+                assertEquals("Five failed replacements must not retain five partial generations", 1, stages.size)
+                assertEquals(1, firstPageRequests())
+                val unfinishedDigest = java.io.File(stages.single(), "0.img.sha256.part").apply { writeText("interrupted") }
+                val manifestRequests = calls.filterKeys { it.startsWith("/at-home/") }.values.sum()
+                app.downloadRuntime = object : DownloadRuntime {
+                    override fun availableBytes(id: String, directory: java.io.File): Long? = 0L
+                }
+                assertEquals(ListenableWorker.Result.retry(), attempt())
+                assertEquals("Waiting for storage", app.dao.download(id)?.state)
+                assertEquals(manifestRequests, calls.filterKeys { it.startsWith("/at-home/") }.values.sum())
+                assertEquals(stages, root.listFiles().orEmpty().filter { it.isDirectory && it.name.startsWith("generation-") })
+                assertArrayEquals(originalDigest, original.readBytes())
+                app.downloadRuntime = runtime
+                fail = false
+                assertEquals(ListenableWorker.Result.success(), attempt())
+                assertEquals("Complete", app.dao.download(id)?.state)
+                assertEquals("Retry of the same identity must reuse its staged page", 1, firstPageRequests())
+                assertEquals(stages.single(), chapterDirectory(app, id))
+                assertFalse("The worker reclaims its own interrupted digest temporary", unfinishedDigest.exists())
+                assertEquals("unowned", unknown.readText())
+            } finally {
+                app.downloadRuntime = runtime
+                app.dao.removeDownload(id)
+                root.deleteRecursively()
+                client.dispatcher.executorService.shutdown()
+                client.connectionPool.evictAll()
+            }
+        }
+    }
+
+    @Test fun startupPrunesOnlyKnownLongIdStagesAndSkipsPinnedOrPendingStorage() = runBlocking<Unit> {
+        val id = id() + "x".repeat(280)
+        val root = chapterStorageRoot(app, id)
+        assertEquals("chapters-v2", root.parentFile?.name)
+        val publication = PublishedChapter(root)
+        fun stage(identity: String) = publication.replacement(identity).apply {
+            assertTrue(mkdirs())
+            java.io.File(this, "manifest").writeText(identity)
+            java.io.File(this, "0.img").writeText(identity)
+        }
+        val owner = Any()
+        try {
+            app.startupRecovery?.join()
+            val first = stage("old")
+            val last = stage("newer")
+            assertTrue(first.setLastModified(2_000))
+            assertTrue(last.setLastModified(4_000))
+            val pending = stage("pending")
+            java.io.File(pending, "pending-room-checkpoint").writeText("1")
+            val ambiguous = stage("unknown")
+            java.io.File(ambiguous, "unowned").writeText("keep")
+            app.dao.putDownload(Download(id, id, "Long fixture", 1, 0, "Paused"))
+            ChapterFiles.reading(owner, listOf(id))
+            LocalFiles.recoverInterrupted(app)
+            assertTrue("Reader pins protect the chapter during recovery", first.exists())
+            ChapterFiles.releaseReader(owner)
+            LocalFiles.recoverInterrupted(app)
+            assertFalse(first.exists())
+            assertTrue(last.isDirectory)
+            assertTrue(pending.isDirectory)
+            assertTrue(ambiguous.isDirectory)
+            assertEquals("Paused", app.dao.download(id)?.state)
+            val retry = stage("most recent")
+            ChapterFiles.locked(id) { publication.publish(pending, 1) }
+            LocalFiles.recoverInterrupted(app)
+            assertEquals(pending, publication.current())
+            assertTrue("Do not prune before resolving the published Room checkpoint", last.exists())
+            assertTrue(retry.exists())
+        } finally {
+            ChapterFiles.releaseReader(owner)
+            app.dao.removeDownload(id)
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun interruptedRoomCheckpointRecoversPublishedReplacementWithoutSourceIo() = runBlocking<Unit> {
         Fixture().use { fixture ->
             val id = id()
             val root = chapterStorageRoot(app, id)
             val published = PublishedChapter(root)
             val old = java.io.File(root, "0.img")
-            val candidate = published.replacement("revision-2")
+            val identity = "revision-2/page-0\nrevision-2/page-1"
+            val candidate = published.replacement(identity)
             val client = OkHttpClient.Builder().addInterceptor { error("Recovery must not call the source") }.build()
             try {
                 assertTrue(candidate.mkdirs())
+                java.io.File(candidate, "manifest").writeText(identity)
                 old.writeText("old, still visible before publication")
                 repeat(2) {
                     val page = java.io.File(candidate, "$it.img").apply { writeBytes(fixture.bytes) }
@@ -362,9 +487,18 @@ class WorkManagerLifecycleTest {
                 ChapterFiles.locked(id) { published.publish(candidate, 2) }
                 assertEquals(1, app.dao.download(id)!!.done)
                 // Simulate restart after the pointer was written but before Room committed.
-                val worker = TestListenableWorkerBuilder<ChapterDownloadWorker>(app)
-                    .setInputData(workDataOf("chapter" to id)).build()
-                assertEquals(ListenableWorker.Result.success(), worker.download(Sources(client, client)))
+                suspend fun recover() = TestListenableWorkerBuilder<ChapterDownloadWorker>(app)
+                    .setInputData(workDataOf("chapter" to id)).build().download(Sources(client, client))
+                val pending = java.io.File(candidate, "pending-room-checkpoint")
+                pending.writeText("1")
+                assertEquals(ListenableWorker.Result.retry(), recover())
+                assertEquals("Waiting for storage", app.dao.download(id)!!.state)
+                assertEquals(1, app.dao.download(id)!!.done)
+                assertTrue(old.isFile)
+                assertEquals("1", pending.readText())
+                pending.writeText("2")
+                app.dao.putDownload(app.dao.download(id)!!.copy(state = "Queued"))
+                assertEquals(ListenableWorker.Result.success(), recover())
                 assertEquals("Complete", app.dao.download(id)!!.state)
                 assertEquals(2, app.dao.download(id)!!.done)
                 assertEquals(2, app.dao.download(id)!!.total)
