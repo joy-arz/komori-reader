@@ -67,3 +67,11 @@
 - Scoped re-review of the final edge check is ready. Separate the new Compose-rule fixtures from the existing native-gesture test class so the latter keeps its original lifecycle. Retry local verification with live Gradle output and bounded emulator setup; neither earlier host timeout constitutes a test result.
 - Final candidate built both debug APKs and passed lint; the up-to-date JVM report shows **322 passed / 9 skipped**. The fresh API 30 run is separate and still pending.
 - **Green:** Fresh disposable API 30 passed **19/19**: the three short-window cases, all 15 streaming-position cases, and the rendered-completion control. The legacy native gesture case remains part of the required full CI matrix. No release or C.7 changes.
+
+## C.7 / R9 — Foreground reader visits and Continue recency
+
+- Started at `f127edd` after PR #33 passed the required CI gates and merged. Its separate local native gesture run also passed. No release action.
+- **Red:** Disposable API 30 with an injected clock reproduced A → B → same release of A at ten-second intervals returning `[b, a]` from the shelf order used by the Continue banner.
+- **Candidate:** Write recency only on a committed foreground title visit, update the release pointer without touching recency for chapter changes, and leave ordinary, outgoing and speculative checkpoints out of the shelf write path. Keep checkpoint throttling, sequence equal wall-time visits, and order existing ties by title ID. Added store and ViewModel controls; local verification and independent review pending.
+- **Review follow-up:** The Webtoon exit flush reasserts the accepted chapter pointer without touching recency, even if it overtakes a queued boundary checkpoint. An unchanged pointer is still a no-op. Added a same-turn boundary/close assertion for the exact page/fraction and unchanged reading timestamp.
+- **Green:** Fresh disposable API 30 passed **23/23**, including the forced exit ordering, equal-time visits, 100-sample write budget, offline and Webtoon handoffs, and rendered completion. JVM **322 passed / 9 skipped**, lint, both debug APKs, and `git diff --check` passed. Independent re-review ready. Full CI required; no release or C.8 changes.

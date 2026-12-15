@@ -164,12 +164,13 @@ class ReliabilityAuditTest {
             try { method.invoke(real, *(args ?: emptyArray())) } catch (e: java.lang.reflect.InvocationTargetException) { throw e.targetException }
         } as LibraryDao
         try {
-            val store = ReaderProgressStore(db, Mutex(), proxy); val chapter = release("audit-progress")
+            val store = ReaderProgressStore(db, Mutex(), proxy, elapsedTime = { 1L }); val chapter = release("audit-progress")
             val started = System.nanoTime()
+            store.save(chapter, 0, false, 0f, true, true, ContinueUpdate.Visit)
             repeat(100) { store.save(chapter, 0, false, it / 1000f, true, false) }
             store.save(chapter, 0, false, 0.099f, true, true)
             assertEquals(0.099f, real.progress(chapter.id)!!.scroll, 0.0001f)
-            assertTrue(progressWrites < 100); assertEquals(1, shelfWrites)
+            assertEquals(2, progressWrites); assertEquals(1, shelfWrites)
             android.util.Log.i("KomoriBenchmark", "samples=101 progressWrites=$progressWrites shelfWrites=$shelfWrites elapsedMs=${(System.nanoTime() - started) / 1000000}")
         } finally { db.close() }
     }
@@ -180,7 +181,7 @@ class ReliabilityAuditTest {
             val chapter = release("old-chapter", "book")
             db.dao().putProgress(Progress(chapter.id, chapter.mangaId, chapter.key, 2, false, 0.25f))
             db.dao().putShelf(Shelf(chapter.mangaId, saved = true, lastRelease = "new-chapter"))
-            ReaderProgressStore(db, Mutex()).save(chapter, 2, false, 0.25f, true, true)
+            ReaderProgressStore(db, Mutex()).save(chapter, 2, false, 0.25f, true, true, ContinueUpdate.Visit)
             assertEquals(chapter.id, db.dao().shelf(chapter.mangaId)!!.lastRelease)
             assertTrue(db.dao().shelf(chapter.mangaId)!!.saved)
         } finally { db.close() }

@@ -147,7 +147,9 @@ interface LibraryDao {
 
     @Query("SELECT * FROM manga WHERE id IN (SELECT mangaId FROM shelf UNION SELECT mangaId FROM downloads UNION SELECT mangaId FROM progress UNION SELECT mangaId FROM category_memberships) ORDER BY title") fun observeManga(): Flow<List<Manga>>
 
-    @Query("SELECT * FROM shelf ORDER BY touched DESC") fun observeShelf(): Flow<List<Shelf>>
+    @Query("SELECT * FROM shelf ORDER BY touched DESC, mangaId ASC") fun observeShelf(): Flow<List<Shelf>>
+    @Query("SELECT MAX(touched) FROM shelf WHERE lastRelease IS NOT NULL")
+    suspend fun latestReadingTouch(): Long?
 
     @Query("SELECT * FROM creators ORDER BY name") fun observeCreators(): Flow<List<Creator>>
 
