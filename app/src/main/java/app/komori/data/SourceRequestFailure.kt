@@ -44,7 +44,11 @@ class SourceRequestFailure(val source: String, val stage: SourceStage, val failu
     }
 }
 
-internal fun originalFailure(error: Exception?): Exception? = if (error is SourceRequestFailure) originalFailure(error.failure) else error
+internal fun originalFailure(error: Exception?): Exception? = when (error) {
+    is SourceRequestFailure -> originalFailure(error.failure)
+    is PageDeliveryRefreshFailure -> originalFailure(error.failure)
+    else -> error
+}
 internal suspend inline fun <T> sourceRequest(source: String, stage: SourceStage, block: () -> T): T =
     try { block() } catch (error: CancellationException) { throw error }
     catch (error: SourceRequestFailure) { throw error }
