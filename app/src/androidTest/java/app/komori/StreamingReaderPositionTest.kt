@@ -9,6 +9,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
@@ -35,14 +36,78 @@ import org.junit.Test
 class StreamingReaderPositionTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
-    private fun image(height: Int): ByteArray {
+    private fun image(height: Int, color: Int = android.graphics.Color.GREEN): ByteArray {
         val bitmap = Bitmap.createBitmap(400, height, Bitmap.Config.RGB_565)
-        bitmap.eraseColor(android.graphics.Color.GREEN)
+        bitmap.eraseColor(color)
         return try { ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray() }
         finally { bitmap.recycle() }
     }
 
     @Test fun delayedShortPageDoesNotSkipIntoFollowingPages() = delayedShortPage(1)
+
+    @Test fun refreshedIdentityReplacesAnAlreadyRenderedStrip() = runBlocking<Unit> {
+        val app = compose.activity.application as KomoriApp
+        val token = UUID.randomUUID().toString()
+        val chapter = Release(token, "$token-title", "1", null, "", "en", emptyList(), "", 2)
+        val manifests = java.util.concurrent.atomic.AtomicInteger()
+        val oldHost = "render-old-$token.invalid"
+        val newHost = "render-new-$token.invalid"
+        val oldImage = image(1600)
+        val newImage = image(1600, android.graphics.Color.RED)
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("Fixture")
+            when (request.url.host) {
+                "api.mangadex.org" -> {
+                    val initial = manifests.incrementAndGet() == 1
+                    val host = if (initial) oldHost else newHost
+                    val hash = if (initial) "initial" else "changed"
+                    response.code(200).body("""{"baseUrl":"https://$host","chapter":{"hash":"$hash","data":["1.png","2.png"],"dataSaver":["1.png","2.png"]}}""".toResponseBody())
+                }
+                oldHost -> if (request.url.pathSegments.last() == "2.png") response.code(404).body("".toResponseBody())
+                    else response.code(200).body(oldImage.toResponseBody())
+                newHost -> response.code(200).body(newImage.toResponseBody())
+                else -> error("Unexpected fixture request ${request.url.host}")
+            }.build()
+        }.build()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(app, LibraryDatabase::class.java).build()
+        val vm = withContext(Dispatchers.Main) {
+            ReaderViewModel(app, null, androidx.lifecycle.SavedStateHandle(), Sources(client, client), database = db, online = { true })
+        }
+        val description = "Ch. 1, page 1, part 1 of 2"
+        fun awaitColor(red: Boolean) {
+            compose.waitUntil(10_000) {
+                if (compose.onAllNodesWithContentDescription(description).fetchSemanticsNodes().isEmpty()) false
+                else runCatching {
+                    val pixels = compose.onNodeWithContentDescription(description).captureToImage().toPixelMap()
+                    val color = pixels[pixels.width / 2, pixels.height / 2]
+                    if (red) color.red > .8f && color.green < .2f else color.green > .8f && color.red < .2f
+                }.getOrDefault(false)
+            }
+        }
+        try {
+            withContext(Dispatchers.Main) { vm.read(chapter) }
+            withTimeout(5000) { vm.readerReady.first { it } }
+            compose.runOnUiThread {
+                compose.activity.setContent { MaterialTheme {
+                    Box(Modifier.width(300.dp).height(400.dp)) { WebtoonReader(vm, chapter) }
+                } }
+            }
+            awaitColor(red = false)
+            assertNotNull(runCatching { vm.pageFileFor(chapter, 1) }.exceptionOrNull())
+            vm.preparePageRetry(chapter, 1, manual = true)
+            awaitColor(red = true)
+            assertEquals(2, manifests.get())
+            assertEquals(0, vm.readerPage.value)
+        } finally {
+            compose.runOnUiThread { vm.closeReader(); compose.activity.setContent {} }
+            vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+            db.close()
+            File(app.cacheDir, "reader").listFiles().orEmpty().filter { it.name.startsWith(token) }.forEach { it.delete() }
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+    }
 
     @Test fun scrollingPastSlowOpeningPageSavesTheLaterPosition() = openingAnchor(deliberateScroll = true)
     @Test fun passiveSlowOpeningPageStillRestoresItsFraction() = openingAnchor(deliberateScroll = false)

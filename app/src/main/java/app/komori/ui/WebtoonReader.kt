@@ -60,7 +60,9 @@ private enum class OpeningAnchor { Waiting, Applied, Abandoned }
 private enum class WindowMotion { None, Forward, Backward }
 private const val ChapterWindowLimit = 4
 
-private class ScrollImage(val file: File, val geometry: WebtoonPageGeometry, replacement: Long = 0L) {
+private class ScrollImage(
+    val file: File, val geometry: WebtoonPageGeometry, replacement: Long = 0L, val deliveryRevision: Long = 0L,
+) {
     val strips get() = geometry.strips
     val revision = WebtoonStripCache.revision(file, replacement)
     private val modified = file.lastModified()
@@ -69,12 +71,14 @@ private class ScrollImage(val file: File, val geometry: WebtoonPageGeometry, rep
 }
 
 private val replacementRevision = AtomicLong()
-private data class PageReload(val release: Release, val page: Int, val repair: Boolean, val revision: Long)
+private data class PageReload(
+    val release: Release, val page: Int, val repair: Boolean, val manual: Boolean, val revision: Long, val deliveryRevision: Long,
+)
 
-private fun scrollImage(file: File, page: Int, revision: Long = 0L): ScrollImage {
+private fun scrollImage(file: File, page: Int, revision: Long = 0L, deliveryRevision: Long = 0L): ScrollImage {
     val info = ImageFormats.info(file) ?: throw ContentFailure(
         "Could not decode page ${page + 1}. Retry manually or use another release.")
-    return ScrollImage(file, WebtoonPageGeometry(info.width, info.height, info.canAnimate), revision)
+    return ScrollImage(file, WebtoonPageGeometry(info.width, info.height, info.canAnimate), revision, deliveryRevision)
 }
 
 private suspend fun savedScrollImages(vm: ReaderViewModel, chapter: Release): Map<String, ScrollImage> =
@@ -142,6 +146,7 @@ fun WebtoonReader(
     val settings by vm.settings.collectAsStateWithLifecycle()
     val chapterFeed by vm.chapters.collectAsStateWithLifecycle()
     val downloads by vm.downloads.collectAsStateWithLifecycle()
+    val deliveryRevisions by vm.pageDeliveryRevisions.collectAsStateWithLifecycle()
     val titlePreferences by vm.preferences.collectAsStateWithLifecycle()
     val shelf by vm.shelf.collectAsStateWithLifecycle()
     val initialChapter = remember { chapter }
@@ -347,9 +352,16 @@ fun WebtoonReader(
         val widthPixels = with(LocalDensity.current) { maxWidth.roundToPx().toFloat() }
         val currentWidth by rememberUpdatedState(widthPixels)
         val placeholderPixels = with(LocalDensity.current) { 420.dp.roundToPx() }
+        val transientDirectory = remember(vm) { File(vm.app.cacheDir, "reader") }
+        fun currentDelivery(release: Release, page: Int, image: ScrollImage): Boolean =
+            image.file.parentFile != transientDirectory || image.deliveryRevision == vm.pageDeliveryRevision(release, page)
+
         fun isDecoded(item: LazyListItemInfo): Boolean {
             val key = item.key.toString()
-            return decodedItems[key]?.let { images[key.substringBeforeLast('|')] === it } == true
+            val parts = key.split('|')
+            val release = window.firstOrNull { it.id == parts.first() } ?: return false
+            val page = parts.getOrNull(1)?.toIntOrNull() ?: return false
+            return decodedItems[key]?.let { images[key.substringBeforeLast('|')] === it && currentDelivery(release, page, it) } == true
         }
         fun measuredAnchor(target: WebtoonAnchor): LazyListItemInfo? {
             val index = anchorIndex(target.key) ?: return null
@@ -390,10 +402,21 @@ fun WebtoonReader(
             if (laterAnchor != null || old != null || anchor != target || pendingAnchor != null || retainedAnchor != null)
                 anchor?.let(::requestAnchor)
         }
-        fun reloadPage(key: String, release: Release, page: Int, repair: Boolean) {
-            if (reloads[key] != null) return
+        fun reloadPage(
+            key: String, release: Release, page: Int, repair: Boolean, manual: Boolean = false, replaceObsolete: Boolean = false,
+        ) {
+            val delivery = vm.pageDeliveryRevision(release, page)
+            if (reloads[key]?.let { !replaceObsolete || it.deliveryRevision == delivery } == true) return
             pageErrors.remove(key)
-            reloads[key] = PageReload(release, page, repair, replacementRevision.incrementAndGet())
+            reloads[key] = PageReload(release, page, repair, manual, replacementRevision.incrementAndGet(), delivery)
+        }
+        LaunchedEffect(deliveryRevisions, window) {
+            for ((id, page) in deliveryRevisions.keys) {
+                val release = window.firstOrNull { it.id == id } ?: continue
+                val key = "$id|$page"
+                val image = images[key] ?: continue
+                if (!currentDelivery(release, page, image)) reloadPage(key, release, page, repair = false, replaceObsolete = true)
+            }
         }
         for ((pageKey, request) in reloads) {
             key(request.revision) {
@@ -401,11 +424,12 @@ fun WebtoonReader(
                     val lease = Any()
                     vm.pinReaderPages(lease, listOf(request.release to request.page))
                     try {
-                        if (request.repair) vm.invalidateCachedPage(request.release, request.page)
-                        val file = vm.pageFileFor(request.release, request.page)
-                        val image = withContext(Dispatchers.IO) { scrollImage(file, request.page, request.revision) }
+                        if (request.repair) vm.preparePageRetry(request.release, request.page, manual = request.manual)
+                        val delivery = vm.pageDeliveryRevision(request.release, request.page)
+                        val file = vm.pageFileFor(request.release, request.page, requireConnection = request.repair)
+                        val image = withContext(Dispatchers.IO) { scrollImage(file, request.page, request.revision, delivery) }
                         snapshotFlow { list.isScrollInProgress }.first { !it }
-                        if (reloads[pageKey] == request) publishImage(pageKey, image)
+                        if (reloads[pageKey] == request && currentDelivery(request.release, request.page, image)) publishImage(pageKey, image)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -537,6 +561,7 @@ fun WebtoonReader(
                     if (!vm.hasReaderEnd(release, session)) return@mapNotNull null
                     val key = "${release.id}|${release.pages - 1}"
                     val image = images[key] ?: return@mapNotNull null
+                    if (!currentDelivery(release, release.pages - 1, image)) return@mapNotNull null
                     val lastStrip = "$key|${image.strips - 1}"
                     if (reloads[key] != null || pageErrors[key] != null || decodedItems[lastStrip] !== image)
                         return@mapNotNull null
@@ -557,6 +582,7 @@ fun WebtoonReader(
                         it.key == stripKey && end > layout.viewportStartOffset && end <= layout.viewportEndOffset
                     }
                     if (openingAnchor != OpeningAnchor.Waiting && pendingAnchor == null && visibleEnd && images[pageKey] === image &&
+                        vm.hasReaderEnd(release, session) && currentDelivery(release, release.pages - 1, image) &&
                         decodedItems[stripKey] === image && reloads[pageKey] == null && pageErrors[pageKey] == null
                     ) vm.completeVisibleChapter(release, session) { completedChapters.add(release.id) }
                 }
@@ -629,25 +655,31 @@ fun WebtoonReader(
                             }
                             var failure by remember { mutableStateOf<Exception?>(null) }
                             var attempt by remember { mutableIntStateOf(0) }
+                            var explicitRetry by remember { mutableStateOf(false) }
+                            val deliveryStamp = vm.pageDeliveryRevision(release, page, deliveryRevisions)
                             val countdown =
                                 imageRetryCountdown(
                                     failure != null && automaticRetryAllowed(failure),
                                     settings.retrySeconds,
                                     retryAtMillis(failure),
                                 ) {
+                                    explicitRetry = false
                                     attempt++
                                 }
-                            LaunchedEffect(attempt) {
+                            LaunchedEffect(attempt, deliveryStamp) {
                                 failure = null
                                 try {
-                                    if (attempt > 0) vm.invalidateCachedPage(release, page)
-                                    val file = vm.pageFileFor(release, page)
+                                    if (attempt > 0) vm.preparePageRetry(release, page, manual = explicitRetry)
+                                    val delivery = vm.pageDeliveryRevision(release, page)
+                                    val file = vm.pageFileFor(release, page, requireConnection = attempt > 0)
                                     vm.prefetchAfter(release, page, acrossChapters = false)
                                     val revision = if (attempt > 0) replacementRevision.incrementAndGet() else 0L
-                                    val image = withContext(Dispatchers.IO) { scrollImage(file, page, revision) }
+                                    val image = withContext(Dispatchers.IO) { scrollImage(file, page, revision, delivery) }
                                     if (imageKey == "${initialChapter.id}|$initialPage" && openingAnchor == OpeningAnchor.Abandoned)
                                         snapshotFlow { list.isScrollInProgress }.first { !it }
-                                    withContext(Dispatchers.Main.immediate) { publishImage(imageKey, image) }
+                                    withContext(Dispatchers.Main.immediate) {
+                                        if (currentDelivery(release, page, image)) publishImage(imageKey, image)
+                                    }
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
@@ -674,6 +706,7 @@ fun WebtoonReader(
                                     Button(
                                         onClick = {
                                             vm.resetPageRetries(release, page)
+                                            explicitRetry = true
                                             attempt++
                                         }
                                     ) {
@@ -693,7 +726,10 @@ fun WebtoonReader(
                                 val geometry = image.geometry
                                 val top = geometry.top(strip)
                                 val bottom = geometry.bottom(strip)
-                                val loading = reloads[imageKey] != null
+                                // Observe revision changes even when this strip's layout and file path are unchanged.
+                                val deliveryStamp = vm.pageDeliveryRevision(release, page, deliveryRevisions)
+                                val loading = reloads[imageKey] != null ||
+                                    (image.file.parentFile == transientDirectory && image.deliveryRevision != deliveryStamp)
                                 val failure = pageErrors[imageKey]
                                 val countdown = imageRetryCountdown(
                                     failure != null && automaticRetryAllowed(failure),
@@ -772,7 +808,7 @@ fun WebtoonReader(
                                             else
                                                 Button(onClick = {
                                                     vm.resetPageRetries(release, page)
-                                                    reloadPage(imageKey, release, page, repair = true)
+                                                    reloadPage(imageKey, release, page, repair = true, manual = true)
                                                 }) {
                                                     Text(if (countdown > 0) "Retry image · ${countdown}s" else "Retry image")
                                                 }

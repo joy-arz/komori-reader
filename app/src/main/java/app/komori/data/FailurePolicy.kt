@@ -67,7 +67,7 @@ private fun classifyFailure(error: Exception?): FailureKind =
     }
 
 fun automaticRetryAllowed(error: Exception?): Boolean =
-    error !is PageRetryLimit &&
+    error !is PageRetryLimit && error !is PageDeliveryRefreshFailure &&
         when (failureKind(error)) {
             FailureKind.STORAGE,
             FailureKind.CONTENT,
@@ -83,6 +83,19 @@ fun automaticRetryAllowed(error: Exception?): Boolean =
         }
 
 fun retryAtMillis(error: Exception?): Long = (originalFailure(error) as? SourceHttpException)?.retryAtMillis ?: 0L
+
+/** Only a denial or missing response from the image transfer itself can mean an expired link. */
+internal fun mayRefreshPageDelivery(error: Exception): Boolean {
+    val http = originalFailure(error) as? SourceHttpException ?: return false
+    return !requiresSourceAction(error) && !http.deferred && http.retryAtMillis == null &&
+        http.status in setOf(401, 403, 404, 410) &&
+        (http.image || (error as? SourceRequestFailure)?.stage == SourceStage.IMAGE)
+}
+
+internal class PageDeliveryRefreshFailure(val failure: Exception) :
+    IOException(connectionMessage(failure), failure)
+
+internal class SupersededPageDelivery : IOException("Page links changed. Retry this page.")
 
 internal fun retryAfterDeadline(header: String?, now: Long = System.currentTimeMillis()): Long? {
     val value = header?.trim()?.takeIf { it.isNotEmpty() } ?: return null

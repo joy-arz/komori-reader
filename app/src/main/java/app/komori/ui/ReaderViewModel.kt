@@ -165,11 +165,22 @@ class ReaderViewModel(
         val index: Int = 0,
         val fraction: Float? = null,
         val completeOnly: Boolean = false,
+        val requireConnectionForFetch: Boolean = false,
     )
     private data class ReaderNavigation(val session: Int, val request: ReadRequest)
     private val readerNavigation = MutableStateFlow<ReaderNavigation?>(null)
     private fun readerDataSaver() = readerInventory?.saver ?: settings.value.saver
     private val pageManifests = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+    private class ReaderConnectionRequired(message: String) : ContentFailure(message)
+    private data class FailedDelivery(val urls: List<String>, val session: Int)
+    private val failedDeliveries = java.util.concurrent.ConcurrentHashMap<Triple<String, Int, Boolean>, FailedDelivery>()
+    private val unchangedDeliveryRefresh = mutableMapOf<String, List<String>>()
+    private val manifestMutation = Mutex()
+    private val manifestInvalidations = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val staleReaderFiles = java.util.concurrent.ConcurrentHashMap.newKeySet<Triple<String, Int, Boolean>>()
+    private val deliveryRevisions = MutableStateFlow<Map<Triple<String, Int, Boolean>, Long>>(emptyMap())
+    private val deliveryRefreshes = SharedRequests<List<String>>(viewModelScope)
+    private var pagedRetry: Job? = null
     private val transientReaderRetries = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<String, Int>>()
     private val longReaderCacheNames = mutableMapOf<String, String>()
 
@@ -326,23 +337,34 @@ class ReaderViewModel(
         if (!readerReady.value && pageJob?.isActive == true) return
         refreshingReader.value = true
         // Offline pages remain authoritative. Only transient manifests and online cache are refreshed.
-        manifestRequests.invalidate("${current.id}-$saver")
-        pageManifests.remove("${current.id}-$saver")
         pageRetries.clear()
         prefetchJob?.cancel()
         prefetchAnchor = null
         pageJob?.cancel()
         pageJob = viewModelScope.launch {
             try {
+                if (streamsReaderEntry(current, request)) {
+                    if (!online()) throw ContentFailure("Reconnect before refreshing this chapter.")
+                    val key = "${current.id}-$saver"
+                    val before = manifestMutation.withLock {
+                        unchangedDeliveryRefresh.remove(key)
+                        pageManifests[key] ?: readerInventory?.takeIf { it.saver == saver }?.get(current.id)?.urls
+                    }
+                    if (before != null) {
+                        deliveryRefreshes.get("$key-$session") { replaceReaderManifest(current, saver, session, before) }
+                    } else clearReaderManifest(current.id, saver)
+                }
                 withContext(Dispatchers.IO) {
                     imageFetch[("${current.id}-$page".hashCode() and Int.MAX_VALUE) % imageFetch.size].withLock {
                         cachedReaderPage(current.id, page, saver).delete()
                     }
                 }
                 if (session == readerSession.value && reader.value?.id == current.id)
-                    read(request)
+                    read(request.copy(requireConnectionForFetch = true))
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { readerError.value = connectionMessage(e) }
+            catch (e: Exception) {
+                if (session == readerSession.value) showReaderFailure(e)
+            }
             finally { refreshingReader.value = false }
         }
     }
@@ -1504,6 +1526,10 @@ class ReaderViewModel(
         }
         val chapter = sourceRow ?: input
         cancelReadEntry()
+        pagedRetry?.cancel()
+        deliveryRefreshes.cancel()
+        failedDeliveries.clear()
+        deliveryRevisions.value = emptyMap()
         webtoonCheckpoint?.takeIf { it.first == readerSession.value }?.second?.invoke()
         val outgoing = reader.value?.takeIf { readerReady.value && it.id != chapter.id }
         val outgoingPage = readerPage.value
@@ -1603,6 +1629,7 @@ class ReaderViewModel(
         readerNavigation.value = ReaderNavigation(session, ReadRequest(
             chapter, offlineLanguage != null, ReaderDestination.CHECKPOINT, readerPage.value, readerScroll.value,
             completeOnly = readerNavigation.value?.request?.completeOnly == true,
+            requireConnectionForFetch = readerNavigation.value?.request?.requireConnectionForFetch == true,
         ))
         persistNavigation()
     }
@@ -1613,19 +1640,139 @@ class ReaderViewModel(
         pageManifests.keys
             .filter { it != key && (active == null || !it.startsWith("$active-")) }
             .take((pageManifests.size - 6).coerceAtLeast(0))
-            .forEach { pageManifests.remove(it) }
+            .forEach {
+                pageManifests.remove(it)
+                unchangedDeliveryRefresh.remove(it)
+            }
     }
 
-    private suspend fun manifestFor(id: String, saver: Boolean, shared: Boolean = true): List<String> {
+    private suspend fun manifestFor(
+        id: String, saver: Boolean, shared: Boolean = true, requireConnection: Boolean = false,
+    ): List<String> {
         val key = "$id-$saver"
-        suspend fun fetch() =
-            pageManifests[key] ?: (pageSource ?: app.source).pages(id, saver).also {
-                if (it.isEmpty()) throw ContentFailure("This chapter has no available pages.")
-                rememberPages(key, it)
+        suspend fun fetch(): List<String> {
+            pageManifests[key]?.let { return it }
+            val revision = manifestInvalidations[key]
+            if (requireConnection && !online()) throw ReaderConnectionRequired("Reconnect before loading this chapter.")
+            val urls = fetchReaderManifest(id, saver)
+            return manifestMutation.withLock {
+                currentCoroutineContext().ensureActive()
+                if (revision != manifestInvalidations[key]) throw CancellationException()
+                pageManifests[key] ?: urls.also { rememberPages(key, it) }
             }
+        }
         // Window edge loads have a single renderer owner and must cancel with it.
         return pageManifests[key] ?: if (shared) manifestRequests.get(key) { fetch() } else fetch()
     }
+
+    private suspend fun fetchReaderManifest(id: String, saver: Boolean): List<String> =
+        (pageSource ?: app.source).pages(id, saver).also {
+            if (it.isEmpty()) throw ContentFailure("This chapter has no available pages.")
+        }
+
+    private suspend fun clearReaderManifest(id: String, saver: Boolean) = manifestMutation.withLock {
+        val key = "$id-$saver"
+        manifestInvalidations.compute(key) { _, old -> (old ?: 0L) + 1 }
+        manifestRequests.invalidate(key)
+        deliveryRefreshes.invalidate("$key-${readerSession.value}")
+        pageManifests.remove(key)
+        unchangedDeliveryRefresh.remove(key)
+        failedDeliveries.keys.removeAll { it.first == id && it.third == saver }
+    }
+
+    private fun requireCurrentManifest(key: String, urls: List<String>, session: Int) {
+        if (readerSession.value != session || pageManifests[key]?.let { it !== urls } == true)
+            throw CancellationException("Reader manifest was superseded.")
+    }
+
+    private suspend fun streamsReaderEntry(chapter: Release, request: ReadRequest?) =
+        request?.offline != true && sourceKey(chapter.mangaId) != "local" && canStreamChapter(chapter) &&
+            readerInventory?.get(chapter.id)?.savedOnly != true && dao.download(chapter.id)?.completeReaderCopy != true
+
+    private suspend fun replaceReaderManifest(chapter: Release, saver: Boolean, session: Int, previous: List<String>): List<String> {
+        val manifestKey = "${chapter.id}-$saver"
+        if (!online()) throw ContentFailure("Reconnect before refreshing this page list.")
+        val fresh = try {
+            withTimeoutOrNull(15_000) { fetchReaderManifest(chapter.id, saver) }
+                ?: throw ContentFailure("Page list refresh timed out. Try again or choose another release.")
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { throw PageDeliveryRefreshFailure(e) }
+        val source = sourceKey(chapter.id)
+        val changed = previous.indices.filter { index ->
+            val newUrl = fresh.getOrNull(index)
+            newUrl == null || PageContentIdentity.page(source, newUrl) != PageContentIdentity.page(source, previous[index])
+        }
+        manifestMutation.withLock {
+            // Session changes and the renderer notification are serialized on Main.
+            withContext(Dispatchers.Main.immediate) {
+                requireCurrentManifest(manifestKey, previous, session)
+                if (fresh == previous) {
+                    unchangedDeliveryRefresh[manifestKey] = previous
+                } else {
+                    val revision = (manifestInvalidations[manifestKey] ?: 0L) + 1
+                    val keys = changed.map { Triple(chapter.id, it, saver) }
+                    staleReaderFiles.addAll(keys)
+                    manifestInvalidations[manifestKey] = revision
+                    rememberPages(manifestKey, fresh)
+                    readerInventory?.takeIf { it.saver == saver }?.let { inventory ->
+                        inventory[chapter.id]?.let {
+                            inventory.put(chapter.id, it.copy(urls = fresh, authoritative = it.authoritative && it.count == fresh.size))
+                        }
+                    }
+                    previous.indices.filter { previous[it] != fresh.getOrNull(it) }.forEach {
+                        pageRetries.reset("${chapter.id}-$it-$saver")
+                    }
+                    deliveryRevisions.value = deliveryRevisions.value + keys.associateWith { revision }
+                }
+            }
+            withContext(Dispatchers.IO) {
+                for (index in changed) {
+                    val file = cachedReaderPage(chapter.id, index, saver)
+                    if (file.delete() || !file.exists()) staleReaderFiles.remove(Triple(chapter.id, index, saver))
+                }
+            }
+        }
+        return fresh
+    }
+
+    internal suspend fun preparePageRetry(chapter: Release, page: Int, manual: Boolean) {
+        val saver = readerDataSaver()
+        val session = readerSession.value
+        val manifestKey = "${chapter.id}-$saver"
+        val failure = failedDeliveries[Triple(chapter.id, page, saver)]
+        val savedOnly = readerNavigation.value?.request?.offline == true || readerInventory?.get(chapter.id)?.savedOnly == true ||
+            sourceKey(chapter.mangaId) == "local" || !canStreamChapter(chapter)
+        if (savedOnly) {
+            invalidateCachedPage(chapter, page)
+            return
+        }
+        if (!online()) throw ContentFailure("Reconnect before retrying this page.")
+        if (!manual || failure?.session != session) {
+            if (!manual && failure?.session == session)
+                throw ContentFailure("This delivery link failed. Retry manually to refresh the page list.")
+            invalidateCachedPage(chapter, page)
+            return
+        }
+        val urls = deliveryRefreshes.get("$manifestKey-$session") {
+            manifestMutation.withLock {
+                if (readerSession.value != session) throw CancellationException()
+                pageManifests[manifestKey]?.takeIf { it !== failure.urls }?.let { return@get it }
+                unchangedDeliveryRefresh[manifestKey]?.takeIf { it === failure.urls }?.let { return@get it }
+            }
+            replaceReaderManifest(chapter, saver, session, failure.urls)
+        }
+        currentCoroutineContext().ensureActive()
+        if (session != readerSession.value) throw CancellationException()
+        if (urls.size != failure.urls.size)
+            throw ContentFailure("The page count changed. Reopen the chapter before reading it.")
+        if (urls.getOrNull(page) == failure.urls.getOrNull(page))
+            throw ContentFailure("The source returned the same unavailable image link. Refresh the chapter or choose another release.")
+    }
+
+    internal val pageDeliveryRevisions = deliveryRevisions.asStateFlow()
+    internal fun pageDeliveryRevision(
+        chapter: Release, page: Int, revisions: Map<Triple<String, Int, Boolean>, Long> = deliveryRevisions.value,
+    ): Long = revisions[Triple(chapter.id, page, readerDataSaver())] ?: 0L
 
     private fun canStreamChapter(chapter: Release): Boolean {
         val catalog = readerCatalog?.takeIf { !it.offline && it.titleId == chapter.mangaId }
@@ -1669,14 +1816,17 @@ class ReaderViewModel(
             else -> null
         }
         val key = "manifest-${chapter.id}-$saver"
+        val requireConnection = readerNavigation.value?.request?.requireConnectionForFetch == true
+        if (offline == null && requireConnection && !online())
+            throw ContentFailure("Reconnect before loading this chapter.")
         if (offline == null && !speculative) pageRetries.check(key)
         val resolved = offline ?: try {
-            val pages = manifestFor(chapter.id, saver, shared = !windowOwned)
+            val pages = manifestFor(chapter.id, saver, shared = !windowOwned, requireConnection = requireConnection)
             ReaderInventorySession.Chapter(pages.size, authoritative = true, urls = pages)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             if (session != readerSession.value) throw CancellationException()
-            throw if (speculative) e else pageRetries.failed(key, e)
+            throw if (speculative || e is ReaderConnectionRequired) e else pageRetries.failed(key, e)
         }
         currentCoroutineContext().ensureActive()
         if (session != readerSession.value || inventory !== readerInventory) throw CancellationException()
@@ -1842,17 +1992,35 @@ class ReaderViewModel(
         val session = readerSession.value
         val request = readerNavigation.value?.takeIf { it.session == session }?.request
         if (manual) resetPageRetries(chapter, index)
-        task {
-            if (session != readerSession.value || reader.value?.id != chapter.id) return@task
-            if (!readerReady.value) {
-                pageManifests.remove("${chapter.id}-${readerDataSaver()}")
-                if (session == readerSession.value && reader.value?.id == chapter.id)
-                    request?.let { read(it, preserveRetries = true) }
-                return@task
+        if (pagedRetry?.isActive == true) return
+        pagedRetry = viewModelScope.launch {
+            if (session != readerSession.value || reader.value?.id != chapter.id) return@launch
+            try {
+                if (!readerReady.value) {
+                    if (!online() && streamsReaderEntry(chapter, request))
+                        throw ContentFailure("Reconnect before retrying this chapter.")
+                    clearReaderManifest(chapter.id, readerDataSaver())
+                    if (session == readerSession.value && reader.value?.id == chapter.id)
+                        request?.let { read(it.copy(requireConnectionForFetch = true), preserveRetries = true) }
+                    return@launch
+                }
+                preparePageRetry(chapter, index, manual)
+                if (session == readerSession.value && reader.value?.id == chapter.id && readerPage.value == index)
+                    page(index, requireConnection = true)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (session == readerSession.value && reader.value?.id == chapter.id && readerPage.value == index) {
+                    showReaderFailure(e)
+                }
             }
-            invalidateCachedPage(chapter, index)
-            if (session == readerSession.value && reader.value?.id == chapter.id && readerPage.value == index) page(index)
         }
+    }
+
+    private fun showReaderFailure(error: Exception) {
+        readerRetryAllowed.value = automaticRetryAllowed(error)
+        readerRetryAt.value = retryAtMillis(error)
+        readerSourceAction.value = requiresSourceAction(error)
+        readerError.value = connectionMessage(error)
     }
 
     private fun fileTask(block: suspend () -> Unit) {
@@ -2091,12 +2259,17 @@ class ReaderViewModel(
         speculative: Boolean = false,
         dataSaver: Boolean = readerDataSaver(),
         ignoreDownload: Boolean = false,
+        requireConnection: Boolean = false,
     ): File {
         val saver = dataSaver
+        val session = readerSession.value
+        val manifestKey = "${chapter.id}-$saver"
         val offlineOnly = readerInventory?.get(chapter.id)?.savedOnly == true ||
             readerNavigation.value?.request?.offline == true || !canStreamChapter(chapter)
         val imported = sourceKey(chapter.mangaId) == "local"
-        val inventoryUrls = readerInventory?.takeIf { it.saver == saver }?.get(chapter.id)?.urls
+        val inventory = readerInventory?.takeIf { it.saver == saver }?.get(chapter.id)
+        val inventoryUrls = inventory?.urls
+        val deliveryKey = Triple(chapter.id, page, saver)
         val useSaved = !ignoreDownload && (chapter.id to page) !in transientReaderRetries
         // Disk hits must never queue behind an unrelated slow network request.
         val cached = withContext(Dispatchers.IO) {
@@ -2105,6 +2278,8 @@ class ReaderViewModel(
             val cachedPage = cachedReaderPage(chapter.id, page, saver)
             when {
                 useSaved && validImage(offline) -> offline
+                inventoryUrls != null && (pageManifests[manifestKey] ?: inventoryUrls).size != inventory.count -> null
+                deliveryKey in staleReaderFiles -> null
                 !offlineOnly && !imported && validImage(cachedPage) -> cachedPage.also { ReaderCacheAccess.touch(it) }
                 else -> null
             }
@@ -2135,14 +2310,43 @@ class ReaderViewModel(
                     throw ContentFailure("This saved page is unavailable. Repair the download to restore it.")
                 val cacheDir = File(app.cacheDir, "reader").apply { mkdirs() }
                 val target = cachedReaderPage(chapter.id, page, saver)
-                if (validImage(target) && !repairMarker(app, chapter.id, page).exists()) {
+                val currentCount = (pageManifests[manifestKey] ?: inventoryUrls)?.size
+                if (inventoryUrls != null && currentCount != inventory.count)
+                    throw ContentFailure("The page count changed. Reopen the chapter before reading it.")
+                if (deliveryKey !in staleReaderFiles && validImage(target) && !repairMarker(app, chapter.id, page).exists()) {
                     ReaderCacheAccess.touch(target)
                     return@withContext target
                 }
+                val checkConnection = requireConnection || readerNavigation.value?.request?.requireConnectionForFetch == true
+                fun requireOnline() {
+                    if (checkConnection && !online()) throw ReaderConnectionRequired("Reconnect before loading this page.")
+                }
+                requireOnline()
                 val retryKey = "$key-${saver}"
                 if (!speculative) pageRetries.check(retryKey)
+                val manifestSnapshot = manifestMutation.withLock {
+                    val liveInventory = readerInventory?.takeIf { it.saver == saver }?.get(chapter.id)
+                    Triple(manifestInvalidations[manifestKey], pageManifests[manifestKey] ?: liveInventory?.urls,
+                        liveInventory?.takeIf { it.urls != null }?.count)
+                }
+                var revision = manifestSnapshot.first
+                fun checkPublication() {
+                    if (readerSession.value != session) throw CancellationException()
+                    if (revision != manifestInvalidations[manifestKey]) throw SupersededPageDelivery()
+                }
                 try {
-                    val pageUrls = inventoryUrls ?: manifestFor(chapter.id, saver)
+                    val pageUrls = manifestSnapshot.second ?: run {
+                        requireOnline()
+                        val fetched = manifestFor(chapter.id, saver, requireConnection = checkConnection)
+                        manifestMutation.withLock {
+                            val committed = pageManifests[manifestKey]
+                            if (committed == null && revision != manifestInvalidations[manifestKey]) throw SupersededPageDelivery()
+                            revision = manifestInvalidations[manifestKey]
+                            committed ?: fetched
+                        }
+                    }
+                    if (manifestSnapshot.third?.let { it != pageUrls.size } == true)
+                        throw ContentFailure("The page count changed. Reopen the chapter before reading it.")
                     val url =
                         pageUrls.getOrNull(page)
                             ?: throw ContentFailure(
@@ -2152,8 +2356,19 @@ class ReaderViewModel(
                         ReaderCacheFiles.temporary(cacheDir)
                     }
                     try {
-                        imageConnections.withPermit {
-                            (pageSource ?: app.source).transferPage(chapter.id, url, temporary)
+                        try {
+                            imageConnections.withPermit {
+                                requireOnline()
+                                (pageSource ?: app.source).transferPage(chapter.id, url, temporary)
+                            }
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) {
+                            if (!speculative && e !is ReaderConnectionRequired) manifestMutation.withLock {
+                                checkPublication()
+                                if (mayRefreshPageDelivery(e)) failedDeliveries[deliveryKey] = FailedDelivery(pageUrls, session)
+                                else failedDeliveries.remove(deliveryKey)
+                            }
+                            throw e
                         }
                         coroutineContext.ensureActive()
                         if (useSaved && !speculative && repairMarker(app, chapter.id, page).exists())
@@ -2180,19 +2395,25 @@ class ReaderViewModel(
                                             temporary.copyTo(repaired, overwrite = true)
                                         }
                                         coroutineContext.ensureActive()
-                                        if (!repaired.renameTo(downloaded))
-                                            throw StorageFailure(
-                                                "Could not repair the downloaded page."
-                                            )
-                                        writePageDigest(downloaded)
-                                        repairMarker(app, chapter.id, page).delete()
-                                        reconcileDownload(app, chapter.id)
+                                        manifestMutation.withLock {
+                                            checkPublication()
+                                            if (!repaired.renameTo(downloaded))
+                                                throw StorageFailure("Could not repair the downloaded page.")
+                                            writePageDigest(downloaded)
+                                            repairMarker(app, chapter.id, page).delete()
+                                            reconcileDownload(app, chapter.id)
+                                        }
                                     } finally {
                                         repaired.delete()
                                     }
                                 }
                             }
-                        ReaderCacheFiles.publish(temporary, target, settings.value.readerCacheMb.toLong() * 1024 * 1024)
+                        manifestMutation.withLock {
+                            checkPublication()
+                            ReaderCacheFiles.publish(temporary, target, settings.value.readerCacheMb.toLong() * 1024 * 1024)
+                            staleReaderFiles.remove(deliveryKey)
+                            if (!speculative) failedDeliveries.remove(deliveryKey)
+                        }
                         target
                     } finally {
                         ReaderCacheFiles.discard(temporary)
@@ -2200,7 +2421,11 @@ class ReaderViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    throw if (speculative) e else pageRetries.failed(retryKey, e)
+                    if (speculative || e is SupersededPageDelivery || e is ReaderConnectionRequired) throw e
+                    throw manifestMutation.withLock {
+                        checkPublication()
+                        pageRetries.failed(retryKey, e)
+                    }
                 }
             }
         }
@@ -2212,14 +2437,14 @@ class ReaderViewModel(
                 file.readText().let { it == PageContentIdentity.manifest(source, urls) || PageContentIdentity.legacyCompatible(source, it, urls) }
         }.getOrDefault(false)
 
-    private suspend fun loadPage(chapter: Release, page: Int) {
+    private suspend fun loadPage(chapter: Release, page: Int, requireConnection: Boolean = false) {
         val session = readerSession.value
         readerFrame.value = null
         readerError.value = null
         readerRetryAllowed.value = true
         readerRetryAt.value = 0L
         readerSourceAction.value = false
-        val file = pageFileFor(chapter, page)
+        val file = pageFileFor(chapter, page, requireConnection = requireConnection)
         currentCoroutineContext().ensureActive()
         if (session != readerSession.value || reader.value?.id != chapter.id || readerPage.value != page) return
         readerFrame.value = ReaderFrame(file, chapter.id, page, session)
@@ -2273,7 +2498,7 @@ class ReaderViewModel(
         }
     }
 
-    fun page(index: Int) {
+    fun page(index: Int, requireConnection: Boolean = false) {
         val chapter = reader.value ?: return
         if (!readerReady.value || index !in 0 until pageCount.value) return
         prefetchJob?.cancel()
@@ -2288,7 +2513,7 @@ class ReaderViewModel(
             viewModelScope.launch {
                 try {
                     savePage(chapter, index, preserveCompleted = true)
-                    loadPage(chapter, index)
+                    loadPage(chapter, index, requireConnection)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -2375,6 +2600,10 @@ class ReaderViewModel(
 
     private fun disposeReader() {
         cancelReadEntry()
+        pagedRetry?.cancel()
+        deliveryRefreshes.cancel()
+        failedDeliveries.clear()
+        deliveryRevisions.value = emptyMap()
         webtoonCheckpoint?.takeIf { it.first == readerSession.value }?.second?.invoke()
         webtoonCheckpoint = null
         readerSession.value += 1
