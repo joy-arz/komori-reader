@@ -7,6 +7,7 @@ import androidx.room.withTransaction
 import app.komori.KomoriApp
 import java.io.File
 import java.io.InputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.Locale
@@ -18,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -62,10 +64,29 @@ object LocalFiles {
 
     suspend fun recoverInterrupted(app: KomoriApp) = imports.withLock {
         File(app.filesDir, "local-staging").listFiles().orEmpty().forEach { it.deleteRecursively() }
-        File(app.filesDir, "chapters").listFiles().orEmpty().forEach { directory ->
-            ChapterFiles.tryLocked(directory.name) {
-                if (sourceKey(directory.name) == "local" && app.dao.download(directory.name) == null) directory.deleteRecursively()
-                else directory.listFiles().orEmpty().filter { it.extension == "part" }.forEach { it.delete() }
+        val ids = app.dao.observeDownloads().first().mapTo(linkedSetOf()) { it.releaseId }
+        File(app.filesDir, "chapters").listFiles().orEmpty()
+            .filter { sourceKey(it.name) == "local" }.forEach { ids.add(it.name) }
+        for (id in ids) {
+            currentCoroutineContext().ensureActive()
+            ChapterFiles.tryLocked(id) {
+                val root = chapterStorageRoot(app, id)
+                val publication = PublishedChapter(root)
+                try {
+                    val published = publication.current()
+                    // Only the worker may finish a durable Room checkpoint. Leave its files
+                    // alone here, including damaged checkpoints and unknown long-ID roots.
+                    if (!publication.hasPendingCheckpoint()) {
+                        if (published == root && sourceKey(id) == "local" && app.dao.download(id) == null) {
+                            ChapterFiles.withoutReaderPins(id) { root.deleteRecursively() }
+                        } else {
+                            publication.pruneSupersededStages(id, published, selectNewest = true)
+                            publication.removeTransferTemporaries(published)
+                        }
+                    }
+                } catch (_: IOException) {
+                    // A bad pointer or a reader pin isn't permission to clean this chapter.
+                }
             }
         }
     }

@@ -2,11 +2,15 @@ package app.komori.data
 
 import android.content.Context
 import java.io.File
+import java.nio.file.Files
 import java.security.MessageDigest
 
 private const val ACTIVE_GENERATION = "active-generation"
 private const val ROOM_CHECKPOINT = "pending-room-checkpoint"
 private val generationName = Regex("generation-[0-9a-f]{64}")
+private val pageArtifact = Regex("[0-9]+[.]img([.]sha256|[.]repair)?")
+private val transferTemporary = Regex("((page-[0-9]+-|chapter-control-)[0-9]+|[0-9]+[.]img[.]sha256)[.]part")
+private const val MAX_STAGED_MANIFEST_BYTES = 16L * 1024 * 1024
 
 private fun storageDigest(value: String) =
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -25,13 +29,20 @@ fun pageFile(context: Context, id: String, page: Int) = File(chapterDirectory(co
 internal class PublishedChapter(private val root: File) {
     fun current(): File {
         val pointer = File(root, ACTIVE_GENERATION)
+        if (Files.isSymbolicLink(root.toPath()) || Files.isSymbolicLink(pointer.toPath()))
+            throw StorageFailure("Could not verify the saved chapter generation. Existing files were kept.")
         if (!pointer.exists()) return root
         val name = storageOperation {
+            if (!pointer.isFile || pointer.length() != "generation-".length + 64L)
+                throw StorageFailure("Could not read the saved chapter generation. Existing files were kept.")
             try { pointer.readText() }
             catch (e: java.io.FileNotFoundException) { if (!pointer.exists()) return root else throw e }
         }
         if (!generationName.matches(name)) throw StorageFailure("Could not read the saved chapter generation.")
-        return File(root, name)
+        return File(root, name).also {
+            if (Files.isSymbolicLink(it.toPath()) || !it.isDirectory)
+                throw StorageFailure("The saved chapter generation is missing or invalid. Existing files were kept.")
+        }
     }
 
     fun replacement(identity: String): File = File(root, "generation-${storageDigest(identity)}")
@@ -43,21 +54,94 @@ internal class PublishedChapter(private val root: File) {
     }
 
     fun pendingCheckpoint(directory: File): Int? =
-        if (directory == root) null else File(directory, ROOM_CHECKPOINT).takeIf { it.exists() }?.let {
-            storageOperation { it.readText().toIntOrNull()?.takeIf { count -> count > 0 } }
+        if (directory == root) null else File(directory, ROOM_CHECKPOINT).takeIf { existsOrLinked(it) }?.let {
+            if (!regularFile(it) || it.length() !in 1..10)
+                throw StorageFailure("Could not read the pending chapter checkpoint. Existing files were kept.")
+            storageOperation {
+                it.readText().toIntOrNull()?.takeIf { count -> count in 1..10_000 }
+                    ?: throw StorageFailure("Could not read the pending chapter checkpoint. Existing files were kept.")
+            }
         }
 
     /** Even a damaged checkpoint is not permission for queue cleanup to remove published pages. */
     fun hasPendingCheckpoint(): Boolean =
-        current().let { it != root && File(it, ROOM_CHECKPOINT).exists() }
+        current().let(::hasPendingCheckpointIn)
+
+    private fun hasPendingCheckpointIn(directory: File): Boolean =
+        directory != root && existsOrLinked(File(directory, ROOM_CHECKPOINT))
+
+    private fun existsOrLinked(file: File) = Files.isSymbolicLink(file.toPath()) || file.exists()
+    private fun regularFile(file: File) = !Files.isSymbolicLink(file.toPath()) && file.isFile
+
+    private fun stageFiles(directory: File): Array<File>? =
+        if (directory.parentFile != root || !generationName.matches(directory.name) ||
+            Files.isSymbolicLink(directory.toPath()) || !directory.isDirectory) null
+        else directory.listFiles()?.takeIf { files ->
+            files.all { regularFile(it) && (it.name == "manifest" || it.name == ROOM_CHECKPOINT ||
+                pageArtifact.matches(it.name) || transferTemporary.matches(it.name)) }
+        }
+
+    private fun ownedStage(directory: File): Boolean {
+        val files = stageFiles(directory) ?: return false
+        val manifest = files.firstOrNull { it.name == "manifest" } ?: return false
+        return manifest.length() in 1..MAX_STAGED_MANIFEST_BYTES &&
+            runCatching { replacement(manifest.readText()) == directory }.getOrDefault(false)
+    }
+
+    fun verifyCheckpointManifest(directory: File, pages: Int) {
+        val manifest = File(directory, "manifest")
+        if (!regularFile(manifest) || manifest.length() !in 1..MAX_STAGED_MANIFEST_BYTES)
+            throw StorageFailure("Could not verify the published chapter manifest. The pending checkpoint was kept.")
+        val identity = storageOperation { manifest.readText() }
+        val entries = identity.split('\n')
+        if (replacement(identity) != directory || entries.size != pages || entries.any { it.isBlank() })
+            throw StorageFailure("The published manifest does not match its pending checkpoint. Existing files were kept.")
+    }
+
+    /** Only an empty or positively owned replacement can be adopted for the new manifest. */
+    fun requireUsableReplacement(directory: File, pages: Int) {
+        if (!existsOrLinked(directory)) return
+        val files = stageFiles(directory)
+        if (files?.isEmpty() != true && !ownedStage(directory))
+            throw StorageFailure("Could not verify replacement staging. Existing files were kept.")
+        if (hasPendingCheckpointIn(directory) && pendingCheckpoint(directory) != pages)
+            throw StorageFailure("The replacement checkpoint does not match the page list. Existing files were kept.")
+    }
+
+    /** Called under the chapter lock, after the current pending checkpoint has been handled. */
+    fun pruneSupersededStages(id: String, published: File, keep: File? = null, selectNewest: Boolean = false) {
+        if (current() != published || hasPendingCheckpointIn(published)) return
+        val stages = root.listFiles().orEmpty().filter {
+            it != published && !hasPendingCheckpointIn(it) && ownedStage(it)
+        }
+        val retained = keep ?: if (selectNewest)
+            stages.maxWithOrNull(compareBy<File>({ it.lastModified() }, { it.name }))
+        else null
+        val obsolete = stages.filter { it != retained }
+        if (obsolete.isNotEmpty()) {
+            // Under the chapter lock a newly pinned reader can only see `published`.
+            // Avoid holding the global reader monitor across disk cleanup.
+            ChapterFiles.requireNotReading(id)
+            for (stage in obsolete) {
+                if (!stage.deleteRecursively()) throw StorageFailure("Could not reclaim obsolete replacement staging.")
+            }
+        }
+    }
+
+    fun removeTransferTemporaries(directory: File) {
+        directory.listFiles().orEmpty().filter { regularFile(it) && transferTemporary.matches(it.name) }.forEach { it.delete() }
+    }
 
     /** Called only after publication and its Room checkpoint. Cleanup failures cannot change lookup. */
-    fun discardSuperseded(directory: File) {
+    fun discardSuperseded(id: String, directory: File) {
         if (directory == root) return
         File(directory, ROOM_CHECKPOINT).delete()
-        root.listFiles().orEmpty().forEach { file ->
-            if (file != directory && (generationName.matches(file.name) || file.name == "manifest" ||
-                    file.name.matches(Regex("[0-9]+[.]img([.]sha256|[.]repair)?")))) file.deleteRecursively()
+        runCatching {
+            pruneSupersededStages(id, directory)
+            // After a durable pointer change, any new reader can only pin the new directory.
+            ChapterFiles.requireNotReading(id)
+            root.listFiles().orEmpty().filter { regularFile(it) && (it.name == "manifest" ||
+                pageArtifact.matches(it.name)) }.forEach { it.delete() }
         }
     }
 }

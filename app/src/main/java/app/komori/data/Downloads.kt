@@ -212,22 +212,28 @@ class ChapterDownloadWorker(context: Context, params: WorkerParameters) :
                             throw WifiConstraintChanged()
                     }
                     try {
-                        requireNetworkAllowed()
                         val publication = PublishedChapter(chapterStorageRoot(app, id))
                         val previous = publication.current()
                         val checkpoint = publication.pendingCheckpoint(previous)
-                        if (checkpoint != null && (0 until checkpoint).all { page ->
+                        if (checkpoint != null) {
+                            publication.verifyCheckpointManifest(previous, checkpoint)
+                            if (!(0 until checkpoint).all { page ->
                                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                                 reusablePage(previous, page, requireDigest = true)
-                            }) {
+                            }) throw StorageFailure("Published pages could not be verified. The pending checkpoint was kept.")
                             // Publication is already durable. Process death between the
                             // pointer switch and the Room write does not require the source.
                             record = record.copy(total = checkpoint, done = checkpoint)
                             persist("Complete", "")
-                            publication.discardSuperseded(previous)
+                            publication.discardSuperseded(id, previous)
                             return@chapter Result.success()
                         }
-                        if (space(app.filesDir) < 64L * 1024 * 1024) throw StorageFailure("Free at least 64 MB to continue downloading.")
+                        if (space(app.filesDir) < 64L * 1024 * 1024) {
+                            publication.pruneSupersededStages(id, previous, selectNewest = true)
+                            if (space(app.filesDir) < 64L * 1024 * 1024)
+                                throw StorageFailure("Free at least 64 MB to continue downloading.")
+                        }
+                        requireNetworkAllowed()
                         record = record.copy(state = "Downloading", error = "")
                         persist()
                         DownloadTransfers.report(id, DownloadTransfer(resolving = true))
@@ -260,8 +266,10 @@ class ChapterDownloadWorker(context: Context, params: WorkerParameters) :
                             (previous.listFiles()?.any { it.extension == "img" || it.extension == "repair" }
                                 ?: throw StorageFailure("Could not inspect saved chapter pages."))
                         val directory = if (replacing) publication.replacement(identity) else previous
+                        if (replacing) publication.requireUsableReplacement(directory, urls.size)
+                        publication.pruneSupersededStages(id, previous, keep = directory)
                         if (!directory.isDirectory && !directory.mkdirs()) throw StorageFailure("Could not prepare chapter storage.")
-                        directory.listFiles().orEmpty().filter { it.extension == "part" }.forEach { it.delete() }
+                        publication.removeTransferTemporaries(directory)
                         val manifest = File(directory, "manifest")
                         if (!manifest.exists() || storageOperation { manifest.readText() } != identity) {
                             writeChapterControlFile(manifest, identity)
@@ -338,7 +346,7 @@ class ChapterDownloadWorker(context: Context, params: WorkerParameters) :
                         if (replacing) ChapterFiles.publishReplacement(id) { publication.publish(directory, urls.size) }
                         record = record.copy(total = urls.size, done = completed)
                         persist("Complete")
-                        publication.discardSuperseded(directory)
+                        publication.discardSuperseded(id, directory)
                         Result.success()
                     } catch (e: CancellationException) {
                         throw e

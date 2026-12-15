@@ -1,11 +1,41 @@
 package app.komori.data
 
 import java.util.UUID
+import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
 
 class ChapterFilesTest {
+    @Test
+    fun damagedPointerAndAmbiguousStagesAreNotPermissionToDelete() {
+        val root = Files.createTempDirectory("komori-stage").toFile()
+        val other = Files.createTempDirectory("komori-unknown").toFile()
+        try {
+            val chapter = PublishedChapter(root)
+            val candidate = chapter.replacement("revision").apply { mkdirs() }
+            val sentinel = File(other, "unknown").apply { writeText("keep") }
+            File(candidate, "manifest").writeText("revision")
+            val active = File(root, "active-generation")
+            for (name in listOf("../unknown", chapter.replacement("missing").name)) {
+                active.writeText(name)
+                assertThrows(StorageFailure::class.java) { chapter.pruneSupersededStages("fixture", root) }
+                assertTrue(candidate.isDirectory)
+                assertEquals("keep", sentinel.readText())
+            }
+            assertTrue(active.delete())
+            Files.createSymbolicLink(File(candidate, "0.img").toPath(), sentinel.toPath())
+            chapter.pruneSupersededStages("fixture", root)
+            assertThrows(StorageFailure::class.java) { chapter.requireUsableReplacement(candidate, 1) }
+            assertTrue(candidate.isDirectory)
+            assertEquals("keep", sentinel.readText())
+        } finally {
+            root.deleteRecursively()
+            other.deleteRecursively()
+        }
+    }
+
     @Test
     fun deletionWaitsForWriterAndRejectsOldRepair() = runBlocking {
         val id = UUID.randomUUID().toString()
