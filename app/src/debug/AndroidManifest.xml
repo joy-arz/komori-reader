@@ -8,6 +8,11 @@
                 <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
             </intent-filter>
         </provider>
+        <provider android:name="app.komori.FolderImportTestProvider" android:authorities="${applicationId}.folder-import-fixtures" android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
         <provider android:name="app.komori.BackupCoexistenceProvider" android:authorities="${applicationId}.backup-coexistence-fixture" android:exported="true" android:permission="app.komori.debug.permission.BACKUP_COEXISTENCE_FIXTURE" />
     </application>
 </manifest>
