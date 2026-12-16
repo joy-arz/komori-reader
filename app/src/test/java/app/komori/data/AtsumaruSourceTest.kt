@@ -21,6 +21,29 @@ class AtsumaruSourceTest {
         .put("hits", JSONArray(documents.map { JSONObject().put("document", it) }))
         .put("found", documents.size)
 
+    @Test fun authorNewestAndPopularityUseDifferentNativeOrdersOnBothCatalogs() = runBlocking {
+        MockWebServer().use { server ->
+            for (key in atsumaruSources) {
+                val adult = key == "atsuadult"
+                val source = AtsumaruSource(key, OkHttpClient(), server.url("/").toString().trimEnd('/'))
+                val creator = Creator(sourceId(key, "/author/fixture"), "Fixture", "author")
+                for ((order, expected) in listOf(
+                    AuthorCatalogOrder.NEWEST to "dateAdded:desc",
+                    AuthorCatalogOrder.POPULAR to "views:desc",
+                )) {
+                    server.enqueue(MockResponse().setBody(searchResults(title(adult)).put("found", 75).toString()))
+                    val page = source.browse("", 2, BrowseFilter(sort = order.sourceSort(key)), creator)
+                    val request = server.takeRequest().requestUrl!!
+                    assertEquals(expected, request.queryParameter("sort_by"))
+                    assertEquals("2", request.queryParameter("page"))
+                    assertTrue(request.queryParameter("filter_by")!!.contains("authors:=`Fixture`"))
+                    assertEquals(listOf(sourceId(key, "/manga/book1")), page.titles.map { it.id })
+                    assertTrue(page.hasMore)
+                }
+            }
+        }
+    }
+
     @Test fun normalAndAdultQueriesKeepNamespacesAndFiltersSeparate() = runBlocking {
         MockWebServer().use { server ->
             for (adult in listOf(false, true)) {

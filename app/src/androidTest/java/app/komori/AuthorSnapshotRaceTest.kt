@@ -239,7 +239,7 @@ class AuthorSnapshotRaceTest {
         fun page(vararg titles: Manga) = BrowsePage(titles.toList(), hasMore = false)
 
         suspend fun refresh(onRequest: (AuthorRequestOrder) -> Unit = {}, browse: suspend () -> BrowsePage) =
-            refreshAuthorCatalog(database, access, creator, onRequest, browse)
+            refreshAuthorCatalog(database, access, creator, onRequest = onRequest, browse = browse)
 
         suspend fun updates() = dao.observeLibraryUpdates().first()
 
