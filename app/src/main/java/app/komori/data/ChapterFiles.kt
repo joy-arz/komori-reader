@@ -4,6 +4,11 @@ import app.komori.KomoriApp
 import app.komori.domain.DownloadPolicy
 import java.io.File
 import java.io.IOException
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.NonCancellable
@@ -24,6 +29,20 @@ object ChapterFiles {
 
     private data class Reading(val chapters: Set<String>, val group: Any?)
     private val readers = mutableMapOf<Any, Reading>()
+    private val readerSessions = mutableSetOf<Any>()
+    @Synchronized internal fun beginReaderSession(owner: Any) { readerSessions += owner }
+    @Synchronized internal fun endReaderSession(owner: Any) { readerSessions -= owner }
+    @Synchronized internal fun requireCompressionIdle() {
+        if (readerSessions.isNotEmpty() || readers.isNotEmpty())
+            throw ContentFailure("Close the reader before compressing downloads.")
+    }
+
+    // Continuous reading can retain paths outside the visible page pins.
+    @Synchronized internal fun publishCompression(id: String, publish: () -> Unit) {
+        requireCompressionIdle()
+        publish()
+        invalidate(id)
+    }
     @Synchronized fun reading(owner: Any, ids: Collection<String>, group: Any? = null) { readers[owner] = Reading(ids.toSet(), group) }
     @Synchronized fun releaseReader(owner: Any) { readers.remove(owner) }
     @Synchronized fun releaseReaders(group: Any) { readers.entries.removeAll { it.value.group === group } }
@@ -55,8 +74,20 @@ object ChapterFiles {
         synchronized(this) {
             requireNotReading(id)
             invalidate(id)
-            if (directory.exists() && !directory.deleteRecursively())
-                throw IOException("Could not delete the downloaded chapter. Please retry.")
+            if (directory.exists() || Files.isSymbolicLink(directory.toPath())) {
+                Files.walkFileTree(directory.toPath(), object : SimpleFileVisitor<Path>() {
+                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        Files.delete(file)
+                        return FileVisitResult.CONTINUE
+                    }
+
+                    override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                        if (exc != null) throw exc
+                        Files.delete(dir)
+                        return FileVisitResult.CONTINUE
+                    }
+                })
+            }
         }
     }
 

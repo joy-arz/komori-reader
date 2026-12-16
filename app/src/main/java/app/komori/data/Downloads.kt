@@ -212,7 +212,9 @@ class ChapterDownloadWorker(context: Context, params: WorkerParameters) :
                             throw WifiConstraintChanged()
                     }
                     try {
-                        val publication = PublishedChapter(chapterStorageRoot(app, id))
+                        val root = chapterStorageRoot(app, id)
+                        ChapterCompression.recover(root, id)
+                        val publication = PublishedChapter(root)
                         val previous = publication.current()
                         val checkpoint = publication.pendingCheckpoint(previous)
                         if (checkpoint != null) {
@@ -221,6 +223,7 @@ class ChapterDownloadWorker(context: Context, params: WorkerParameters) :
                                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                                 reusablePage(previous, page, requireDigest = true)
                             }) throw StorageFailure("Published pages could not be verified. The pending checkpoint was kept.")
+                            publication.syncResumedWorkerReplacement(previous)
                             // Publication is already durable. Process death between the
                             // pointer switch and the Room write does not require the source.
                             record = record.copy(total = checkpoint, done = checkpoint)
@@ -343,7 +346,12 @@ class ChapterDownloadWorker(context: Context, params: WorkerParameters) :
                             if (enforceQueue) setForeground(downloadForegroundInfo(app, record.label, completed, urls.size))
                         }
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                        if (replacing) ChapterFiles.publishReplacement(id) { publication.publish(directory, urls.size) }
+                        if (replacing) {
+                            val durable = publication.prepareWorkerReplacement(directory)
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            ChapterFiles.publishReplacement(id) { publication.publish(directory, urls.size, durable) }
+                            if (durable) ChapterCompression.syncDirectory(root)
+                        }
                         record = record.copy(total = urls.size, done = completed)
                         persist("Complete")
                         publication.discardSuperseded(id, directory)

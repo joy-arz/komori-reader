@@ -199,6 +199,7 @@ object LocalFiles {
                 val root = chapterStorageRoot(app, id)
                 val publication = PublishedChapter(root)
                 try {
+                    ChapterCompression.recover(root, id)
                     val published = publication.current()
                     // Only the worker may finish a durable Room checkpoint. Leave its files
                     // alone here, including damaged checkpoints and unknown long-ID roots.

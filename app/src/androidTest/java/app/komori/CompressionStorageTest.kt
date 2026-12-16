@@ -1,0 +1,364 @@
+package app.komori
+
+import android.graphics.Bitmap
+import android.net.Uri
+import android.util.Base64
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
+import androidx.test.platform.app.InstrumentationRegistry
+import app.komori.data.ChapterCompression
+import app.komori.data.ChapterFiles
+import app.komori.data.ContentFailure
+import app.komori.data.Download
+import app.komori.data.ImageFormats
+import app.komori.data.LocalFiles
+import app.komori.data.Manga
+import app.komori.data.Progress
+import app.komori.data.PublishedChapter
+import app.komori.data.StorageFailure
+import app.komori.data.chapterDirectory
+import app.komori.data.chapterStorageRoot
+import app.komori.data.imageDigest
+import app.komori.data.pageFile
+import app.komori.data.sourceId
+import app.komori.data.validImage
+import app.komori.data.writePageDigest
+import app.komori.ui.coverImageRequest
+import app.komori.ui.ReaderViewModel
+import app.komori.domain.Release
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipFile
+import java.nio.file.Files
+import kotlin.random.Random
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import org.junit.Assert.*
+import org.junit.Test
+
+class CompressionStorageTest {
+    private val app get() = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as KomoriApp
+    private val width = 768
+    private val height = 1024
+
+    @Test fun mixedChapterPublishesSmallerFilesAndExportsTheNewGeneration() = runBlocking {
+        val gif = Base64.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", Base64.DEFAULT)
+        // An 8×8, 16-bit grayscale PNG: decoding via ARGB_8888 would lose sample precision.
+        val png = Base64.decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAIEAAAAACx9D0UAAAAi0lEQVR4nAXBEXQCABQAwA9BEARBEARBMAgGwSAIgiAIgmAw" +
+                "GASDIOi9GwRBEARBEARBEARBMBgEwWAwGASDQRAEQdBdhISklLSMrJzIKyh6UPKo7ElUVNXUNTS1tMWzF6863nT19MW7gaGRs" +
+                "YmpmZhbWFpZ29jaiQ+f9g6+fPvxK47+/Ds5u7i6uQP5qz9BqzfTRgAAAABJRU5ErkJggg==",
+            Base64.DEFAULT,
+        )
+        val jpg = detailedJpeg(17)
+        withChapter(listOf(jpg, gif, png)) { fixture ->
+            val cover = Manga(fixture.row.mangaId, "Imported fixture", "", Uri.fromFile(fixture.pages.first()).toString())
+            val outcome = ChapterCompression.compress(app, fixture.id)
+
+            assertTrue("Expected the JPEG to compress", outcome.savedBytes > 0)
+            val current = fixture.pages.indices.map { pageFile(app, fixture.id, it) }
+            assertNotEquals(fixture.directory, chapterDirectory(app, fixture.id))
+            fixture.pages.forEach { assertFalse("Superseded page still exists: $it", it.exists()) }
+            assertTrue(current.first().length() < jpg.size.toLong())
+            val info = requireNotNull(ImageFormats.info(current.first()))
+            assertEquals(width, info.width)
+            assertEquals(height, info.height)
+            assertArrayEquals(gif, current[1].readBytes())
+            assertArrayEquals(png, current[2].readBytes())
+            assertTrue(outcome.savedBytes <= jpg.size.toLong() - current.first().length())
+            current.forEach { page ->
+                assertTrue("Published page is unreadable: $page", validImage(page))
+                assertEquals(imageDigest(page), signature(page).readText())
+            }
+            assertRows(fixture)
+
+            // An imported title still stores its old file:// cover URI in Room.
+            val coverData = coverImageRequest(app, cover).data
+            val resolvedCover = if (coverData is File) coverData else File(requireNotNull(Uri.parse(coverData.toString()).path))
+            assertEquals(current.first(), resolvedCover)
+
+            val destination = File(app.cacheDir, "${UUID.randomUUID()}.cbz")
+            try {
+                LocalFiles.export(app, fixture.row, Uri.fromFile(destination), null) {}
+                val extension = requireNotNull(ImageFormats.exportExtension(info.mime))
+                val names = listOf("00001.$extension", "00002.gif", "00003.png")
+                ZipFile(destination).use { zip ->
+                    assertEquals(names, zip.entries().asSequence().map { it.name }.toList())
+                    names.zip(current).forEach { (name, page) ->
+                        assertArrayEquals(page.readBytes(), zip.getInputStream(zip.getEntry(name)).use { it.readBytes() })
+                    }
+                }
+            } finally {
+                destination.delete()
+            }
+        }
+    }
+
+    @Test fun interruptedRetirementResumesWithoutChangingThePublishedChapter() = runBlocking<Unit> {
+        withChapter(listOf(detailedJpeg(173), detailedJpeg(174))) { fixture ->
+            val root = chapterStorageRoot(app, fixture.id)
+            val interruption = java.io.IOException("Fixture interruption after the pointer switch")
+            val failure = runCatching {
+                ChapterCompression.compress(app, fixture.id, afterPublication = { throw interruption })
+            }.exceptionOrNull()
+            assertSame(interruption, failure)
+            assertTrue(ChapterCompression.hasJournal(root))
+            val active = chapterDirectory(app, fixture.id)
+            assertNotEquals(root, active)
+            val installed = fixture.pages.indices.map { imageDigest(pageFile(app, fixture.id, it)) }
+            fixture.pages.forEach { assertTrue("Predecessor must still exist before retirement", it.isFile) }
+            assertTrue(fixture.pages.first().delete()) // Simulate an interrupted unlink loop.
+            val unknown = File(root, "unknown-fixture").apply { writeText("keep") }
+            ChapterFiles.locked(fixture.id) { ChapterCompression.recover(root, fixture.id) }
+            assertFalse(ChapterCompression.hasJournal(root))
+            assertEquals(active, chapterDirectory(app, fixture.id))
+            assertEquals(installed, fixture.pages.indices.map { imageDigest(pageFile(app, fixture.id, it)) })
+            fixture.pages.forEach { assertFalse(it.exists()); assertFalse(signature(it).exists()) }
+            assertEquals("keep", unknown.readText())
+            assertRows(fixture)
+        }
+    }
+
+    @Test fun invalidReplacementRestoresOnlyTheStillCompleteOriginal() = runBlocking<Unit> {
+        for (missing in listOf(false, true)) {
+            withChapter(listOf(detailedJpeg(183), detailedJpeg(184))) { fixture ->
+                val root = chapterStorageRoot(app, fixture.id)
+                val interruption = java.io.IOException("Fixture interruption after the pointer switch")
+                val failure = runCatching {
+                    ChapterCompression.compress(app, fixture.id, afterPublication = { throw interruption })
+                }.exceptionOrNull()
+                assertSame(interruption, failure)
+                if (missing) assertTrue(chapterDirectory(app, fixture.id).deleteRecursively())
+                else pageFile(app, fixture.id, 0).writeText("damaged replacement")
+                ChapterFiles.locked(fixture.id) { ChapterCompression.recover(root, fixture.id) }
+                assertUnchanged(fixture)
+            }
+        }
+    }
+
+    @Test fun durableDownloadReplacementCanRetireACompressedGeneration() = runBlocking<Unit> {
+        withChapter(listOf(detailedJpeg(191))) { fixture ->
+            assertTrue(ChapterCompression.compress(app, fixture.id).savedBytes > 0)
+            val root = chapterStorageRoot(app, fixture.id)
+            val publication = PublishedChapter(root)
+            val compressed = publication.current()
+            val scratch = File(compressed, "repair-123.part").apply { writeText("interrupted reader scratch") }
+            val manifest = "fixture-page-v2"
+            val staged = publication.replacement(manifest)
+            val page = detailedJpeg(192)
+            ChapterFiles.locked(fixture.id) {
+                assertTrue(staged.mkdir())
+                File(staged, "manifest").writeText(manifest)
+                File(staged, "0.img").apply { writeBytes(page); writePageDigest(this) }
+                val durable = publication.prepareWorkerReplacement(staged)
+                assertTrue(durable)
+                ChapterFiles.publishReplacement(fixture.id) { publication.publish(staged, 1, durable) }
+                assertEquals(1, publication.pendingCheckpoint(staged))
+                assertTrue(compressed.isDirectory)
+                publication.syncResumedWorkerReplacement(staged)
+                publication.discardSuperseded(fixture.id, staged)
+                assertTrue("Unknown scratch is not permission to reclaim a predecessor", compressed.isDirectory)
+                assertTrue(scratch.delete())
+                publication.pruneSupersededStages(fixture.id, staged)
+            }
+            assertFalse(compressed.exists())
+            assertFalse(ChapterCompression.isCompressed(app, fixture.id))
+            assertArrayEquals(page, pageFile(app, fixture.id, 0).readBytes())
+            assertRows(fixture)
+        }
+    }
+
+    @Test fun explicitDeleteDoesNotFollowStagingDirectoryLinks() = runBlocking<Unit> {
+        withChapter(listOf(detailedJpeg(193))) { fixture ->
+            val root = chapterStorageRoot(app, fixture.id)
+            val unrelated = File(app.cacheDir, "compress-unrelated-${UUID.randomUUID()}").apply { mkdirs() }
+            val original = File(unrelated, "keep").apply { writeText("original") }
+            try {
+                Files.createSymbolicLink(File(root, "UnknownCompressionStage").toPath(), unrelated.toPath())
+                ChapterFiles.locked(fixture.id) { ChapterFiles.deleteDownloadFiles(fixture.id, root) }
+                assertFalse(root.exists())
+                assertEquals("original", original.readText())
+            } finally {
+                unrelated.deleteRecursively()
+            }
+        }
+    }
+
+    @Test fun cancellationFromProgressLeavesOriginalFilesAndRowsUntouched() = runBlocking {
+        withChapter(listOf(detailedJpeg(23), detailedJpeg(29))) { fixture ->
+            val staged = AtomicInteger()
+            val job = launch {
+                val owner = currentCoroutineContext().job
+                ChapterCompression.compress(app, fixture.id, progress = {
+                    if (staged.incrementAndGet() == fixture.row.total) owner.cancel()
+                })
+            }
+            job.join()
+            assertEquals("Compression did not reach the last staged page", fixture.row.total, staged.get())
+            assertTrue(job.isCancelled)
+            assertUnchanged(fixture)
+        }
+    }
+
+    @Test fun insufficientSpaceDoesNotPublishOrLeaveStaging() = runBlocking {
+        withChapter(listOf(detailedJpeg(31))) { fixture ->
+            val failure = runCatching {
+                ChapterCompression.compress(app, fixture.id, availableBytes = { 0L })
+            }.exceptionOrNull()
+            assertTrue("Expected StorageFailure, got $failure", failure is StorageFailure)
+            assertUnchanged(fixture)
+        }
+    }
+
+    @Test fun readerPinPreventsReplacementButReleasingItAllowsRetry() = runBlocking {
+        withChapter(listOf(detailedJpeg(37))) { fixture ->
+            val owner = Any()
+            ChapterFiles.reading(owner, listOf(fixture.id))
+            try {
+                val attempt = runCatching { ChapterCompression.compress(app, fixture.id) }
+                val failure = attempt.exceptionOrNull()
+                if (failure == null) assertEquals(0L, attempt.getOrThrow().savedBytes)
+                else assertTrue("Expected ContentFailure, got $failure", failure is ContentFailure)
+                assertUnchanged(fixture)
+            } finally {
+                ChapterFiles.releaseReader(owner)
+            }
+            ChapterFiles.beginReaderSession(owner)
+            try {
+                assertTrue(runCatching { ChapterCompression.compress(app, fixture.id) }.exceptionOrNull() is ContentFailure)
+                assertUnchanged(fixture)
+            } finally {
+                ChapterFiles.endReaderSession(owner)
+            }
+            assertTrue(ChapterCompression.compress(app, fixture.id).savedBytes > 0)
+            assertFalse(fixture.pages.single().exists())
+            assertTrue(validImage(pageFile(app, fixture.id, 0)))
+            assertRows(fixture)
+        }
+    }
+
+    @Test fun offlineReaderUsesTheCompressedPageUnderTheSameReleaseId() = runBlocking<Unit> {
+        withChapter(listOf(detailedJpeg(196)), source = "weeb") { fixture ->
+            assertTrue(ChapterCompression.compress(app, fixture.id).savedBytes > 0)
+            val release = Release(fixture.id, fixture.row.mangaId, "1", null, "", "en", emptyList(), "", 1)
+            val vm = withContext(Dispatchers.Main) { ReaderViewModel(app, null, SavedStateHandle(), online = { false }) }
+            try {
+                val page = vm.pageFileFor(release, 0)
+                assertEquals(pageFile(app, fixture.id, 0), page)
+                assertNotEquals(fixture.pages.single(), page)
+                assertTrue(validImage(page))
+                assertRows(fixture)
+            } finally {
+                withContext(Dispatchers.Main) { vm.closeReader() }
+                vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+            }
+        }
+    }
+
+    @Test fun unsignedLegacyLocalPagesCanBeCompressedButRemotePagesAreKept() = runBlocking {
+        val jpg = detailedJpeg(41)
+        withChapter(listOf(jpg), signed = false) { local ->
+            assertTrue(ChapterCompression.compress(app, local.id).savedBytes > 0)
+            assertFalse(local.pages.single().exists())
+            val current = pageFile(app, local.id, 0)
+            assertEquals(imageDigest(current), signature(current).readText())
+            assertRows(local)
+        }
+        withChapter(listOf(jpg), source = "weeb", signed = false) { remote ->
+            assertEquals(0L, ChapterCompression.compress(app, remote.id).savedBytes)
+            assertUnchanged(remote)
+        }
+    }
+
+    private data class Fixture(
+        val row: Download,
+        val progress: Progress,
+        val directory: File,
+        val pages: List<File>,
+        val original: Map<String, ByteArray>,
+    ) {
+        val id get() = row.releaseId
+    }
+
+    private suspend fun withChapter(
+        bytes: List<ByteArray>,
+        source: String = "local",
+        signed: Boolean = true,
+        block: suspend (Fixture) -> Unit,
+    ) {
+        app.startupRecovery?.join()
+        val token = UUID.randomUUID().toString()
+        val id = sourceId(source, "/chapter/$token/")
+        val manga = sourceId(source, "/book/$token/")
+        val root = chapterStorageRoot(app, id)
+        val row = Download(id, manga, "Compression fixture", bytes.size, bytes.size, "Complete",
+            dataSaver = false, queuePosition = 42L)
+        val progress = Progress(id, manga, "$manga-1", page = bytes.lastIndex, completed = true, scroll = 0.375f)
+        try {
+            assertTrue(root.mkdirs())
+            val pages = bytes.mapIndexed { index, contents ->
+                pageFile(app, id, index).apply {
+                    writeBytes(contents)
+                    if (signed) writePageDigest(this)
+                }
+            }
+            app.dao.putDownload(row)
+            app.dao.putProgress(progress)
+            block(Fixture(row, progress, chapterDirectory(app, id), pages, snapshot(root)))
+        } finally {
+            app.dao.removeDownload(id)
+            app.dao.resetProgress(manga)
+            root.deleteRecursively()
+        }
+    }
+
+    private suspend fun assertRows(fixture: Fixture) {
+        assertEquals(fixture.row, app.dao.download(fixture.id))
+        assertEquals(fixture.progress, app.dao.progress(fixture.id))
+    }
+
+    private suspend fun assertUnchanged(fixture: Fixture) {
+        assertEquals(fixture.directory, chapterDirectory(app, fixture.id))
+        val after = snapshot(chapterStorageRoot(app, fixture.id))
+        assertEquals("Chapter artifacts changed", fixture.original.keys, after.keys)
+        fixture.original.forEach { (path, bytes) -> assertArrayEquals(path, bytes, after.getValue(path)) }
+        assertRows(fixture)
+    }
+
+    private fun snapshot(root: File) = root.walkTopDown().drop(1).associate { file ->
+        // Keep directory entries too, so an empty leaked staging directory fails the test.
+        file.relativeTo(root).invariantSeparatorsPath to if (file.isDirectory) byteArrayOf() else file.readBytes()
+    }
+
+    private fun signature(page: File) = File(page.parentFile, "${page.name}.sha256")
+
+    private fun detailedJpeg(seed: Int): ByteArray {
+        val random = Random(seed)
+        val pixels = IntArray(width * height) { index ->
+            val x = index % width
+            val y = index / width
+            val red = (x + y / 2 + random.nextInt(32)) and 255
+            val green = (y + x / 2 + random.nextInt(32)) and 255
+            val blue = ((x xor y) + random.nextInt(32)) and 255
+            (0xff shl 24) or (red shl 16) or (green shl 8) or blue
+        }
+        return encode(Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888), Bitmap.CompressFormat.JPEG)
+    }
+
+    private fun encode(bitmap: Bitmap, format: Bitmap.CompressFormat): ByteArray = try {
+        ByteArrayOutputStream().use { output ->
+            assertTrue(bitmap.compress(format, 100, output))
+            output.toByteArray()
+        }
+    } finally {
+        bitmap.recycle()
+    }
+}

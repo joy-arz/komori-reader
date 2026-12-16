@@ -27,7 +27,8 @@ fun chapterDirectory(context: Context, id: String): File = PublishedChapter(chap
 fun pageFile(context: Context, id: String, page: Int) = File(chapterDirectory(context, id), "$page.img")
 
 internal class PublishedChapter(private val root: File) {
-    fun current(): File {
+    /** Read the pointer without assuming its target still exists. */
+    fun selectedDirectory(): File {
         val pointer = File(root, ACTIVE_GENERATION)
         if (Files.isSymbolicLink(root.toPath()) || Files.isSymbolicLink(pointer.toPath()))
             throw StorageFailure("Could not verify the saved chapter generation. Existing files were kept.")
@@ -39,18 +40,45 @@ internal class PublishedChapter(private val root: File) {
             catch (e: java.io.FileNotFoundException) { if (!pointer.exists()) return root else throw e }
         }
         if (!generationName.matches(name)) throw StorageFailure("Could not read the saved chapter generation.")
-        return File(root, name).also {
-            if (Files.isSymbolicLink(it.toPath()) || !it.isDirectory)
-                throw StorageFailure("The saved chapter generation is missing or invalid. Existing files were kept.")
-        }
+        return File(root, name)
+    }
+
+    fun current(): File = selectedDirectory().also {
+        if (it != root && (Files.isSymbolicLink(it.toPath()) || !it.isDirectory))
+            throw StorageFailure("The saved chapter generation is missing or invalid. Existing files were kept.")
     }
 
     fun replacement(identity: String): File = File(root, "generation-${storageDigest(identity)}")
 
-    fun publish(directory: File, pages: Int) {
+    fun prepareWorkerReplacement(directory: File): Boolean {
+        if (!ChapterCompression.hasGenerationMarker(root, current())) return false
+        ChapterCompression.syncGeneration(directory)
+        return true
+    }
+
+    fun syncResumedWorkerReplacement(directory: File) {
+        if (root.listFiles().orEmpty().any { it != directory && ChapterCompression.hasGenerationMarker(root, it) }) {
+            ChapterCompression.syncGeneration(directory)
+            ChapterCompression.syncDirectory(root)
+        }
+    }
+
+    fun publish(directory: File, pages: Int, durableCheckpoint: Boolean = false) {
         check(directory.parentFile == root && generationName.matches(directory.name))
         writeChapterControlFile(File(directory, ROOM_CHECKPOINT), pages.toString())
+        if (durableCheckpoint) ChapterCompression.syncDirectory(directory)
         writeChapterControlFile(File(root, ACTIVE_GENERATION), directory.name)
+    }
+
+    fun publishCompression(directory: File) {
+        check(directory.parentFile == root && generationName.matches(directory.name))
+        writeChapterControlFile(File(root, ACTIVE_GENERATION), directory.name)
+    }
+
+    fun restoreCompressionPredecessor(directory: File) {
+        if (directory == root) {
+            if (!File(root, ACTIVE_GENERATION).delete()) throw StorageFailure("Could not restore the original chapter pointer.")
+        } else publishCompression(directory)
     }
 
     fun pendingCheckpoint(directory: File): Int? =
@@ -110,15 +138,23 @@ internal class PublishedChapter(private val root: File) {
 
     /** Called under the chapter lock, after the current pending checkpoint has been handled. */
     fun pruneSupersededStages(id: String, published: File, keep: File? = null, selectNewest: Boolean = false) {
-        if (current() != published || hasPendingCheckpointIn(published)) return
+        if (current() != published || hasPendingCheckpointIn(published) || ChapterCompression.hasJournal(root)) return
         val stages = root.listFiles().orEmpty().filter {
             it != published && !hasPendingCheckpointIn(it) && ownedStage(it)
         }
         val retained = keep ?: if (selectNewest)
             stages.maxWithOrNull(compareBy<File>({ it.lastModified() }, { it.name }))
         else null
-        val obsolete = stages.filter { it != retained }
+        val obsolete = stages.filter { it != retained } + root.listFiles().orEmpty().filter {
+            it != published && it != keep && !hasPendingCheckpointIn(it) && ChapterCompression.ownsGeneration(root, it)
+        }
         if (obsolete.isNotEmpty()) {
+            if (obsolete.any { ChapterCompression.ownsGeneration(root, it) }) {
+                // A resumed ordinary publication can reach pruning without
+                // returning through publish() after its pointer switch.
+                ChapterCompression.syncGeneration(published)
+                ChapterCompression.syncDirectory(root)
+            }
             // Under the chapter lock a newly pinned reader can only see `published`.
             // Avoid holding the global reader monitor across disk cleanup.
             ChapterFiles.requireNotReading(id)
@@ -136,6 +172,7 @@ internal class PublishedChapter(private val root: File) {
     fun discardSuperseded(id: String, directory: File) {
         if (directory == root) return
         File(directory, ROOM_CHECKPOINT).delete()
+        if (ChapterCompression.hasJournal(root)) return
         runCatching {
             pruneSupersededStages(id, directory)
             // After a durable pointer change, any new reader can only pin the new directory.

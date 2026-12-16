@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NavigationStateTest {
+    @Test fun compressTabRoundTripsWithoutChangingExistingTabIds() {
+        for (tab in 0..5) {
+            assertEquals(tab, NavigationState.decode("""{"tab":$tab}""")?.tab)
+            val state = NavigationState(tab = tab)
+            assertEquals(state, NavigationState.decode(state.encode()))
+        }
+    }
+
     @Test fun pendingDestinationsAndReadyFractionRoundTripWithoutChangingLegacyDefaults() {
         val old = NavigationState.decode("""{"title":"title","reader":"release","page":39}""")!!
         assertEquals(ReaderDestination.CHECKPOINT, old.readerDestination)
