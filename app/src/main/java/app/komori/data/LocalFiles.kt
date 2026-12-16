@@ -286,11 +286,18 @@ object LocalFiles {
         }
     }
 
-    suspend fun importFolder(app: KomoriApp, tree: Uri, progress: (String) -> Unit): Manga = withContext(Dispatchers.IO) {
+    suspend fun importFolder(app: KomoriApp, tree: Uri, progress: (String) -> Unit): Manga = try {
+        withContext(Dispatchers.IO) { importFolderOnIo(app, tree, progress) }
+    } catch (e: SecurityException) {
+        throw ContentFailure("Folder access permission was lost. Choose the folder again and retry.", e)
+    }
+
+    private suspend fun importFolderOnIo(app: KomoriApp, tree: Uri, progress: (String) -> Unit): Manga {
         val root = DocumentsContract.getTreeDocumentId(tree)
         val rootUri = DocumentsContract.buildDocumentUriUsingTree(tree, root)
         val title = displayName(app, rootUri).ifBlank { "Imported folder" }.take(1000)
-        stage(app, title, progress) { directory ->
+        return stage(app, title, progress) { directory ->
+            val listings = FolderListings(app.contentResolver)
             val pages = mutableListOf<Pair<String, File>>()
             val pending = ArrayDeque<Triple<String, String, Int>>()
             val visited = mutableSetOf<String>()
@@ -302,13 +309,18 @@ object LocalFiles {
                 if (!visited.add(parent)) continue
                 if (visited.size > 20000 || depth > 8) throw ContentFailure("The selected folder exceeds the import depth/entry limit.")
                 val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent)
-                val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
-                app.contentResolver.query(children, columns, null, null, null)?.use { cursor ->
+                listings.read(children, progress) { cursor ->
+                    val expectedEntries = cursor.count
+                    if (expectedEntries < 0 || expectedEntries > 20_000 - entries)
+                        throw ContentFailure("The selected folder contains too many entries.")
+                    var observedEntries = 0
                     while (cursor.moveToNext()) {
+                        observedEntries++
                         entries++
                         if (entries > 20000) throw ContentFailure("The selected folder contains too many entries.")
                         currentCoroutineContext().ensureActive()
-                        val id = cursor.getString(0)
+                        val id = cursor.getString(0)?.takeIf { it.isNotEmpty() }
+                            ?: throw ContentFailure("The folder provider returned a page without a document ID.")
                         val name = cursor.getString(1).orEmpty()
                         if (name.length > 512 || id.length > 4096) throw ContentFailure("Folder contains an oversized file name.")
                         if (cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) pending.add(Triple(id, "$prefix$name/", depth + 1))
@@ -324,7 +336,9 @@ object LocalFiles {
                             progress("Importing ${pages.size} pages")
                         }
                     }
-                } ?: throw ContentFailure("Could not list the selected folder.")
+                    if (observedEntries != expectedEntries)
+                        throw ContentFailure("The folder listing ended before all entries were read. Retry the import.")
+                }
             }
             pages
         }

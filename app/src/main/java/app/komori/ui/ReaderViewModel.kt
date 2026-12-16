@@ -2023,13 +2023,18 @@ class ReaderViewModel(
         readerError.value = connectionMessage(error)
     }
 
-    private fun fileTask(block: suspend () -> Unit) {
+    private fun fileTask(exporting: Boolean = false, block: suspend () -> Unit) {
         if (localFileJob?.isActive == true) { notice.value = "A file operation is already running."; return }
         localFileJob = viewModelScope.launch {
             localFileStatus.value = "Preparing files…"
             try { block(); notice.value = "File operation completed" }
-            catch (e: CancellationException) { notice.value = "File operation stopped. An export destination may be incomplete."; throw e }
-            catch (e: Exception) { error.value = connectionMessage(e) + " An export destination may be incomplete." }
+            catch (e: CancellationException) {
+                notice.value = if (exporting) "File operation stopped. An export destination may be incomplete." else "Import stopped."
+                throw e
+            }
+            catch (e: Exception) {
+                error.value = connectionMessage(e) + if (exporting) " An export destination may be incomplete." else ""
+            }
             finally { localFileStatus.value = null }
         }
     }
@@ -2038,7 +2043,7 @@ class ReaderViewModel(
         else LocalFiles.importArchive(app, uri) { localFileStatus.value = it }
         currentTab.value = 0
     }
-    fun exportComic(download: Download, uri: android.net.Uri? = null) = fileTask {
+    fun exportComic(download: Download, uri: android.net.Uri? = null) = fileTask(exporting = true) {
         val tree = app.settings.flow.first().exportFolder.takeIf { it.isNotEmpty() }?.let(android.net.Uri::parse)
         LocalFiles.export(app, download, uri, tree) { localFileStatus.value = it }
     }
