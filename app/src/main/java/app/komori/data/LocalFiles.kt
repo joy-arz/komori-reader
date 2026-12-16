@@ -1,25 +1,44 @@
 package app.komori.data
 
+import android.content.ContentProviderClient
+import android.content.ContentResolver
 import android.net.Uri
+import android.os.CancellationSignal
+import android.os.DeadObjectException
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import androidx.room.withTransaction
 import app.komori.KomoriApp
 import java.io.File
+import java.io.FileDescriptor
+import java.io.FileNotFoundException
 import java.io.InputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.CRC32
+import java.util.zip.CheckedInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -36,15 +55,22 @@ fun naturalFileKey(name: String): String = Regex("\\d+").replace(name.lowercase(
     "${digits.length.toString().padStart(4, '0')}:$digits"
 }
 
-private suspend fun copyLocalBytes(input: InputStream, output: OutputStream, limit: Long, digest: MessageDigest? = null): Long {
+private suspend fun copyLocalBytes(
+    input: InputStream, output: OutputStream, limit: Long, digest: MessageDigest? = null,
+    beforeRead: ((Long) -> Unit)? = null,
+    beforeWrite: (() -> Unit)? = null,
+): Long {
     val buffer = ByteArray(32 * 1024)
     var total = 0L
     while (true) {
         currentCoroutineContext().ensureActive()
+        beforeRead?.invoke(total)
         val count = input.read(buffer)
         if (count < 0) break
+        if (count == 0 && beforeRead != null) throw IOException("The CBZ provider stream made no progress.")
         total += count
         if (total > limit) throw ContentFailure("Local file exceeds its import/export size limit.")
+        beforeWrite?.invoke()
         digest?.update(buffer, 0, count)
         storageOperation { output.write(buffer, 0, count) }
     }
@@ -58,6 +84,106 @@ internal class LimitedArchive(private val input: InputStream) : InputStream() {
     private fun count(size: Int) { total += size; if (total > ARCHIVE_LIMIT) throw ContentFailure("CBZ archives are limited to 516 MiB compressed.") }
     override fun close() = input.close()
 }
+
+private fun archiveReadWait(fd: FileDescriptor, declaredLength: Long, owner: CoroutineContext): ((Long) -> Unit)? {
+    try {
+        val mode = Os.fstat(fd).st_mode
+        if (!OsConstants.S_ISFIFO(mode) && !OsConstants.S_ISSOCK(mode)) return null
+    } catch (e: ErrnoException) {
+        throw IOException("Could not prepare the CBZ provider stream.", e)
+    }
+    val poll = arrayOf(StructPollfd().apply {
+        this.fd = fd
+        events = OsConstants.POLLIN.toShort()
+    })
+    return { consumed ->
+        // Only this import reads its end of the pipe. Wait for data or EOF
+        // before reading; API 26 may not wake a blocked reader on cross-thread close.
+        // A length-delimited asset can return EOF even while the writer is open.
+        if (declaredLength < 0 || consumed < declaredLength) {
+            try {
+                do {
+                    owner.ensureActive()
+                } while (Os.poll(poll, 100) == 0)
+                owner.ensureActive()
+                if (poll[0].revents.toInt() and OsConstants.POLLNVAL != 0)
+                    throw IOException("The CBZ provider descriptor closed unexpectedly.")
+            } catch (e: ErrnoException) {
+                owner.ensureActive()
+                throw IOException("Could not read the CBZ provider stream.", e)
+            }
+        }
+    }
+}
+
+private suspend fun copyArchive(app: KomoriApp, uri: Uri, archive: File, checkSpace: () -> Unit) =
+    coroutineScope {
+        val owner = currentCoroutineContext()
+        val opening = CancellationSignal()
+        val resolver = app.contentResolver
+        val active = AtomicReference<InputStream?>()
+        var provider: ContentProviderClient? = null
+        var beforeRead: ((Long) -> Unit)? = null
+        fun closeSource() { active.getAndSet(null)?.close() }
+        val closer = launch(start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally {
+                if (!owner.isActive) {
+                    // Release a stalled SAF read or signal an openDocument still in progress.
+                    runCatching { closeSource() }
+                    runCatching { opening.cancel() }
+                }
+            }
+        }
+        try {
+            val input = if (uri.scheme == ContentResolver.SCHEME_CONTENT) {
+                // The resolver's read-only typed route drops the signal in older
+                // DocumentsProvider versions. Open ordinary documents directly.
+                val direct = if (DocumentsContract.isDocumentUri(app, uri)) {
+                    val client = resolver.acquireUnstableContentProviderClient(uri)
+                    provider = client
+                    try {
+                        client?.openAssetFile(uri, "r", opening)
+                    } catch (_: FileNotFoundException) {
+                        // A virtual document may only be available through its typed stream.
+                        owner.ensureActive()
+                        null
+                    } catch (_: DeadObjectException) {
+                        // Let the resolver reacquire the provider, as on the ordinary read path.
+                        owner.ensureActive()
+                        null
+                    }
+                } else null
+                (direct ?: resolver.openAssetFileDescriptor(uri, "r", opening))?.let { descriptor ->
+                    try {
+                        beforeRead = archiveReadWait(descriptor.fileDescriptor, descriptor.declaredLength, owner)
+                        descriptor.createInputStream()
+                    } catch (e: Exception) {
+                        runCatching { descriptor.close() }
+                        throw e
+                    }
+                }
+            } else resolver.openInputStream(uri)
+            val source = LimitedArchive(input ?: throw ContentFailure("Could not open the chosen CBZ."))
+            // Polling streams stay owned by the reader: do not close their fd under poll.
+            if (beforeRead == null) active.set(source)
+            try {
+                owner.ensureActive()
+                storageOperation { archive.outputStream() }.use { target ->
+                    copyLocalBytes(source, target, ARCHIVE_LIMIT, beforeRead = beforeRead, beforeWrite = checkSpace)
+                }
+            } finally {
+                if (beforeRead != null) source.close()
+            }
+        } catch (e: Exception) {
+            owner.ensureActive()
+            throw e
+        } finally {
+            try { closeSource() } finally {
+                closer.cancel()
+                provider?.close()
+            }
+        }
+    }
 
 object LocalFiles {
     private val imports = Mutex()
@@ -91,40 +217,71 @@ object LocalFiles {
         }
     }
 
-    suspend fun importArchive(app: KomoriApp, uri: Uri, progress: (String) -> Unit): Manga = withContext(Dispatchers.IO) {
+    suspend fun importArchive(app: KomoriApp, uri: Uri, progress: (String) -> Unit): Manga =
+        importArchive(app, uri, { it.usableSpace }, progress)
+
+    internal suspend fun importArchive(
+        app: KomoriApp, uri: Uri, availableBytes: (File) -> Long, progress: (String) -> Unit,
+    ): Manga = withContext(Dispatchers.IO) {
         val title = displayName(app, uri).substringBeforeLast('.').ifBlank { "Imported comic" }.take(1000)
         stage(app, title, progress) { directory ->
+            fun checkSpace() {
+                if (availableBytes(directory) < 64L * 1024 * 1024)
+                    throw StorageFailure("Free at least 64 MB to import pages.")
+            }
+            checkSpace()
+            val archive = File(directory, "input.cbz")
+            copyArchive(app, uri, archive, ::checkSpace)
+            val inventory = cbzInventory(archive)
             val pages = mutableListOf<Pair<String, File>>()
             val names = mutableSetOf<String>()
-            var entries = 0
             var total = 0L
-            val input = app.contentResolver.openInputStream(uri) ?: throw ContentFailure("Could not open the chosen CBZ.")
-            ZipInputStream(LimitedArchive(input)).use { zip ->
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val entry = zip.nextEntry ?: break
-                    entries++
-                    if (entries > 20000 || entry.name.length > 512) throw ContentFailure("CBZ contains too many entries or an oversized file name.")
-                    val name = entry.name.replace('\\', '/')
-                    if (name.startsWith('/') || name.split('/').any { it == ".." } || Regex("^[A-Za-z]:").containsMatchIn(name))
-                        throw ContentFailure("CBZ contains an unsafe entry path.")
-                    if (!names.add(name)) throw ContentFailure("CBZ contains duplicate entry names.")
-                    if (entry.isDirectory) { zip.closeEntry(); continue }
-                    if (name.substringAfterLast('.').lowercase(Locale.ROOT) !in localExtensions) {
-                        val sink = object : OutputStream() { override fun write(value: Int) {} ; override fun write(bytes: ByteArray, offset: Int, length: Int) {} }
-                        total += copyLocalBytes(zip, sink, minOf(1024L * 1024, LOCAL_LIMIT - total))
-                    } else {
-                        if (pages.size >= MAX_LOCAL_PAGES) throw ContentFailure("A local comic can contain at most 10,000 pages.")
-                        ensureSpace(directory)
-                        val file = File(directory, "staged-${pages.size}")
-                        total += file.outputStream().use { copyLocalBytes(zip, it, minOf(MAX_IMAGE_BYTES, LOCAL_LIMIT - total)) }
-                        if (!validImage(file)) throw ContentFailure("CBZ contains an unreadable image page on this device.")
-                        pages += name to file
-                        progress("Importing ${pages.size} pages")
-                    }
-                    zip.closeEntry()
-                }
+            val sink = object : OutputStream() {
+                override fun write(value: Int) {}
+                override fun write(bytes: ByteArray, offset: Int, length: Int) {}
             }
+            try {
+                ZipInputStream(archive.inputStream().buffered()).use { zip ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val entry = zip.nextEntry ?: break
+                        val expected = inventory.remove(entry.name)
+                            ?: throw ContentFailure("CBZ entries do not match the archive directory.")
+                        val name = entry.name.replace('\\', '/')
+                        if (name.startsWith('/') || name.split('/').any { it == ".." } ||
+                            '\u0000' in name || Regex("^[A-Za-z]:").containsMatchIn(name))
+                            throw ContentFailure("CBZ contains an unsafe entry path.")
+                        if (!names.add(name)) throw ContentFailure("CBZ contains duplicate entry names.")
+                        val image = !entry.isDirectory && name.substringAfterLast('.').lowercase(Locale.ROOT) in localExtensions
+                        val limit = minOf(if (image) MAX_IMAGE_BYTES else 1024L * 1024, LOCAL_LIMIT - total)
+                        if (expected.size > limit) throw ContentFailure("CBZ exceeds its expanded or entry size limit.")
+                        val crc = CRC32()
+                        val checked = CheckedInputStream(zip, crc)
+                        val file = if (image) {
+                            if (pages.size >= MAX_LOCAL_PAGES) throw ContentFailure("A local comic can contain at most 10,000 pages.")
+                            checkSpace()
+                            File(directory, "staged-${pages.size}")
+                        } else null
+                        val count = if (file == null) copyLocalBytes(checked, sink, limit) else
+                            storageOperation { file.outputStream() }.use {
+                                copyLocalBytes(checked, it, limit, beforeWrite = ::checkSpace)
+                            }
+                        zip.closeEntry()
+                        if (count != expected.size || crc.value != expected.crc || CbzEntry(entry) != expected)
+                            throw ContentFailure("A CBZ entry failed its size or checksum verification.")
+                        total += count
+                        if (file != null) {
+                            if (!validImage(file)) throw ContentFailure("CBZ contains an unreadable image page on this device.")
+                            pages += name to file
+                            progress("Importing ${pages.size} pages")
+                        }
+                    }
+                }
+            } catch (_: java.io.EOFException) {
+                throw ContentFailure("The CBZ ended before an entry was complete.")
+            }
+            if (inventory.isNotEmpty()) throw ContentFailure("CBZ entries are missing from the archive.")
+            if (!archive.delete()) throw StorageFailure("Could not remove the temporary CBZ before publishing.")
             pages
         }
     }
@@ -183,6 +340,7 @@ object LocalFiles {
             val pages = read(stage).sortedWith(compareBy<Pair<String, File>> { naturalFileKey(it.first) }.thenBy { it.first })
             if (pages.isEmpty()) throw ContentFailure("No supported JPEG, PNG, WebP, GIF or AVIF pages were found.")
             pages.forEachIndexed { index, (_, file) ->
+                currentCoroutineContext().ensureActive()
                 val target = File(stage, "$index.img")
                 if (!file.renameTo(target)) throw StorageFailure("Could not order imported pages.")
                 writePageDigest(target)
@@ -193,6 +351,7 @@ object LocalFiles {
                 .put("attributes", JSONObject().put("chapter", "1").put("title", title).put("translatedLanguage", "en").put("pages", pages.size))
                 .put("relationships", JSONArray().put(JSONObject().put("type", "manga").put("id", mangaId))).toString())
             progress("Saving imported comic")
+            currentCoroutineContext().ensureActive()
             withContext(NonCancellable) {
                 destination.parentFile!!.mkdirs()
                 if (!stage.renameTo(destination)) throw StorageFailure("Could not publish imported pages.")

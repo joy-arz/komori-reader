@@ -28,7 +28,11 @@ class BackupTestProvider : DocumentsProvider() {
                 addRow(columns.map { column -> when (column) {
                     Document.COLUMN_DOCUMENT_ID -> id
                     Document.COLUMN_DISPLAY_NAME -> id
-                    Document.COLUMN_MIME_TYPE -> if (file.isDirectory) Document.MIME_TYPE_DIR else "application/json"
+                    Document.COLUMN_MIME_TYPE -> when {
+                        file.isDirectory -> Document.MIME_TYPE_DIR
+                        id.startsWith("cbz-pipe-") && id.endsWith(".cbz") -> "application/vnd.comicbook+zip"
+                        else -> "application/json"
+                    }
                     Document.COLUMN_FLAGS -> Document.FLAG_SUPPORTS_WRITE or Document.FLAG_SUPPORTS_DELETE or if (file.isDirectory) Document.FLAG_DIR_SUPPORTS_CREATE else 0
                     Document.COLUMN_SIZE -> file.length()
                     else -> null
@@ -48,7 +52,43 @@ class BackupTestProvider : DocumentsProvider() {
         }
         return result
     }
-    override fun openDocument(documentId: String, mode: String, signal: android.os.CancellationSignal?) = ParcelFileDescriptor.open(file(documentId), ParcelFileDescriptor.parseMode(mode))
+    override fun openDocument(documentId: String, mode: String, signal: android.os.CancellationSignal?): ParcelFileDescriptor {
+        val source = file(documentId)
+        if (mode == "r" && documentId.matches(Regex("cbz-pipe-[0-9a-f-]{36}[.]cbz"))) {
+            if (!source.isFile) throw FileNotFoundException("Missing CBZ fixture")
+            val openStall = File(source.parentFile, "$documentId.open-stall")
+            if (openStall.isFile) {
+                val entered = File(source.parentFile, "$documentId.open-entered")
+                entered.createNewFile()
+                try {
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 12_000L
+                    while (openStall.isFile && signal?.isCanceled != true && android.os.SystemClock.elapsedRealtime() < deadline) {
+                        android.os.SystemClock.sleep(25)
+                    }
+                    signal?.throwIfCanceled()
+                } finally { entered.delete() }
+            }
+            return openPipeHelper(android.net.Uri.EMPTY, "application/vnd.comicbook+zip", null, source) { out, _, _, _, from ->
+                try {
+                    ParcelFileDescriptor.AutoCloseOutputStream(out).use { target ->
+                        val fixture = requireNotNull(from)
+                        val stall = File(fixture.parentFile, "${fixture.name}.stall")
+                        fixture.inputStream().use { input ->
+                            if (stall.isFile) {
+                                target.write(input.read())
+                                val deadline = android.os.SystemClock.elapsedRealtime() + 12_000L
+                                while (stall.isFile && android.os.SystemClock.elapsedRealtime() < deadline) {
+                                    android.os.SystemClock.sleep(25)
+                                }
+                            }
+                            input.copyTo(target)
+                        }
+                    }
+                } catch (_: java.io.IOException) { /* The fixture reader may close the pipe early. */ }
+            }
+        }
+        return ParcelFileDescriptor.open(source, ParcelFileDescriptor.parseMode(mode))
+    }
     override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {
         require(parentDocumentId == "root")
         file(displayName).writeBytes(byteArrayOf())
