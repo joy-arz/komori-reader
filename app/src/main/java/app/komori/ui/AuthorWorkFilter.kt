@@ -3,6 +3,8 @@ package app.komori.ui
 import app.komori.data.*
 import org.json.JSONObject
 
+internal val authorLanguageChoices = listOf("en", "jp", "sp", "fr", "kr", "ch")
+
 /** Catalog metadata and Library state are distinct; filtering never highlights saved titles. */
 data class AuthorWorkFilter(
     val sources: Set<String> = emptySet(),
@@ -13,9 +15,19 @@ data class AuthorWorkFilter(
     val library: String = "All works",
     val status: String = "",
 ) {
-    val needsMetadata get() = language.isNotBlank() || category.isNotBlank() || tags.isNotBlank()
     val active get() = this != AuthorWorkFilter()
-    val nativeLanguage get() = when (coverLanguage(language)?.code) { "jp" -> "ja"; "sp" -> "es"; "kr" -> "ko"; "ch" -> "zh"; else -> language }
+
+    internal fun sourceLanguage(source: String): String = sourceBrowseLanguages(source).firstOrNull {
+        language.isNotBlank() && (it.id == language ||
+            coverLanguage(it.id)?.code?.let { code -> code == languageCode } == true)
+    }?.id.orEmpty()
+
+    private fun nativeLanguageIsAuthoritative(source: String): Boolean =
+        source == "mangadex" && sourceLanguage(source).isNotEmpty()
+
+    internal fun needsMetadata(source: String): Boolean =
+        categoryTerm.isNotEmpty() || requestedTags.isNotEmpty() ||
+            language.isNotBlank() && !nativeLanguageIsAuthoritative(source)
 
     fun includesSource(id: String): Boolean = sources.isEmpty() || sourceKey(id) in sources
 
@@ -26,12 +38,15 @@ data class AuthorWorkFilter(
         if (!includesSource(title.id)) return false
         if (searchTerm.isNotEmpty() && !title.title.contains(searchTerm, true) && owners.none { it.name.contains(searchTerm, true) }) return false
         if (language.isNotBlank()) {
-            if (sourceKey(title.id) != "mangadex" && title.coverLanguages().none { it.code == languageCode }) return false
+            val source = sourceKey(title.id)
+            if (!nativeLanguageIsAuthoritative(source) && title.coverLanguages().none { it.code == languageCode }) return false
         }
         if (categoryTerm.isEmpty() && requestedTags.isEmpty()) return true
         val metadata = title.metadata()
         if (categoryTerm.isNotEmpty() && metadata.none { it.type == "category" && it.name.contains(categoryTerm, true) }) return false
-        return requestedTags.all { tag -> metadata.any { it.name.contains(tag, true) } }
+        return requestedTags.all { tag ->
+            metadata.any { (it.type == "tag" || it.type == "parody") && it.name.contains(tag, true) }
+        }
     }
 
     private val searchTerm = query.trim()
@@ -61,5 +76,5 @@ data class AuthorWorkFilter(
 
 /** Local enrichment owns metadata failures; only verified native filters are sent to the source. */
 internal fun authorBrowseFilter(source: String, sort: AuthorSort, filter: AuthorWorkFilter) = BrowseFilter(
-    sort = sort.sourceSort(source), language = if (source in setOf("mangadex", "nhentai")) filter.nativeLanguage else "",
+    sort = sort.sourceSort(source), language = filter.sourceLanguage(source),
 )

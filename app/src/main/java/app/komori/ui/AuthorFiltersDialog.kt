@@ -39,7 +39,7 @@ internal fun AuthorFiltersDialog(current: AuthorWorkFilter, sources: List<String
                     Text("Language", style = MaterialTheme.typography.labelLarge)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(draft.language.isEmpty(), { draft = draft.copy(language = "") }, { Text("Any") })
-                        listOf("en", "jp", "sp", "fr", "kr", "ch").forEach { code ->
+                        authorLanguageChoices.forEach { code ->
                             FilterChip(draft.language == code, { draft = draft.copy(language = code) }, { Text(coverLanguage(code)?.name ?: code) })
                         }
                     }
@@ -57,7 +57,7 @@ internal fun AuthorFiltersDialog(current: AuthorWorkFilter, sources: List<String
                             FilterChip(draft.status == value, { draft = draft.copy(status = value) }, { Text(value.ifEmpty { "Any" }) })
                         }
                     }
-                    Text("Metadata filters apply as each creator page loads. Load more works to keep searching. Latest and popularity follow each source’s creator ranking.", style = MaterialTheme.typography.bodySmall)
+                    Text("Sources without a matching language filter use verified title metadata. Load more works to keep searching. Latest and popularity follow each source’s creator ranking.", style = MaterialTheme.typography.bodySmall)
                 }
                 Spacer(Modifier.height(16.dp))
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
