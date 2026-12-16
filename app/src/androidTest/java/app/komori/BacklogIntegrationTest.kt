@@ -43,6 +43,19 @@ class BacklogIntegrationTest {
         JSONObject().put("id", id).put("attributes", JSONObject().put("chapter", number).put("translatedLanguage", language).put("pages", 3))
             .put("relationships", JSONArray().put(JSONObject().put("id", book).put("type", "manga"))).toString())
 
+    private suspend fun removeImportedFixture(title: Manga) {
+        app.dao.chapters(title.id).forEach { chapter ->
+            chapterDirectory(app, chapter.id).deleteRecursively()
+            app.dao.removeDownload(chapter.id)
+        }
+        app.database.openHelper.writableDatabase.apply {
+            listOf("chapter_index", "chapters", "chapter_feeds", "shelf").forEach {
+                execSQL("DELETE FROM $it WHERE mangaId = ?", arrayOf(title.id))
+            }
+            execSQL("DELETE FROM manga WHERE id = ?", arrayOf(title.id))
+        }
+    }
+
     @Test fun unreadCountsRetireMissingReleasesAndRespectLanguageAndAlternates() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(app, LibraryDatabase::class.java).build()
         try {
@@ -101,7 +114,16 @@ class BacklogIntegrationTest {
         val red = png(android.graphics.Color.RED)
         try {
             ZipOutputStream(archive.outputStream()).use { zip ->
-                listOf("pages/10.png" to blue, "pages/2.png" to red).forEach { (name, bytes) -> zip.putNextEntry(ZipEntry(name)); zip.write(bytes); zip.closeEntry() }
+                zip.putNextEntry(ZipEntry("pages/10.png").apply {
+                    method = ZipEntry.STORED
+                    size = blue.size.toLong()
+                    crc = java.util.zip.CRC32().apply { update(blue) }.value
+                })
+                zip.write(blue)
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("pages/2.png"))
+                zip.write(red)
+                zip.closeEntry()
             }
             imported = LocalFiles.importArchive(app, Uri.fromFile(archive)) { }
             val chapter = app.dao.chapters(imported.id).single()
@@ -116,15 +138,151 @@ class BacklogIntegrationTest {
             ZipOutputStream(bad.outputStream()).use { zip -> zip.putNextEntry(ZipEntry("nested/../escape.png")); zip.write(red); zip.closeEntry() }
             try { LocalFiles.importArchive(app, Uri.fromFile(bad)) { }; fail("Unsafe paths must fail on every Android version") } catch (_: ContentFailure) { }
             assertEquals(before, app.dao.allMangaIds().toSet())
-        } finally {
-            imported?.let { title ->
-                app.dao.chapters(title.id).forEach { chapter -> chapterDirectory(app, chapter.id).deleteRecursively(); app.dao.removeDownload(chapter.id) }
-                app.database.openHelper.writableDatabase.apply {
-                    listOf("chapter_index", "chapters", "chapter_feeds", "shelf").forEach { execSQL("DELETE FROM $it WHERE mangaId = ?", arrayOf(title.id)) }
-                    execSQL("DELETE FROM manga WHERE id = ?", arrayOf(title.id))
-                }
+            val truncated = java.io.ByteArrayOutputStream()
+            ZipOutputStream(truncated).use { zip ->
+                zip.putNextEntry(ZipEntry("1.png"))
+                zip.write(red)
+                zip.closeEntry()
+                // The entire first image, including its data descriptor, is present.
+                bad.writeBytes(truncated.toByteArray())
+                zip.putNextEntry(ZipEntry("2.png"))
+                zip.write(blue)
+                zip.closeEntry()
             }
+            val roots = File(app.filesDir, "chapters").list().orEmpty().toSet()
+            suspend fun reject(message: String) {
+                val partial = try { LocalFiles.importArchive(app, Uri.fromFile(bad)) {} } catch (_: ContentFailure) { null }
+                if (partial != null) {
+                    removeImportedFixture(partial)
+                    fail(message)
+                }
+                assertEquals(before, app.dao.allMangaIds().toSet())
+                assertEquals(roots, File(app.filesDir, "chapters").list().orEmpty().toSet())
+            }
+            reject("A complete first image without the archive directory must not be published")
+            val validZip = archive.readBytes()
+            val end = validZip.size - 22
+            val central = (0..3).fold(0) { offset, i ->
+                offset or ((validZip[end + 16 + i].toInt() and 255) shl (8 * i))
+            }
+            fun flip(at: Int) {
+                bad.writeBytes(validZip.copyOf().apply { this[at] = (this[at].toInt() xor 1).toByte() })
+            }
+            flip(central + 16)
+            reject("A complete ZIP directory with a mismatched CRC must not be published")
+            flip(central + 20)
+            reject("A stored entry with an inconsistent central compressed size must not be published")
+            flip(30 + "pages/10.png".length)
+            reject("A stored entry whose actual bytes disagree with its CRC must not be published")
+        } finally {
+            imported?.let { removeImportedFixture(it) }
             archive.delete(); bad.delete()
+        }
+    }
+
+    @Test fun nonSeekableCbzPublishesOnlyAfterCapacityAndCancellationChecks() = runBlocking<Unit> {
+        val title = "cbz-pipe-${UUID.randomUUID()}.cbz"
+        val file = File(app.cacheDir, "backup-provider-fixture/$title").apply { parentFile!!.mkdirs() }
+        val stall = File(file.parentFile, "$title.stall")
+        val openStall = File(file.parentFile, "$title.open-stall")
+        val openEntered = File(file.parentFile, "$title.open-entered")
+        val uri = android.provider.DocumentsContract.buildDocumentUri("${app.packageName}.backup-fixtures", title)
+        var imported: Manga? = null
+        try {
+            app.startupRecovery?.join()
+            assertTrue("Android must recognize the fixture as a DocumentsProvider",
+                android.provider.DocumentsContract.isDocumentUri(app, uri))
+            val bitmap = Bitmap.createBitmap(20, 30, Bitmap.Config.RGB_565).apply { eraseColor(android.graphics.Color.BLUE) }
+            try {
+                ZipOutputStream(file.outputStream()).use { zip ->
+                    zip.setComment("a".repeat(40_000))
+                    for (name in listOf("2.png", "1.png")) {
+                        zip.putNextEntry(ZipEntry(name))
+                        assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip))
+                        zip.closeEntry()
+                    }
+                }
+            } finally { bitmap.recycle() }
+            app.contentResolver.openFileDescriptor(uri, "r")!!.use { stream ->
+                assertEquals("The fixture must expose a pipe, not a seekable archive", -1L, stream.statSize)
+            }
+            val before = app.dao.allMangaIds().toSet()
+            val chapters = File(app.filesDir, "chapters")
+            val staging = File(app.filesDir, "local-staging")
+            val sourceBytes = file.readBytes()
+            val beforeFiles = chapters.list().orEmpty().toSet()
+            val beforeStage = staging.list().orEmpty().toSet()
+            suspend fun assertUnpublished() {
+                assertEquals(before, app.dao.allMangaIds().toSet())
+                assertEquals(beforeFiles, chapters.list().orEmpty().toSet())
+                assertEquals(beforeStage, staging.list().orEmpty().toSet())
+                assertArrayEquals(sourceBytes, file.readBytes())
+            }
+            var capacityChecks = 0
+            try {
+                LocalFiles.importArchive(app, uri, availableBytes = {
+                    if (++capacityChecks <= 2) Long.MAX_VALUE else {
+                        assertTrue(staging.listFiles().orEmpty().any { File(it, "input.cbz").length() > 0L })
+                        0L
+                    }
+                }) {}
+                fail("Insufficient staging space must fail")
+            } catch (_: StorageFailure) {}
+            assertEquals("The reserve was exhausted after staging a prefix", 3, capacityChecks)
+            assertUnpublished()
+            openStall.createNewFile()
+            val opening = launch { LocalFiles.importArchive(app, uri) {} }
+            try {
+                assertTrue("The provider never entered openDocument",
+                    withTimeoutOrNull(5_000) { while (!openEntered.isFile) delay(20); true } ?: false)
+                opening.cancel()
+                assertTrue("Cancelling while the provider opens must release staging promptly",
+                    withTimeoutOrNull(4_000) { opening.join(); true } ?: false)
+                assertUnpublished()
+            } finally {
+                openStall.delete()
+                opening.cancelAndJoin()
+            }
+            stall.createNewFile()
+            val blocked = launch { LocalFiles.importArchive(app, uri) {} }
+            try {
+                val firstByteStaged = withTimeoutOrNull(5_000) {
+                    while (staging.listFiles().orEmpty().none { File(it, "input.cbz").length() == 1L }) {
+                        ensureActive()
+                        delay(20)
+                    }
+                    true
+                }
+                assertEquals("The pipe never staged its first byte", true, firstByteStaged)
+                blocked.cancel()
+                assertTrue("Cancelling while the provider pipe is stalled must release staging promptly",
+                    withTimeoutOrNull(4_000) { blocked.join(); true } ?: false)
+                assertUnpublished()
+            } finally {
+                stall.delete()
+                blocked.cancelAndJoin()
+            }
+            val cancelled = launch {
+                val owner = currentCoroutineContext().job
+                LocalFiles.importArchive(app, uri) { if (it == "Saving imported comic") owner.cancel() }
+            }
+            cancelled.join()
+            assertTrue(cancelled.isCancelled)
+            assertUnpublished()
+            val complete = LocalFiles.importArchive(app, uri) {}.also { imported = it }
+            val chapter = app.dao.chapters(complete.id).single()
+            assertEquals(2, app.dao.download(chapter.id)?.total)
+            assertEquals("Complete", app.dao.download(chapter.id)?.state)
+            assertEquals(setOf("0.img", "0.img.sha256", "1.img", "1.img.sha256"),
+                chapterDirectory(app, chapter.id).list().orEmpty().toSet())
+            assertEquals(beforeStage, staging.list().orEmpty().toSet())
+            assertArrayEquals(sourceBytes, file.readBytes())
+        } finally {
+            imported?.let { removeImportedFixture(it) }
+            stall.delete()
+            openStall.delete()
+            openEntered.delete()
+            file.delete()
         }
     }
 
