@@ -1,5 +1,12 @@
 # Komori changelog
 
+## 0.8.35
+
+- Use the new **Compress** tab to free space without removing manga from your Library or Downloads. Komori works offline, verifies each chapter before replacing its original files, and preserves reading progress and offline access. JPEG recompression can reduce image quality.
+- Keep unfinished downloads stopped when you cancel them, validate chapter and page lists before using them, and only mark a chapter read after its final page renders.
+- Open the intended chapter and page more reliably across offline entry, Continue, rereading, Webtoon continuity, refresh, and expired image links.
+- Keep replacement downloads bounded without discarding protected pages, reject incomplete CBZ and cloud-folder imports, and continue CBZ export when Android recreates the destination picker.
+
 ## 0.8.34
 
 - Keep saved gallery images and their references when storage cannot be checked. A failed legacy delete no longer makes a later retry delete a replacement image.

@@ -148,9 +148,13 @@ fun KomoriScreen(vm: ReaderViewModel) {
                     snackbarHost = { SnackbarHost(snackbar) },
                     containerColor = MaterialTheme.colorScheme.background,
                     topBar = {
-                        if (selected != null || tab == 4)
+                        if (selected != null || tab == 4 || tab == NavigationState.COMPRESS_TAB)
                             AppHeading(
-                                if (selected != null) "Title details" else "Settings",
+                                when {
+                                    selected != null -> "Title details"
+                                    tab == NavigationState.COMPRESS_TAB -> "Compress"
+                                    else -> "Settings"
+                                },
                                 "",
                                 if (selected != null) vm::back else null,
                                 refresh = if (selected != null) ({ RefreshControl("Refresh title details", loading, vm::refreshDetails) }) else null,
@@ -219,6 +223,7 @@ fun KomoriScreen(vm: ReaderViewModel) {
                                     2 -> Authors(vm)
                                     3 -> Downloads(vm, exportComic)
                                     4 -> SettingsScreen(vm, settings)
+                                    NavigationState.COMPRESS_TAB -> CompressScreen(vm)
                                 }
                         }
                     }

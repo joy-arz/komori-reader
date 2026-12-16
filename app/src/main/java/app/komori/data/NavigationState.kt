@@ -21,7 +21,7 @@ data class NavigationState(
     val readerCompleteOnly: Boolean = false,
 ) {
     fun encode(): String = JSONObject()
-        .put("tab", tab.coerceIn(0, 4)).put("source", source.take(64)).put("query", query.take(512))
+        .put("tab", tab.coerceIn(0, COMPRESS_TAB)).put("source", source.take(64)).put("query", query.take(512))
         .put("title", title.take(2048)).put("reader", reader.take(2048)).put("page", page.coerceAtLeast(0))
         .put("sort", filter.sort.take(128)).put("searchType", filter.searchType.take(32))
         .put("facet", filter.facetPath.take(2048)).put("language", filter.language.take(64))
@@ -39,13 +39,16 @@ data class NavigationState(
         .toString()
 
     companion object {
+        // Persisted tab IDs: append new destinations rather than renumbering existing ones.
+        internal const val COMPRESS_TAB = 5
+
         fun decode(text: String?): NavigationState? {
             if (text == null || text.length > 32768) return null
             return try {
                 val o = JSONObject(text)
                 val creator = o.optJSONObject("creator")?.let { Creator(it.getString("id"), it.getString("name"), it.getString("role")) }
                 val tags = o.optJSONArray("tags") ?: JSONArray()
-                NavigationState(o.optInt("tab").coerceIn(0, 4), o.optString("source"), o.optString("query"),
+                NavigationState(o.optInt("tab").coerceIn(0, COMPRESS_TAB), o.optString("source"), o.optString("query"),
                     BrowseFilter(o.optString("sort"), (0 until minOf(tags.length(), 20)).map { tags.getString(it) }.toSet(),
                         o.optString("searchType", "Title"), o.optString("facet"), o.optString("language"), o.optString("category"), o.optString("status"),
                         o.optJSONArray("ratings")?.let { r -> (0 until minOf(r.length(), 4)).map { r.getString(it) }.toSet() } ?: setOf("safe", "suggestive")),
