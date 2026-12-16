@@ -18,8 +18,12 @@ import app.komori.R
 import app.komori.domain.ChapterPolicy
 import app.komori.domain.ChapterPreferences
 import java.util.concurrent.TimeUnit
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 
 object LibraryCheckScheduler {
@@ -111,17 +115,26 @@ class LibraryCheckWorker(context: Context, params: WorkerParameters) : Coroutine
         val creators = rotation.candidates(app.dao.observeCreators().first().filter { sourceKey(it.id) in enabled })
         var errors = 0
         for (creator in creators) {
-            var success = false
+            var attempt: AuthorRequestOrder? = null
             try {
                 val key = sourceKey(creator.id)
-                refreshAuthorCatalog(app.database, access, creator) {
+                val result = refreshAuthorCatalog(app.database, access, creator, onRequest = { attempt = it }) {
                     app.source.browse(key, "", 1, BrowseFilter(sort = if (key == "mangadex") "Latest updates" else "Latest"), creator)
                 }
-                success = true
+                when (result) {
+                    AuthorRefreshResult.FULL -> rotation.attempted(creator.id, true, order = attempt)
+                    AuthorRefreshResult.PARTIAL -> {
+                        errors++
+                        rotation.attempted(creator.id, false, order = attempt)
+                    }
+                    AuthorRefreshResult.SUPERSEDED, AuthorRefreshResult.UNFOLLOWED -> Unit
+                }
             } catch (_: DiscoveryDenied) { }
             catch (e: CancellationException) { throw e }
-            catch (_: Exception) { errors++ }
-            finally { rotation.attempted(creator.id, success) }
+            catch (_: Exception) {
+                errors++
+                attempt?.let { rotation.attempted(creator.id, false, order = it) }
+            }
         }
         return errors
     }
@@ -141,30 +154,89 @@ class LibraryCheckWorker(context: Context, params: WorkerParameters) : Coroutine
 }
 
 /** The author-discovery step shared by scheduled and manual library checks. */
+internal enum class AuthorRefreshResult { FULL, PARTIAL, SUPERSEDED, UNFOLLOWED }
+
+// WorkManager author requests share this application process. The process token
+// makes sequence numbers persisted by a previous process ineligible for comparison.
+private val authorRequestProcess = UUID.randomUUID().toString()
+private val authorRequestSequence = AtomicLong()
+private val authorBaselineLocks = Array(64) { Mutex() }
+
 internal suspend fun refreshAuthorCatalog(
     database: LibraryDatabase,
     access: DiscoveryAccess,
     creator: Creator,
+    onRequest: (AuthorRequestOrder) -> Unit = {},
     browse: suspend () -> BrowsePage,
-) {
+): AuthorRefreshResult {
     val dao = database.dao()
-    val old = dao.creatorSnapshot(creator.id)
+    val revision = LEGACY_AUTHOR_BASELINE_REVISION
+    fun needsBaseline(snapshot: CreatorSnapshot?) =
+        snapshot == null || AuthorBaseline.decode(snapshot.titleIds).revision != revision
+    val observed = dao.creatorSnapshot(creator.id)
+    if (!needsBaseline(observed)) return refreshAuthorAttempt(database, access, creator, observed, revision, onRequest, browse)
+
+    // Only establishment is serialized. A second request must start its fetch
+    // after the first finishes, with the new baseline rather than a stale null.
+    val lock = authorBaselineLocks[(creator.id.hashCode() and Int.MAX_VALUE) % authorBaselineLocks.size]
+    val baseline = lock.withLock {
+        val latest = dao.creatorSnapshot(creator.id)
+        if (needsBaseline(latest)) refreshAuthorAttempt(database, access, creator, latest, revision, onRequest, browse) else null
+    }
+    return baseline ?: refreshAuthorAttempt(database, access, creator, dao.creatorSnapshot(creator.id), revision, onRequest, browse)
+}
+
+private suspend fun refreshAuthorAttempt(
+    database: LibraryDatabase,
+    access: DiscoveryAccess,
+    creator: Creator,
+    expected: CreatorSnapshot?,
+    revision: Int,
+    onRequest: (AuthorRequestOrder) -> Unit,
+    browse: suspend () -> BrowsePage,
+): AuthorRefreshResult {
+    val dao = database.dao()
+    if (dao.followedCreator(creator.id) != creator) return AuthorRefreshResult.UNFOLLOWED
+    val request = AuthorRequestOrder(authorRequestProcess, authorRequestSequence.incrementAndGet())
+    onRequest(request)
+    val expectedBaseline = expected?.let { AuthorBaseline.decode(it.titleIds) }
     val key = sourceKey(creator.id)
-    access.request(key) {
+    return access.request(key) {
         val page = browse()
-        val previous = old?.let { JSONArray(it.titleIds).let { rows -> (0 until rows.length()).map { rows.getString(it) }.toSet() } }
-        val added = LibraryUpdateDiff.works(previous, page.titles)
         database.withTransaction {
             // Room may have queued this transaction while source access changed.
             access.check(key)
+            if (dao.followedCreator(creator.id) != creator) return@withTransaction AuthorRefreshResult.UNFOLLOWED
+            val current = dao.creatorSnapshot(creator.id)
+            val baseline = current?.let { AuthorBaseline.decode(it.titleIds) }
+            val rebased = current != expected
+            if (rebased && baseline?.revision != revision) return@withTransaction AuthorRefreshResult.SUPERSEDED
+            val late = baseline?.orderedBy?.isAfter(request) == true
+            val firstForRevision = expectedBaseline?.revision != revision
+            val evidence = expectedBaseline?.takeIf { it.revision == revision }?.let {
+                it.known + it.unresolvedAtBaseline
+            }.orEmpty()
+            // Diff against both observed snapshots: an older known ID may have
+            // fallen off the bounded current inventory while this request ran.
+            val change = advanceAuthorBaseline(baseline, revision, page, late, silent = firstForRevision,
+                additionallyKnown = evidence)
+            val next = if (late) change.baseline else change.baseline.copy(orderedBy = request)
+            val now = System.currentTimeMillis()
             page.titles.forEach { title ->
                 val existing = dao.manga(title.id)
                 if (existing == null) dao.putManga(title)
             }
-            dao.putLibraryUpdates(added.map { LibraryUpdate(it.id, creator.id, "New work from ${creator.name}", System.currentTimeMillis(), "author") })
-            val ids = (page.titles.map { it.id } + previous.orEmpty()).distinct().take(512)
-            dao.putCreatorSnapshot(CreatorSnapshot(creator.id, JSONArray(ids).toString(), System.currentTimeMillis()))
+            dao.insertNewAuthorUpdates(change.added.map { LibraryUpdate(it.id, creator.id, "New work from ${creator.name}", now, "author") })
+            if (!late || next != baseline) {
+                val checked = maxOf(now, (current?.checkedAt ?: 0L) + 1)
+                dao.putCreatorSnapshot(CreatorSnapshot(creator.id, next.encode(), checked))
+            }
             access.check(key)
+            when {
+                late -> AuthorRefreshResult.SUPERSEDED
+                change.partial -> AuthorRefreshResult.PARTIAL
+                else -> AuthorRefreshResult.FULL
+            }
         }
     }
 }

@@ -10,9 +10,21 @@ internal class AuthorCheckRotation(context: Context) {
         .filter { store.getLong("due:${it.id}", 0) <= now }
         .sortedWith(compareBy<Creator> { store.getLong("attempt:${it.id}", 0) }.thenBy { it.id }).take(3)
 
-    fun attempted(id: String, success: Boolean, now: Long = System.currentTimeMillis()) {
-        val failures = if (success) 0 else (store.getInt("failures:$id", 0) + 1).coerceAtMost(6)
-        val wait = if (success) 0L else minOf(TimeUnit.HOURS.toMillis(12), TimeUnit.MINUTES.toMillis(30) * (1L shl (failures - 1)))
-        store.edit().putLong("attempt:$id", now).putLong("due:$id", now + wait).putInt("failures:$id", failures).apply()
+    fun attempted(id: String, success: Boolean, now: Long = System.currentTimeMillis(), order: AuthorRequestOrder? = null) {
+        synchronized(attempts) {
+            if (order != null && store.getString("process:$id", null) == order.process &&
+                order.sequence < store.getLong("sequence:$id", 0)) return
+            val failures = if (success) 0 else (store.getInt("failures:$id", 0) + 1).coerceAtMost(6)
+            val wait = if (success) 0L else minOf(TimeUnit.HOURS.toMillis(12), TimeUnit.MINUTES.toMillis(30) * (1L shl (failures - 1)))
+            store.edit().putLong("attempt:$id", now).putLong("due:$id", now + wait).putInt("failures:$id", failures)
+                .apply {
+                    if (order != null) {
+                        putString("process:$id", order.process)
+                        putLong("sequence:$id", order.sequence)
+                    }
+                }.apply()
+        }
     }
+
+    private companion object { val attempts = Any() }
 }

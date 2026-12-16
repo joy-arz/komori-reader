@@ -255,6 +255,7 @@ interface LibraryDao {
     """)
     fun observeNamedLibraryUpdates(): Flow<List<NamedLibraryUpdate>>
     @Upsert suspend fun putLibraryUpdates(rows: List<LibraryUpdate>)
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertNewAuthorUpdates(rows: List<LibraryUpdate>)
     @Query("UPDATE library_updates SET seen = 1 WHERE mangaId = :id") suspend fun markUpdatesSeen(id: String)
     @Query("UPDATE library_updates SET seen = 1") suspend fun markAllUpdatesSeen()
     @Query("DELETE FROM library_updates WHERE detectedAt < :before OR rowid NOT IN (SELECT rowid FROM library_updates ORDER BY detectedAt DESC LIMIT 10000)") suspend fun trimUpdates(before: Long)
@@ -309,6 +310,7 @@ interface LibraryDao {
     @Upsert suspend fun putDownload(download: Download)
 
     @Upsert suspend fun putCreator(creator: Creator)
+    @Query("SELECT * FROM creators WHERE id = :id") suspend fun followedCreator(id: String): Creator?
 
     @Upsert suspend fun putTitlePreferences(preferences: TitlePreferences)
 
