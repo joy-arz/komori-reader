@@ -207,30 +207,87 @@ class ReliabilityAuditTest {
         val archive = File(app.cacheDir, "mixed-${UUID.randomUUID()}.cbz")
         val exported = File(app.cacheDir, "mixed-export-${UUID.randomUUID()}.cbz")
         val titles = mutableListOf<Manga>()
+        val staging = File(app.filesDir, "local-staging")
+        val exports = File(app.cacheDir, "exports")
+        val beforeStaging = staging.list().orEmpty().toSet()
+        val beforeExports = exports.list().orEmpty().toSet()
+        fun publishedRoots() = listOf("chapters", "chapters-v2").flatMap { name ->
+            File(app.filesDir, name).listFiles().orEmpty().toList()
+        }.toSet()
+        val beforePublished = publishedRoots()
+        val beforeTitles = app.dao.allMangaIds().toSet()
+        val beforeDownloads = app.dao.observeDownloads().first()
         val gif = android.util.Base64.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", android.util.Base64.DEFAULT)
         val png = image()
+        var failure: Throwable? = null
         try {
             java.util.zip.ZipOutputStream(archive.outputStream()).use { zip ->
                 listOf("1.gif" to gif, "2.png" to png).forEach { (name, bytes) ->
                     zip.putNextEntry(java.util.zip.ZipEntry(name)); zip.write(bytes); zip.closeEntry()
                 }
             }
-            val first = LocalFiles.importArchive(app, android.net.Uri.fromFile(archive)) {}.also { titles += it }
-            val firstChapter = app.dao.chapters(first.id).single()
-            LocalFiles.export(app, app.dao.download(firstChapter.id)!!, android.net.Uri.fromFile(exported), null) {}
-            val second = LocalFiles.importArchive(app, android.net.Uri.fromFile(exported)) {}.also { titles += it }
-            val secondChapter = app.dao.chapters(second.id).single()
-            assertEquals(2, app.dao.download(secondChapter.id)!!.total)
-            assertArrayEquals(gif, pageFile(app, secondChapter.id, 0).readBytes())
-            assertArrayEquals(png, pageFile(app, secondChapter.id, 1).readBytes())
-        } finally {
-            archive.delete(); exported.delete()
-            titles.forEach { title ->
-                app.dao.chapters(title.id).forEach { chapter -> chapterDirectory(app, chapter.id).deleteRecursively(); app.dao.removeDownload(chapter.id) }
-                app.database.openHelper.writableDatabase.apply {
-                    listOf("chapter_index", "chapters", "chapter_feeds", "shelf").forEach { execSQL("DELETE FROM $it WHERE mangaId = ?", arrayOf(title.id)) }
-                    execSQL("DELETE FROM manga WHERE id = ?", arrayOf(title.id))
+            val sourceDigest = imageDigest(archive)
+            val downloadRows = linkedMapOf<String, Download>()
+            val published = mutableSetOf<File>()
+            val inputArchive = android.net.Uri.fromFile(archive)
+            val roundTrip = android.net.Uri.fromFile(exported)
+            repeat(3) { cycle ->
+                val book = LocalFiles.importArchive(app, if (cycle == 0) inputArchive else roundTrip) {}.also { titles += it }
+                val chapter = app.dao.chapters(book.id).single()
+                val download = requireNotNull(app.dao.download(chapter.id))
+                assertNull(downloadRows.put(chapter.id, download))
+                assertEquals("Complete", download.state)
+                assertEquals(2, download.done)
+                assertEquals(2, download.total)
+                assertArrayEquals(gif, pageFile(app, chapter.id, 0).readBytes())
+                assertArrayEquals(png, pageFile(app, chapter.id, 1).readBytes())
+                val chapterFiles = chapterDirectory(app, chapter.id)
+                assertTrue(published.add(chapterFiles))
+                assertEquals(setOf("0.img", "0.img.sha256", "1.img", "1.img.sha256"), chapterFiles.list().orEmpty().toSet())
+                LocalFiles.export(app, download, roundTrip, null) {}
+                java.util.zip.ZipFile(exported).use { zip ->
+                    assertEquals(listOf("00001.gif", "00002.png"), zip.entries().asSequence().map { it.name }.toList())
+                    assertArrayEquals(gif, zip.getInputStream(zip.getEntry("00001.gif")).use { it.readBytes() })
+                    assertArrayEquals(png, zip.getInputStream(zip.getEntry("00002.png")).use { it.readBytes() })
                 }
+                assertEquals(sourceDigest, imageDigest(archive))
+                assertEquals(beforeStaging, staging.list().orEmpty().toSet())
+                assertEquals(beforeExports, exports.list().orEmpty().toSet())
+            }
+            assertEquals(beforePublished + published, publishedRoots())
+            assertEquals(beforeTitles + titles.map { it.id }, app.dao.allMangaIds().toSet())
+            assertEquals(beforeDownloads.associateBy { it.releaseId } + downloadRows,
+                app.dao.observeDownloads().first().associateBy { it.releaseId })
+        } catch (e: Throwable) {
+            failure = e
+            throw e
+        } finally {
+            try {
+                withContext(NonCancellable) {
+                    archive.delete()
+                    exported.delete()
+                    titles.forEach { title ->
+                        app.dao.chapters(title.id).forEach { chapter ->
+                            chapterDirectory(app, chapter.id).deleteRecursively()
+                            app.dao.removeDownload(chapter.id)
+                        }
+                        app.database.openHelper.writableDatabase.apply {
+                            listOf("chapter_index", "chapters", "chapter_feeds", "shelf").forEach {
+                                execSQL("DELETE FROM $it WHERE mangaId = ?", arrayOf(title.id))
+                            }
+                            execSQL("DELETE FROM manga WHERE id = ?", arrayOf(title.id))
+                        }
+                    }
+                    assertFalse(archive.exists())
+                    assertFalse(exported.exists())
+                    assertEquals(beforeTitles, app.dao.allMangaIds().toSet())
+                    assertEquals(beforeDownloads, app.dao.observeDownloads().first())
+                    assertEquals(beforePublished, publishedRoots())
+                    assertEquals(beforeStaging, staging.list().orEmpty().toSet())
+                    assertEquals(beforeExports, exports.list().orEmpty().toSet())
+                }
+            } catch (cleanup: Throwable) {
+                failure?.addSuppressed(cleanup) ?: throw cleanup
             }
         }
     }
