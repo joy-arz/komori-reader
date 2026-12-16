@@ -15,15 +15,7 @@ enum class AuthorSort(val label: String) {
     AUTHOR("Author");
 
     fun sourceSort(source: String): String =
-        when (this) {
-            POPULAR ->
-                when (source) {
-                    "mangadex", "asura", "atsu", "atsuadult" -> "Popularity"
-                    "nhentai" -> "Popular all time"
-                    else -> "Popular"
-                }
-            else -> when (source) { "mangadex", "asura" -> "Latest updates"; "atsu", "atsuadult" -> "Recently added"; else -> "Latest" }
-        }
+        (if (this == POPULAR) AuthorCatalogOrder.POPULAR else AuthorCatalogOrder.NEWEST).sourceSort(source)
 }
 
 /** Round-robin paging keeps a prolific creator from hiding everyone else. */

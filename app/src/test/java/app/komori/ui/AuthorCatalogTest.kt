@@ -110,6 +110,12 @@ class AuthorCatalogTest {
         assertEquals("Popular all time", AuthorSort.POPULAR.sourceSort("nhentai"))
         assertEquals("Popular", AuthorSort.POPULAR.sourceSort("zap"))
         assertEquals("Popular", AuthorSort.POPULAR.sourceSort("imhentai"))
+        for (key in listOf("mangadex", "asura", "nhentai", "zap", "imhentai")) {
+            assertEquals(0, app.komori.data.scheduledAuthorBaselineRevision(key))
+        }
+        for (key in listOf("atsu", "atsuadult")) {
+            assertEquals(1, app.komori.data.scheduledAuthorBaselineRevision(key))
+        }
     }
 
     @Test

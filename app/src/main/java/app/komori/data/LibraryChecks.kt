@@ -118,8 +118,8 @@ class LibraryCheckWorker(context: Context, params: WorkerParameters) : Coroutine
             var attempt: AuthorRequestOrder? = null
             try {
                 val key = sourceKey(creator.id)
-                val result = refreshAuthorCatalog(app.database, access, creator, onRequest = { attempt = it }) {
-                    app.source.browse(key, "", 1, BrowseFilter(sort = if (key == "mangadex") "Latest updates" else "Latest"), creator)
+                val result = refreshScheduledAuthorCatalog(app.database, access, creator, onRequest = { attempt = it }) { filter ->
+                    app.source.browse(key, "", 1, filter, creator)
                 }
                 when (result) {
                     AuthorRefreshResult.FULL -> rotation.attempted(creator.id, true, order = attempt)
@@ -162,15 +162,29 @@ private val authorRequestProcess = UUID.randomUUID().toString()
 private val authorRequestSequence = AtomicLong()
 private val authorBaselineLocks = Array(64) { Mutex() }
 
+internal suspend fun refreshScheduledAuthorCatalog(
+    database: LibraryDatabase,
+    access: DiscoveryAccess,
+    creator: Creator,
+    onRequest: (AuthorRequestOrder) -> Unit = {},
+    browse: suspend (BrowseFilter) -> BrowsePage,
+): AuthorRefreshResult {
+    val key = sourceKey(creator.id)
+    return refreshAuthorCatalog(database, access, creator, onRequest = onRequest,
+        revision = scheduledAuthorBaselineRevision(key)) {
+        browse(BrowseFilter(sort = AuthorCatalogOrder.NEWEST.sourceSort(key)))
+    }
+}
+
 internal suspend fun refreshAuthorCatalog(
     database: LibraryDatabase,
     access: DiscoveryAccess,
     creator: Creator,
     onRequest: (AuthorRequestOrder) -> Unit = {},
+    revision: Int = LEGACY_AUTHOR_BASELINE_REVISION,
     browse: suspend () -> BrowsePage,
 ): AuthorRefreshResult {
     val dao = database.dao()
-    val revision = LEGACY_AUTHOR_BASELINE_REVISION
     fun needsBaseline(snapshot: CreatorSnapshot?) =
         snapshot == null || AuthorBaseline.decode(snapshot.titleIds).revision != revision
     val observed = dao.creatorSnapshot(creator.id)
