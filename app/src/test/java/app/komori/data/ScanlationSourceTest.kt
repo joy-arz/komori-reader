@@ -137,17 +137,20 @@ class ScanlationSourceTest {
             }
         }
     }
-    @Test fun asuraTagsPreferSlugsAndBrowseSendsThem() = runBlocking {
+    @Test fun asuraTagsPreferSlugsAndBrowseSendsThem() = runBlocking<Unit> {
         MockWebServer().use { server ->
             val base = server.url("/").toString().trimEnd('/')
             val source = ScanlationSource("asura", base, MangaDex.client())
-            val props = """{"availableGenres":[1,[[0,{"id":[0,1],"name":[0,"Action"],"slug":[0,"action"]}],[0,{"id":[0,2],"name":[0,"Fantasy"],"slug":[0,"fantasy"]}]]]}"""
-            server.enqueue(MockResponse().setBody("<astro-island component-url='/_astro/BrowseFilters.fixture.js' props='$props'></astro-island>"))
-            assertEquals(listOf("action", "fantasy"), source.tags().map { it.id })
-            server.takeRequest()
-            server.enqueue(MockResponse().setBody("<html><body></body></html>"))
+            server.enqueue(MockResponse().setBody(""))
             source.browse("", 1, BrowseFilter(tags = setOf("action", "fantasy")))
             assertEquals("action,fantasy", server.takeRequest().requestUrl!!.queryParameter("genres"))
+            assertEquals(1, server.requestCount)
+            val props = """{"availableGenres":[1,[[0,{"id":[0,1],"name":[0,"Action"],"slug":[0,"action"]}],[0,{"id":[0,2],"name":[0,"Fantasy"],"slug":[0,"fantasy"]}]]]}"""
+            server.enqueue(MockResponse().setBody("<astro-island component-url='/_astro/BrowseFilters.fixture.js' props='$props'></astro-island>"))
+            val tags = source.tags()
+            assertEquals(listOf("action", "fantasy"), tags.map { it.id })
+            assertEquals(setOf("action"), selectedBrowseTagIds("asura", setOf("1", "action", "Action"), tags))
+            assertNull(server.takeRequest().requestUrl!!.queryParameter("genres"))
         }
     }
     @Test fun asuraMapsLegacyNumericGenresToSlugs() = runBlocking {
@@ -156,11 +159,19 @@ class ScanlationSourceTest {
             val source = ScanlationSource("asura", base, MangaDex.client())
             val props = """{"availableGenres":[1,[[0,{"id":[0,1],"name":[0,"Action"],"slug":[0,"action"]}]]]}"""
             server.enqueue(MockResponse().setBody("<astro-island component-url='/_astro/BrowseFilters.fixture.js' props='$props'></astro-island>"))
-            source.tags()
-            server.takeRequest()
             server.enqueue(MockResponse().setBody("<html><body></body></html>"))
-            source.browse("", 1, BrowseFilter(tags = setOf("1", "Action")))
+            source.browse("", 1, BrowseFilter(tags = setOf("1")))
+            assertNull(server.takeRequest().requestUrl!!.queryParameter("genres"))
             assertEquals("action", server.takeRequest().requestUrl!!.queryParameter("genres"))
+            server.enqueue(MockResponse().setBody("<html><body></body></html>"))
+            source.browse("", 2, BrowseFilter(tags = setOf("1")))
+            val warm = server.takeRequest().requestUrl!!
+            assertEquals("action", warm.queryParameter("genres"))
+            assertEquals("2", warm.queryParameter("page"))
+            // If a broken adapter sends this request instead of rejecting it, fail without hanging.
+            server.enqueue(MockResponse().setBody("<html><body></body></html>"))
+            assertTrue(runCatching { source.browse("", 1, BrowseFilter(tags = setOf("999"))) }.exceptionOrNull() is IllegalArgumentException)
+            assertEquals(3, server.requestCount)
         }
     }
     @Test fun hiveStripsSignedGenreIdsAndSignsThemAgainForBrowse() = runBlocking {

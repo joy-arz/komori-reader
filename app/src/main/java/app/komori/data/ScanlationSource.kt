@@ -1,7 +1,6 @@
 package app.komori.data
 
 import java.io.IOException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -22,6 +21,8 @@ class ScanlationSource(private val key: String, private val base: String, privat
     private val asura = key == "asura"
     private val root = if (asura) "comics" else "series"
     private val tagLock = Mutex()
+    private val asuraSlug = Regex("[a-z0-9][a-z0-9-]*")
+    private val numericGenre = Regex("[0-9]+")
     @Volatile private var tagCache: Pair<Long, TagCatalog>? = null
     private data class TagCatalog(val tags: List<SourceTag>, val aliases: Map<String, String> = emptyMap())
     private suspend fun document(route: String): Document = withContext(Dispatchers.IO) {
@@ -105,7 +106,12 @@ class ScanlationSource(private val key: String, private val base: String, privat
         }
         return BrowsePage(titles, more)
     }
-    suspend fun tags(): List<SourceTag> = catalog().tags
+    suspend fun tags(): List<SourceTag> {
+        val catalog = catalog()
+        return if (asura) catalog.tags.map { tag ->
+            tag.copy(aliases = catalog.aliases.filterValues { it == tag.id }.keys)
+        } else catalog.tags
+    }
 
     private suspend fun catalog(): TagCatalog {
         tagCache?.takeIf { System.nanoTime() - it.first in 0 until 600_000_000_000L }?.let { return it.second }
@@ -129,20 +135,16 @@ class ScanlationSource(private val key: String, private val base: String, privat
         if (values.isEmpty()) return emptyList()
         if (!asura) return values.map { "+${it.trim().removePrefix("+")}" }.distinct()
         // Slugs are already usable; numeric legacy IDs and display names need the catalog.
-        val needsLookup = values.any { value -> !value.matches(Regex("[a-z0-9][a-z0-9-]*")) }
-        val available =
-            if (needsLookup) {
-                try {
-                    catalog()
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    TagCatalog(emptyList())
-                }
-            } else TagCatalog(emptyList())
-        return values.mapNotNull { value ->
-            val match = available.tags.firstOrNull { it.id.equals(value, true) || it.name.equals(value, true) }
-            (match?.id ?: available.aliases[value] ?: value).trim().takeIf { it.isNotBlank() }
+        fun native(value: String) = asuraSlug.matches(value) && !numericGenre.matches(value)
+        val selected = values.map(String::trim)
+        val available = if (selected.any { !native(it) }) catalog() else TagCatalog(emptyList())
+        return selected.map { value ->
+            if (native(value)) value else {
+                val slug = if (numericGenre.matches(value)) available.aliases[value] else
+                    available.tags.firstOrNull { it.id.equals(value, true) || it.name.equals(value, true) }?.id
+                require(slug != null && native(slug)) { "An Asura genre is no longer available. Refresh the source filters." }
+                slug
+            }
         }.distinct()
     }
 

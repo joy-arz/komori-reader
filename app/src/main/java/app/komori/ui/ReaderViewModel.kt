@@ -76,7 +76,10 @@ class ReaderViewModel(
     private var browseContinuation: BrowseContinuation? = null
     val activeSource = MutableStateFlow("")
     val browseFilter = MutableStateFlow(BrowseFilter())
-    val tags = MutableStateFlow<List<SourceTag>>(emptyList())
+    internal data class BrowseTagOptions(val source: String = "", val options: List<SourceTag> = emptyList()) {
+        fun forSource(key: String) = if (key == source) options else emptyList()
+    }
+    internal val tags = MutableStateFlow(BrowseTagOptions())
     private var tagsJob: Job? = null
     private var tagGeneration = 0L
     val tagsLoading = MutableStateFlow(false)
@@ -227,7 +230,7 @@ class ReaderViewModel(
         val results: List<Manga>,
         val nextOffset: Int,
         val more: Boolean,
-        val tags: List<SourceTag>,
+        val tags: BrowseTagOptions,
         val title: Manga?,
         val chapters: List<Release>,
         val languages: List<String>,
@@ -533,7 +536,7 @@ class ReaderViewModel(
                     if (activeSource.value != creatorSource) {
                         browseFilter.value = BrowseFilter()
                         tagsJob?.cancel()
-                        tags.value = emptyList()
+                        tags.value = BrowseTagOptions()
                     }
                     activeSource.value = creatorSource
                 }
@@ -644,7 +647,7 @@ class ReaderViewModel(
         currentTab.value = 1
         activeSource.value = sourceKey(manga.id)
         tagsJob?.cancel()
-        tags.value = emptyList()
+        tags.value = BrowseTagOptions()
         browseFilter.value = when {
             sourceKey(manga.id) in gallerySources -> BrowseFilter(facetPath = tag.id)
             tag.type == "category" -> BrowseFilter(category = tag.id)
@@ -663,7 +666,7 @@ class ReaderViewModel(
     private fun replaceBrowseSource(key: String) {
         activeSource.value = key
         browseFilter.value = BrowseFilter()
-        tags.value = emptyList()
+        tags.value = BrowseTagOptions()
         tagsJob?.cancel()
         search("", null)
     }
@@ -679,7 +682,7 @@ class ReaderViewModel(
         nextOffset = 1
         canLoadMore = false
         browseNeedsReload = true
-        tags.value = emptyList()
+        tags.value = BrowseTagOptions()
         tagsLoading.value = false
         tagsError.value = null
         if (detailJob?.isActive != true) loading.value = false
@@ -733,7 +736,7 @@ class ReaderViewModel(
             try {
                 val result = discovery.request(key) { (pageSource ?: app.source).tags(key) }
                 currentCoroutineContext().ensureActive()
-                if (generation == tagGeneration && activeSource.value == key) tags.value = result
+                if (generation == tagGeneration && activeSource.value == key) tags.value = BrowseTagOptions(key, result)
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
                 if (generation == tagGeneration && activeSource.value == key) tagsError.value = connectionMessage(error)

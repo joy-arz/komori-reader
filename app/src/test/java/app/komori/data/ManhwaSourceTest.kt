@@ -92,6 +92,71 @@ class ManhwaSourceTest {
         }
     }
 
+    @Test fun ccCanonicalizesOnlyValidGenreLinksAndPaginatesEitherSlashVariant() = runBlocking {
+        MockWebServer().use { server ->
+            val base = server.url("/").toString().trimEnd('/')
+            val source = ManhwaSource("manhwa18cc", base, MangaDex.client())
+            val links = """
+                <a href='/webtoon-genre/action/'>Action</a><a href='/webtoon-genre/action'>Action</a>
+                <a href='https://foreign.example/webtoon-genre/foreign/'>Foreign</a>
+                <a href='/webtoon-genre/wrong/nested'>Nested</a><a href='/genre/action/'>Wrong site route</a>
+            """.trimIndent()
+            server.enqueue(MockResponse().setBody(links))
+            assertEquals(listOf(SourceTag("/webtoon-genre/action", "Action")), source.tags())
+            assertEquals("/", server.takeRequest().requestUrl!!.encodedPath)
+            for ((index, id) in listOf("/webtoon-genre/action/", "/webtoon-genre/action").withIndex()) {
+                server.enqueue(MockResponse().setBody(ccCard() + if (index == 0) "<ul id='blog-pager'><li class='next'><a>Next</a></li></ul>" else ""))
+                val page = source.browse("", index + 1, BrowseFilter(tags = setOf(id)))
+                assertEquals("/webtoon/fixture", sourcePath(page.titles.single().id))
+                assertEquals(index == 0, page.hasMore)
+                assertEquals("/webtoon-genre/action/${index + 1}", server.takeRequest().requestUrl!!.encodedPath)
+            }
+            for (invalid in listOf("/webtoon-genre/action/nested/", "https://foreign.example/webtoon-genre/action/",
+                "/genre/action/", "/webtoon-genre/%2e%2e/", "/webtoon-genre/action\\other")) {
+                server.enqueue(MockResponse().setBody(""))
+                val malformed = BrowseFilter(tags = setOf(invalid))
+                assertTrue(invalid, runCatching { source.browse("fixture", 1, malformed) }.exceptionOrNull() is IllegalArgumentException)
+            }
+            assertEquals(3, server.requestCount)
+        }
+    }
+
+    @Test fun comDetailGenreUsesNumericBrowseIdForBothLegacySlashVariants() = runBlocking {
+        MockWebServer().use { server ->
+            val base = server.url("/").toString().trimEnd('/')
+            val source = ManhwaSource("manhwa18", base, MangaDex.client())
+            val catalog = """<span data-genre-id='83'>Sci-Fi</span><a data-genre-id='83' href='/genre/Science-Fiction/'></a>"""
+            val title = Manga(sourceId("manhwa18", "/manga/fixture"), "Fixture", "", "")
+            for (suffix in listOf("/", "")) {
+                val detail = """<div class='series-information'><a href='/genre/Science-Fiction$suffix'>Sci-Fi</a>
+                    <a href='/genre/Science-Fiction/'>Sci-Fi</a></div>"""
+                server.enqueue(MockResponse().setBody(detail))
+                server.enqueue(MockResponse().setBody(catalog))
+                server.enqueue(MockResponse().setBody(comCard()))
+                val cold = ManhwaSource("manhwa18", base, MangaDex.client())
+                val tag = cold.details(title).metadata().single()
+                assertEquals("/genre/Science-Fiction", tag.id)
+                val saved = SavedSearch("fixture", "Sci-Fi", NavigationState(tab = 1, source = "manhwa18",
+                    filter = BrowseFilter(tags = setOf(tag.id, "/genre/Science-Fiction$suffix"))))
+                val restored = savedSearches(savedSearchJson(listOf(saved))).single()
+                assertEquals(saved, restored)
+                val result = source.browse("", 1, restored.navigation.filter)
+                assertEquals(title.id, result.titles.single().id)
+                assertEquals("/manga/fixture", server.takeRequest().requestUrl!!.encodedPath)
+                val lookup = server.takeRequest().requestUrl!!
+                assertEquals("/tim-kiem", lookup.encodedPath)
+                assertNull(lookup.queryParameter("accept_genres"))
+                assertEquals("83", server.takeRequest().requestUrl!!.queryParameter("accept_genres"))
+                assertEquals("83", source.parseDetails(Jsoup.parse(detail, base), title).metadata().single().id)
+                server.enqueue(MockResponse().setBody(catalog))
+                val options = source.tags()
+                assertEquals(listOf("83"), options.map { it.id })
+                assertEquals(setOf("83"), selectedBrowseTagIds("manhwa18", restored.navigation.filter.tags, options))
+                server.takeRequest()
+            }
+        }
+    }
+
     @Test fun cloudflareOriginCertificateFailuresRetryTheWwwHost() = runBlocking {
         MockWebServer().use { server ->
             val client = MangaDex.client().newBuilder()
@@ -150,7 +215,7 @@ class ManhwaSourceTest {
                 }
             }
             val source = ManhwaSource("manhwa18cc", server.url("/").toString().trimEnd('/'), MangaDex.client())
-            val filter = BrowseFilter(tags = setOf("/webtoon-genre/action"))
+            val filter = BrowseFilter(tags = setOf("/webtoon-genre/action/"))
             val page = source.browse("fixture", 1, filter)
             assertEquals(listOf("/webtoon/good"), page.titles.map { sourcePath(it.id) })
             assertEquals(listOf("/webtoon/temporary", "/webtoon/malformed"), page.incompleteMetadata.map { sourcePath(it.id) })

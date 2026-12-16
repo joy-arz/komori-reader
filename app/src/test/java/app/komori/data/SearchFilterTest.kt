@@ -7,6 +7,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SearchFilterTest {
+    @Test fun manhwaGenreFromDetailsSurvivesSavingAndMatchesEitherSlashVariant() = runBlocking {
+        MockWebServer().use { server ->
+            val base = server.url("/").toString().trimEnd('/')
+            val source = ManhwaSource("manhwa18cc", base, MangaDex.client())
+            val title = Manga(sourceId("manhwa18cc", "/webtoon/fixture"), "Fixture", "", "")
+            val historicalId = "/webtoon-genre/action/"
+            val details = """<div class='genres-content'><a href='$historicalId'>Action</a><a href='https://foreign.example/webtoon-genre/action/'>Foreign</a></div>"""
+            server.enqueue(MockResponse().setBody(details))
+            val tag = source.details(title).metadata().single()
+            assertEquals("Action", tag.name)
+            assertEquals("/webtoon/fixture", server.takeRequest().requestUrl!!.encodedPath)
+
+            for (id in listOf(tag.id, historicalId)) {
+                val search = SavedSearch("fixture", "Action", NavigationState(tab = 1, source = "manhwa18cc",
+                    query = "fixture", filter = BrowseFilter(tags = setOf(id))))
+                val restored = savedSearches(savedSearchJson(listOf(search))).single()
+                assertEquals(search, restored)
+                server.enqueue(MockResponse().setBody("<div class='page-item'><h3><a href='/webtoon/fixture'>Fixture</a></h3></div>"))
+                server.enqueue(MockResponse().setBody(details.replace("/action/", "/action")))
+                val result = source.browse(restored.navigation.query, 1, restored.navigation.filter)
+                assertEquals(title.id, result.titles.singleOrNull()?.id)
+                assertTrue(result.incompleteMetadata.isEmpty())
+                val request = server.takeRequest().requestUrl!!
+                assertEquals("/search", request.encodedPath)
+                assertEquals("fixture", request.queryParameter("q"))
+                assertEquals("/webtoon/fixture", server.takeRequest().requestUrl!!.encodedPath)
+            }
+        }
+    }
+
     @Test fun mangaDexFiltersReachTheApiAndSurviveSavedSearches() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"data":[]}"""))
