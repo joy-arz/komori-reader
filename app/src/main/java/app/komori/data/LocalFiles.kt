@@ -7,9 +7,14 @@ import android.os.CancellationSignal
 import android.os.DeadObjectException
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import androidx.room.withTransaction
 import app.komori.KomoriApp
 import java.io.File
+import java.io.FileDescriptor
 import java.io.FileNotFoundException
 import java.io.InputStream
 import java.io.IOException
@@ -23,6 +28,7 @@ import java.util.zip.CheckedInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -51,14 +57,17 @@ fun naturalFileKey(name: String): String = Regex("\\d+").replace(name.lowercase(
 
 private suspend fun copyLocalBytes(
     input: InputStream, output: OutputStream, limit: Long, digest: MessageDigest? = null,
+    beforeRead: ((Long) -> Unit)? = null,
     beforeWrite: (() -> Unit)? = null,
 ): Long {
     val buffer = ByteArray(32 * 1024)
     var total = 0L
     while (true) {
         currentCoroutineContext().ensureActive()
+        beforeRead?.invoke(total)
         val count = input.read(buffer)
         if (count < 0) break
+        if (count == 0 && beforeRead != null) throw IOException("The CBZ provider stream made no progress.")
         total += count
         if (total > limit) throw ContentFailure("Local file exceeds its import/export size limit.")
         beforeWrite?.invoke()
@@ -76,6 +85,37 @@ internal class LimitedArchive(private val input: InputStream) : InputStream() {
     override fun close() = input.close()
 }
 
+private fun archiveReadWait(fd: FileDescriptor, declaredLength: Long, owner: CoroutineContext): ((Long) -> Unit)? {
+    try {
+        val mode = Os.fstat(fd).st_mode
+        if (!OsConstants.S_ISFIFO(mode) && !OsConstants.S_ISSOCK(mode)) return null
+    } catch (e: ErrnoException) {
+        throw IOException("Could not prepare the CBZ provider stream.", e)
+    }
+    val poll = arrayOf(StructPollfd().apply {
+        this.fd = fd
+        events = OsConstants.POLLIN.toShort()
+    })
+    return { consumed ->
+        // Only this import reads its end of the pipe. Wait for data or EOF
+        // before reading; API 26 may not wake a blocked reader on cross-thread close.
+        // A length-delimited asset can return EOF even while the writer is open.
+        if (declaredLength < 0 || consumed < declaredLength) {
+            try {
+                do {
+                    owner.ensureActive()
+                } while (Os.poll(poll, 100) == 0)
+                owner.ensureActive()
+                if (poll[0].revents.toInt() and OsConstants.POLLNVAL != 0)
+                    throw IOException("The CBZ provider descriptor closed unexpectedly.")
+            } catch (e: ErrnoException) {
+                owner.ensureActive()
+                throw IOException("Could not read the CBZ provider stream.", e)
+            }
+        }
+    }
+}
+
 private suspend fun copyArchive(app: KomoriApp, uri: Uri, archive: File, checkSpace: () -> Unit) =
     coroutineScope {
         val owner = currentCoroutineContext()
@@ -83,6 +123,7 @@ private suspend fun copyArchive(app: KomoriApp, uri: Uri, archive: File, checkSp
         val resolver = app.contentResolver
         val active = AtomicReference<InputStream?>()
         var provider: ContentProviderClient? = null
+        var beforeRead: ((Long) -> Unit)? = null
         fun closeSource() { active.getAndSet(null)?.close() }
         val closer = launch(start = CoroutineStart.UNDISPATCHED) {
             try { awaitCancellation() } finally {
@@ -114,6 +155,7 @@ private suspend fun copyArchive(app: KomoriApp, uri: Uri, archive: File, checkSp
                 } else null
                 (direct ?: resolver.openAssetFileDescriptor(uri, "r", opening))?.let { descriptor ->
                     try {
+                        beforeRead = archiveReadWait(descriptor.fileDescriptor, descriptor.declaredLength, owner)
                         descriptor.createInputStream()
                     } catch (e: Exception) {
                         runCatching { descriptor.close() }
@@ -122,10 +164,15 @@ private suspend fun copyArchive(app: KomoriApp, uri: Uri, archive: File, checkSp
                 }
             } else resolver.openInputStream(uri)
             val source = LimitedArchive(input ?: throw ContentFailure("Could not open the chosen CBZ."))
-            active.set(source)
-            owner.ensureActive()
-            storageOperation { archive.outputStream() }.use { target ->
-                copyLocalBytes(source, target, ARCHIVE_LIMIT, beforeWrite = checkSpace)
+            // Polling streams stay owned by the reader: do not close their fd under poll.
+            if (beforeRead == null) active.set(source)
+            try {
+                owner.ensureActive()
+                storageOperation { archive.outputStream() }.use { target ->
+                    copyLocalBytes(source, target, ARCHIVE_LIMIT, beforeRead = beforeRead, beforeWrite = checkSpace)
+                }
+            } finally {
+                if (beforeRead != null) source.close()
             }
         } catch (e: Exception) {
             owner.ensureActive()
