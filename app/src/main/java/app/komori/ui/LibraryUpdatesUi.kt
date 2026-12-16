@@ -51,9 +51,8 @@ internal fun LibraryCheckChoices(selectedHours: Int, change: (Int) -> Unit) {
 @Composable
 internal fun LibraryUpdatesScreen(vm: ReaderViewModel, close: () -> Unit) {
     val updates by vm.libraryUpdates.collectAsStateWithLifecycle()
-    val manga by vm.library.collectAsStateWithLifecycle()
-    val books = remember(manga) { manga.associateBy { it.id } }
-    val groups = remember(updates) { updates.groupBy { it.mangaId }.entries.sortedByDescending { entry -> entry.value.maxOf { it.detectedAt } } }
+    // The query orders newest first, so insertion order of each group is also its display order.
+    val groups = remember(updates) { updates.groupBy { it.update.mangaId }.entries.toList() }
     BackHandler(onBack = close)
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -65,14 +64,16 @@ internal fun LibraryUpdatesScreen(vm: ReaderViewModel, close: () -> Unit) {
         LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(groups, key = { it.key }) { group ->
                 var expanded by remember(group.key) { mutableStateOf(false) }
+                val title = group.value.first().mangaTitle
                 OutlinedCard(Modifier.fillMaxWidth()) {
-                    ListItem(headlineContent = { Text(books[group.key]?.title ?: "Unavailable title") },
-                        supportingContent = { Text("${group.value.count { !it.seen }} unseen · ${group.value.size} updates") },
+                    ListItem(headlineContent = { Text(title?.takeUnless { it.isBlank() } ?: "Unavailable title") },
+                        supportingContent = { Text("${group.value.count { !it.update.seen }} unseen · ${group.value.size} updates") },
                         trailingContent = { TextButton(onClick = { vm.markUpdatesSeen(group.key) }) { Text("Seen") } })
-                    (if (expanded) group.value else group.value.take(5)).forEach { update ->
+                    (if (expanded) group.value else group.value.take(5)).forEach { row ->
+                        val update = row.update
                         ListItem(headlineContent = { Text(update.label) },
                             supportingContent = { Text(java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(update.detectedAt))) },
-                            modifier = Modifier.clickable { vm.openLibraryUpdate(update) })
+                            modifier = if (title != null) Modifier.clickable { vm.openLibraryUpdate(update) } else Modifier)
                     }
                     if (group.value.size > 5) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Show less" else "Show all ${group.value.size}") }
                 }

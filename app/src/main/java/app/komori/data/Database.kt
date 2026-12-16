@@ -248,6 +248,12 @@ interface LibraryDao {
             }.groupBy { it.mangaId }.map { (id, counts) -> LibraryCount(id, counts.sumOf { it.total }, counts.sumOf { it.unread }) }
         }
     @Query("SELECT * FROM library_updates ORDER BY detectedAt DESC, mangaId, releaseId") fun observeLibraryUpdates(): Flow<List<LibraryUpdate>>
+    @Query("""
+        SELECT library_updates.*, manga.title AS mangaTitle
+        FROM library_updates LEFT JOIN manga ON manga.id = library_updates.mangaId
+        ORDER BY library_updates.detectedAt DESC, library_updates.mangaId, library_updates.releaseId
+    """)
+    fun observeNamedLibraryUpdates(): Flow<List<NamedLibraryUpdate>>
     @Upsert suspend fun putLibraryUpdates(rows: List<LibraryUpdate>)
     @Query("UPDATE library_updates SET seen = 1 WHERE mangaId = :id") suspend fun markUpdatesSeen(id: String)
     @Query("UPDATE library_updates SET seen = 1") suspend fun markAllUpdatesSeen()

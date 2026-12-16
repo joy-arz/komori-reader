@@ -1,6 +1,7 @@
 package app.komori.data
 
 import androidx.room.ColumnInfo
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -20,6 +21,8 @@ data class LibraryCount(val mangaId: String, val total: Int, val unread: Int)
 
 @Entity(tableName = "library_updates", primaryKeys = ["mangaId", "releaseId"], indices = [Index("detectedAt")])
 data class LibraryUpdate(val mangaId: String, val releaseId: String, val label: String, val detectedAt: Long, val kind: String = "chapter", val seen: Boolean = false)
+
+data class NamedLibraryUpdate(@Embedded val update: LibraryUpdate, val mangaTitle: String?)
 
 @Entity(tableName = "creator_snapshots")
 data class CreatorSnapshot(@PrimaryKey val id: String, val titleIds: String, val checkedAt: Long)
