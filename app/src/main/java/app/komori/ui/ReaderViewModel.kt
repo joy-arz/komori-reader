@@ -2023,17 +2023,17 @@ class ReaderViewModel(
         readerError.value = connectionMessage(error)
     }
 
-    private fun fileTask(exporting: Boolean = false, block: suspend () -> Unit) {
-        if (localFileJob?.isActive == true) { notice.value = "A file operation is already running."; return }
+    private fun fileTask(cancelMessage: () -> String = { "Import stopped." }, block: suspend () -> Unit) {
+        if (localFileJob?.isCompleted == false) { notice.value = "A file operation is already running."; return }
         localFileJob = viewModelScope.launch {
             localFileStatus.value = "Preparing files…"
             try { block(); notice.value = "File operation completed" }
             catch (e: CancellationException) {
-                notice.value = if (exporting) "File operation stopped. An export destination may be incomplete." else "Import stopped."
+                notice.value = cancelMessage()
                 throw e
             }
             catch (e: Exception) {
-                error.value = connectionMessage(e) + if (exporting) " An export destination may be incomplete." else ""
+                error.value = connectionMessage(e)
             }
             finally { localFileStatus.value = null }
         }
@@ -2043,9 +2043,51 @@ class ReaderViewModel(
         else LocalFiles.importArchive(app, uri) { localFileStatus.value = it }
         currentTab.value = 0
     }
-    fun exportComic(download: Download, uri: android.net.Uri? = null) = fileTask(exporting = true) {
-        val tree = app.settings.flow.first().exportFolder.takeIf { it.isNotEmpty() }?.let(android.net.Uri::parse)
-        LocalFiles.export(app, download, uri, tree) { localFileStatus.value = it }
+    internal val exportPicker = ExportPickerState(savedState)
+
+    internal fun beginComicExport(download: Download, usePreferredFolder: Boolean) {
+        when {
+            localFileJob?.isCompleted == false -> notice.value = "A file operation is already running."
+            exportPicker.pending.value != null -> notice.value = "Finish choosing the current export destination first."
+            usePreferredFolder -> exportComic(download.releaseId, null)
+            !exportPicker.begin(download.releaseId, LocalFiles.exportName(download)) ->
+                notice.value = "Finish choosing the current export destination first."
+        }
+    }
+
+    internal fun completeComicExport(token: String, uri: android.net.Uri?) {
+        val releaseId = exportPicker.consume(token) ?: return
+        when {
+            uri == null -> notice.value = "CBZ export cancelled."
+            releaseId.isBlank() -> notice.value = "The export request was lost. Choose Export CBZ again. The selected document was not changed."
+            localFileJob?.isCompleted == false ->
+                notice.value = "Another file operation is running. The selected document was not changed; retry the export."
+            else -> exportComic(releaseId, uri)
+        }
+    }
+
+    internal fun comicExportPickerUnavailable(token: String) {
+        if (exportPicker.consume(token) != null) notice.value = "No document picker is available. Choose an export folder or retry."
+    }
+
+    private fun exportComic(releaseId: String, uri: android.net.Uri?) {
+        var destinationAccessed = false
+        fileTask(cancelMessage = {
+            if (destinationAccessed) "Export stopped. The export destination may be incomplete."
+            else "Export stopped before writing to the destination."
+        }) {
+            val download = dao.download(releaseId)
+                ?: throw ContentFailure("This download no longer exists. The selected document was not changed.")
+            if (download.state != "Complete" || download.total <= 0)
+                throw ContentFailure("This chapter is no longer complete. The selected document was not changed.")
+            val tree = if (uri == null) {
+                app.settings.flow.first().exportFolder.takeIf { it.isNotEmpty() }?.let(android.net.Uri::parse)
+                    ?: throw ContentFailure("The preferred export folder is no longer selected. Retry the export.")
+            } else null
+            LocalFiles.export(app, download, uri, tree, onDestinationAccess = { destinationAccessed = true }) {
+                localFileStatus.value = it
+            }
+        }
     }
     fun exportFolder(uri: android.net.Uri?) = task { app.settings.exportFolder(uri?.toString().orEmpty()) }
     fun cancelFileOperation() { localFileJob?.cancel() }

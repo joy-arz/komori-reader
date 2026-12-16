@@ -77,6 +77,7 @@ import org.json.JSONArray
 
 @Composable
 fun KomoriScreen(vm: ReaderViewModel) {
+    val exportComic = rememberComicExporter(vm)
     val settings by vm.settings.collectAsStateWithLifecycle()
     val selected by vm.selected.collectAsStateWithLifecycle()
     val activeSource by vm.activeSource.collectAsStateWithLifecycle()
@@ -216,7 +217,7 @@ fun KomoriScreen(vm: ReaderViewModel) {
                                     0 -> Library(vm, { vm.currentTab.value = 1 })
                                     1 -> Discover(vm)
                                     2 -> Authors(vm)
-                                    3 -> Downloads(vm)
+                                    3 -> Downloads(vm, exportComic)
                                     4 -> SettingsScreen(vm, settings)
                                 }
                         }

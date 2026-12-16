@@ -35,7 +35,7 @@ import app.komori.domain.DownloadDeleteIntent
 import app.komori.domain.DownloadPolicy
 
 @Composable
-internal fun Downloads(vm: ReaderViewModel) {
+internal fun Downloads(vm: ReaderViewModel, exportComic: (Download) -> Unit = rememberComicExporter(vm)) {
     val transfers by vm.downloadTransfers.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val downloads by vm.downloads.collectAsStateWithLifecycle()
@@ -64,7 +64,6 @@ internal fun Downloads(vm: ReaderViewModel) {
         }
     val stoppedCount = downloads.count { DownloadPolicy.canDelete(it.state, DownloadDeleteIntent.StoppedOnly) }
     val unfinishedCount = downloads.count { DownloadPolicy.canDelete(it.state, DownloadDeleteIntent.Unfinished) }
-    val exportComic = rememberComicExporter(vm)
     var queueMenu by remember { mutableStateOf(false) }
     var clearDialog by remember { mutableStateOf(false) }
     var backgroundDialog by remember { mutableStateOf(false) }

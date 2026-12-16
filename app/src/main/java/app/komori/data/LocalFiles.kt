@@ -386,7 +386,11 @@ object LocalFiles {
         }
     }
 
-    suspend fun export(app: KomoriApp, download: Download, uri: Uri?, tree: Uri?, progress: (String) -> Unit) = withContext(Dispatchers.IO) {
+    suspend fun export(
+        app: KomoriApp, download: Download, uri: Uri?, tree: Uri?,
+        onDestinationAccess: () -> Unit = {},
+        progress: (String) -> Unit,
+    ) = withContext(Dispatchers.IO) {
         ChapterFiles.locked(download.releaseId) {
             val current = app.dao.download(download.releaseId) ?: throw ContentFailure("This download no longer exists.")
             if (current.state != "Complete" || current.total <= 0) throw ContentFailure("Complete this chapter before exporting it.")
@@ -418,14 +422,32 @@ object LocalFiles {
                         progress("Exporting ${index + 1} / ${current.total} pages")
                     }
                 }
+                currentCoroutineContext().ensureActive()
                 val destination = uri ?: tree?.let { folder ->
-                    DocumentsContract.createDocument(app.contentResolver, DocumentsContract.buildDocumentUriUsingTree(folder, DocumentsContract.getTreeDocumentId(folder)),
-                        "application/vnd.comicbook+zip", exportName(download))
+                    onDestinationAccess()
+                    try {
+                        DocumentsContract.createDocument(app.contentResolver, DocumentsContract.buildDocumentUriUsingTree(folder, DocumentsContract.getTreeDocumentId(folder)),
+                            "application/vnd.comicbook+zip", exportName(current))
+                    } catch (e: SecurityException) {
+                        throw ContentFailure("The export folder is no longer accessible. Choose it again and retry.", e)
+                    } ?: throw ContentFailure("Could not create the CBZ in the preferred folder. Choose it again and retry.")
                 } ?: throw ContentFailure("Choose an export document or folder.")
                 var copied = false
                 try {
-                    val output = app.contentResolver.openOutputStream(destination, "wt") ?: throw StorageFailure("Could not open the export destination.")
-                    output.use { target -> archive.inputStream().use { copyLocalBytes(it, target, ARCHIVE_LIMIT) } }
+                    currentCoroutineContext().ensureActive()
+                    onDestinationAccess()
+                    val output = try {
+                        app.contentResolver.openOutputStream(destination, "wt")
+                    } catch (e: SecurityException) {
+                        throw StorageFailure("The export destination is not accessible. Choose a new destination and retry.", e)
+                    } catch (e: FileNotFoundException) {
+                        throw StorageFailure("Could not open the export destination. Choose a new destination and retry.", e)
+                    } ?: throw StorageFailure("Could not open the export destination. Choose a new destination and retry.")
+                    try {
+                        output.use { target -> archive.inputStream().use { copyLocalBytes(it, target, ARCHIVE_LIMIT) } }
+                    } catch (e: IOException) {
+                        throw StorageFailure("Could not finish writing the CBZ. The export destination may be incomplete.", e)
+                    }
                     currentCoroutineContext().ensureActive()
                     copied = true
                 } finally {
