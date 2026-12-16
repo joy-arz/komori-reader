@@ -21,11 +21,11 @@ data class NavigationState(
     val readerCompleteOnly: Boolean = false,
 ) {
     fun encode(): String = JSONObject()
-        .put("tab", tab.coerceIn(0, COMPRESS_TAB)).put("source", source.take(64)).put("query", query.take(512))
+        .put("tab", tab.coerceIn(0, COMPRESS_TAB)).put("source", source.take(64)).put("query", query.take(MAX_QUERY))
         .put("title", title.take(2048)).put("reader", reader.take(2048)).put("page", page.coerceAtLeast(0))
         .put("sort", filter.sort.take(128)).put("searchType", filter.searchType.take(32))
         .put("facet", filter.facetPath.take(2048)).put("language", filter.language.take(64))
-        .put("category", filter.category.take(128)).put("tags", JSONArray(filter.tags.take(20)))
+        .put("category", filter.category.take(128)).put("tags", JSONArray(filter.tags.take(MAX_TAGS)))
         .put("status", filter.status.take(32)).put("ratings", JSONArray(filter.ratings.sorted()))
         .apply {
             if (reader.isNotEmpty()) {
@@ -41,6 +41,8 @@ data class NavigationState(
     companion object {
         // Persisted tab IDs: append new destinations rather than renumbering existing ones.
         internal const val COMPRESS_TAB = 5
+        internal const val MAX_QUERY = 512
+        internal const val MAX_TAGS = 20
 
         fun decode(text: String?): NavigationState? {
             if (text == null || text.length > 32768) return null
@@ -49,7 +51,7 @@ data class NavigationState(
                 val creator = o.optJSONObject("creator")?.let { Creator(it.getString("id"), it.getString("name"), it.getString("role")) }
                 val tags = o.optJSONArray("tags") ?: JSONArray()
                 NavigationState(o.optInt("tab").coerceIn(0, COMPRESS_TAB), o.optString("source"), o.optString("query"),
-                    BrowseFilter(o.optString("sort"), (0 until minOf(tags.length(), 20)).map { tags.getString(it) }.toSet(),
+                    BrowseFilter(o.optString("sort"), (0 until minOf(tags.length(), MAX_TAGS)).map { tags.getString(it) }.toSet(),
                         o.optString("searchType", "Title"), o.optString("facet"), o.optString("language"), o.optString("category"), o.optString("status"),
                         o.optJSONArray("ratings")?.let { r -> (0 until minOf(r.length(), 4)).map { r.getString(it) }.toSet() } ?: setOf("safe", "suggestive")),
                     o.optString("title"), o.optString("reader"), o.optInt("page").coerceAtLeast(0), creator,

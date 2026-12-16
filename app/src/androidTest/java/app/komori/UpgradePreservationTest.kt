@@ -77,9 +77,9 @@ class UpgradePreservationTest {
             app.settings.set("continuousChapters", false)
             app.settings.libraryView("library:$CATEGORY", default = true)
             app.settings.libraryView("collection:Downloaded")
-            app.settings.saveSearch(search)
             app.settings.enableSource("hive", false)
             app.settings.enableSource("mangadex", true)
+            app.settings.saveSearch(search)
             app.settings.sources("mangadex,weeb,asura,demonic,atsu")
 
             // Drive the actual 0.8.25 worker's storage path, replacing only its HTTP transport.

@@ -9,14 +9,46 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.komori.data.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @Composable
-internal fun SaveSearchDialog(vm: ReaderViewModel, dismiss: () -> Unit) {
-    var name by remember { mutableStateOf(vm.searchQuery.value.take(100)) }
-    AlertDialog(onDismissRequest = dismiss, title = { Text("Save search") }, text = {
-        OutlinedTextField(name, { name = it.take(100) }, label = { Text("Search name") }, singleLine = true)
-    }, confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { vm.saveCurrentSearch(name); dismiss() }) { Text("Save") } },
-        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } })
+internal fun SaveSearchDialog(vm: ReaderViewModel, snapshot: NavigationState, dismiss: () -> Unit) {
+    var name by remember(snapshot) { mutableStateOf(searchNamePrefix(snapshot.query)) }
+    var saving by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(onDismissRequest = { if (!saving) dismiss() }, title = { Text("Save search") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(name, { name = searchNamePrefix(it); failure = null }, label = { Text("Search name") },
+                singleLine = true, enabled = !saving)
+            failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+    }, confirmButton = {
+        TextButton(enabled = !saving && name.isNotBlank(), onClick = {
+            saving = true
+            failure = null
+            scope.launch {
+                try {
+                    vm.saveSearch(name, snapshot)
+                    dismiss()
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    failure = connectionMessage(error)
+                } finally {
+                    saving = false
+                }
+            }
+        }) { Text("Save") }
+    }, dismissButton = { TextButton(onClick = dismiss, enabled = !saving) { Text("Cancel") } })
+}
+
+internal fun searchNamePrefix(value: String): String {
+    val limit = 100
+    if (value.length <= limit) return value
+    val splitsPair = value[limit - 1].isHighSurrogate() && value[limit].isLowSurrogate()
+    return value.take(if (splitsPair) limit - 1 else limit)
 }
 
 @Composable

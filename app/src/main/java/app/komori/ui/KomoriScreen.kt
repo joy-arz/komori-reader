@@ -387,9 +387,9 @@ internal fun Discover(vm: ReaderViewModel) {
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var draftSearchType by rememberSaveable(activeSource) { mutableStateOf(filter.searchType) }
     var sourceMenu by remember { mutableStateOf(false) }
-    var saveSearch by remember { mutableStateOf(false) }
+    var searchToSave by remember { mutableStateOf<NavigationState?>(null) }
     var showSavedSearches by remember { mutableStateOf(false) }
-    if (saveSearch) SaveSearchDialog(vm) { saveSearch = false }
+    searchToSave?.let { SaveSearchDialog(vm, it) { searchToSave = null } }
     if (showSavedSearches) SavedSearchDialog(vm) { showSavedSearches = false }
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -437,7 +437,9 @@ internal fun Discover(vm: ReaderViewModel) {
     BackHandler(searchExpanded) { closeSearch() }
     LaunchedEffect(searchExpanded) { if (searchExpanded) focusRequester.requestFocus() }
     LaunchedEffect(activeSource) { closeSearch() }
-    if (showFilters) SourceFilters(vm, activeSource, filter, tags.forSource(activeSource)) { showFilters = false }
+    if (showFilters) key(activeSource) {
+        SourceFilters(vm, activeSource, filter, tags.forSource(activeSource)) { showFilters = false }
+    }
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = ShelfSpacing.Gutter),
@@ -529,7 +531,10 @@ internal fun Discover(vm: ReaderViewModel) {
                     RoundControl(KomoriIcons.More, "Source options", { sourceMenu = true })
                     DropdownMenu(sourceMenu, { sourceMenu = false }) {
                         VerifySourceButton(vm, activeSource)
-                        DropdownMenuItem(text = { Text("Save this search") }, onClick = { sourceMenu = false; saveSearch = true })
+                        DropdownMenuItem(text = { Text("Save this search") }, onClick = {
+                            sourceMenu = false
+                            searchToSave = vm.currentSearchSnapshot()
+                        })
                         DropdownMenuItem(text = { Text("Saved searches") }, onClick = { sourceMenu = false; showSavedSearches = true })
                         DropdownMenuItem(
                             text = { Text("Reset search") },
