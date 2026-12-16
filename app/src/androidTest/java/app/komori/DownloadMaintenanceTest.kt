@@ -5,6 +5,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.komori.data.*
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -173,6 +178,35 @@ class DownloadMaintenanceTest {
             LocalFiles.export(app, row, uri, null) {}
             java.util.zip.ZipFile(destination).use { assertEquals(1, it.size()) }
             assertFalse(File(chapterDirectory(app, id), "0.img.sha256").exists())
+        } finally {
+            destination.delete()
+            chapterStorageRoot(app, id).deleteRecursively()
+            app.dao.removeDownload(id)
+        }
+    }
+
+    @Test fun cancellingAfterTheLastStagedPageDoesNotTouchTheDestination() = runBlocking<Unit> {
+        val id = "export-stop-${UUID.randomUUID()}"
+        val destination = File(app.cacheDir, "$id.cbz").apply { writeText("keep this document") }
+        val exports = File(app.cacheDir, "exports")
+        val before = exports.list().orEmpty().toSet()
+        try {
+            image(id, 0)
+            val row = Download(id, id, "Stopped export fixture", 1, 1, "Complete")
+            app.dao.putDownload(row)
+            val destinationAccessed = AtomicBoolean()
+            val exported = launch {
+                val owner = currentCoroutineContext().job
+                LocalFiles.export(app, row, android.net.Uri.fromFile(destination), null,
+                    onDestinationAccess = { destinationAccessed.set(true) }) {
+                    owner.cancel()
+                }
+            }
+            exported.join()
+            assertTrue(exported.isCancelled)
+            assertFalse("A cancelled export accessed the selected document", destinationAccessed.get())
+            assertEquals("keep this document", destination.readText())
+            assertEquals(before, exports.list().orEmpty().toSet())
         } finally {
             destination.delete()
             chapterStorageRoot(app, id).deleteRecursively()

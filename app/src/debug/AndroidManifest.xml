@@ -2,6 +2,7 @@
     <permission android:name="app.komori.debug.permission.BACKUP_COEXISTENCE_FIXTURE" android:protectionLevel="signature" />
     <uses-permission android:name="app.komori.debug.permission.BACKUP_COEXISTENCE_FIXTURE" />
     <application android:networkSecurityConfig="@xml/fixture_network_security">
+        <activity android:name="app.komori.ExportPickerTestActivity" android:exported="false" />
         <provider android:name="app.komori.DownloadFixtureProvider" android:authorities="${applicationId}.download-fixtures" android:exported="true" android:permission="android.permission.DUMP" />
         <provider android:name="app.komori.BackupTestProvider" android:authorities="${applicationId}.backup-fixtures" android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
             <intent-filter>

@@ -1,7 +1,9 @@
 package app.komori.ui
 
 import android.content.Intent
+import android.content.ActivityNotFoundException
 import android.net.Uri
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -12,7 +14,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.komori.data.Download
-import app.komori.data.LocalFiles
 import app.komori.data.Settings
 
 @Composable
@@ -51,13 +52,26 @@ internal fun LocalFilesSettings(vm: ReaderViewModel, settings: Settings) {
 @Composable
 internal fun rememberComicExporter(vm: ReaderViewModel): (Download) -> Unit {
     val settings by vm.settings.collectAsStateWithLifecycle()
-    var pending by remember { mutableStateOf<Download?>(null) }
-    val document = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.comicbook+zip")) { uri ->
-        pending?.let { if (uri != null) vm.exportComic(it, uri) }
-        pending = null
+    val pending by vm.exportPicker.pending.collectAsState()
+    val token = ExportPickerState.token(pending)
+    val registry = LocalActivityResultRegistryOwner.current?.activityResultRegistry
+    DisposableEffect(registry, vm, token) {
+        val launcher = if (token != null) registry?.register(
+            "komori:cbz-export:$token", ActivityResultContracts.CreateDocument("application/vnd.comicbook+zip"),
+        ) { uri -> vm.completeComicExport(token, uri) } else null
+        if (token != null) {
+            if (launcher == null) vm.comicExportPickerUnavailable(token)
+            else vm.exportPicker.takeLaunch(token)?.let { name ->
+                try {
+                    launcher.launch(name)
+                } catch (_: ActivityNotFoundException) {
+                    vm.comicExportPickerUnavailable(token)
+                } catch (_: SecurityException) {
+                    vm.comicExportPickerUnavailable(token)
+                }
+            }
+        }
+        onDispose { launcher?.unregister() }
     }
-    return { download ->
-        if (settings.exportFolder.isNotEmpty()) vm.exportComic(download)
-        else { pending = download; document.launch(LocalFiles.exportName(download)) }
-    }
+    return { download -> vm.beginComicExport(download, usePreferredFolder = settings.exportFolder.isNotEmpty()) }
 }
