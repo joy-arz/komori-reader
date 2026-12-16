@@ -106,7 +106,17 @@ data class BrowseFilter(
     val ratings: Set<String> = setOf("safe", "suggestive"),
 )
 
-data class SourceTag(val id: String, val name: String, val type: String = "tag")
+data class SourceTag(val id: String, val name: String, val type: String = "tag", val aliases: Set<String> = emptySet())
+
+internal fun selectedBrowseTagIds(source: String, selected: Set<String>, options: List<SourceTag>): Set<String> =
+    selected.mapTo(linkedSetOf()) { value ->
+        val normalized = if (source in manhwaSources) value.removeSuffix("/") else value
+        options.firstOrNull { it.id == normalized }?.id
+            ?: options.singleOrNull {
+                normalized in it.aliases || source in setOf("asura", "demonic") && it.name.equals(value, true)
+            }?.id
+            ?: value
+    }
 
 val gallerySources = setOf("zap", "imhentai", "nhentai")
 

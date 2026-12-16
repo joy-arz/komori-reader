@@ -437,7 +437,7 @@ internal fun Discover(vm: ReaderViewModel) {
     BackHandler(searchExpanded) { closeSearch() }
     LaunchedEffect(searchExpanded) { if (searchExpanded) focusRequester.requestFocus() }
     LaunchedEffect(activeSource) { closeSearch() }
-    if (showFilters) SourceFilters(vm, activeSource, filter, tags) { showFilters = false }
+    if (showFilters) SourceFilters(vm, activeSource, filter, tags.forSource(activeSource)) { showFilters = false }
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = ShelfSpacing.Gutter),
@@ -940,13 +940,9 @@ internal fun SourceFilters(
     var sort by remember { mutableStateOf(filter.sort.takeIf { it in sorts } ?: sorts.firstOrNull().orEmpty()) }
     var language by remember { mutableStateOf(filter.language) }
     var category by remember { mutableStateOf(filter.category) }
-    var chosen by remember { mutableStateOf(filter.tags) }
+    var draftTags by remember(source, filter.tags) { mutableStateOf(filter.tags) }
+    val chosen = remember(source, draftTags, tags) { selectedBrowseTagIds(source, draftTags, tags) }
     var tagQuery by remember { mutableStateOf("") }
-    LaunchedEffect(tags) {
-        if (source == "demonic") chosen = chosen.map { value ->
-            tags.firstOrNull { it.id == value || it.name.equals(value, true) }?.id ?: value
-        }.toSet()
-    }
     var status by remember { mutableStateOf(filter.status) }
     var ratings by remember { mutableStateOf(filter.ratings) }
     val initialFocus = remember { FocusRequester() }
@@ -1003,17 +999,17 @@ internal fun SourceFilters(
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             chosen.forEach { id ->
                                 val name = tags.find { it.id == id }?.name ?: id
-                                InputChip(selected = true, onClick = { chosen = chosen - id }, label = { Text(name) },
+                                InputChip(selected = true, onClick = { draftTags = chosen - id }, label = { Text(name) },
                                     trailingIcon = { Icon(KomoriIcons.Close, "Remove $name", Modifier.size(16.dp)) })
                             }
                         }
-                        TextButton(onClick = { chosen = emptySet() }) { Text("Clear genres") }
+                        TextButton(onClick = { draftTags = emptySet() }) { Text("Clear genres") }
                     }
                     OutlinedTextField(tagQuery, { tagQuery = it }, label = { Text("Find a genre or tag") }, singleLine = true)
                     LazyColumn(Modifier.heightIn(max = 220.dp)) {
                         items(tags.filter { it.name.contains(tagQuery, true) }, key = { it.id }) { tag ->
                             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable {
-                                chosen = if (tag.id in chosen) chosen - tag.id else chosen + tag.id
+                                draftTags = if (tag.id in chosen) chosen - tag.id else chosen + tag.id
                             }, verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(tag.id in chosen, null)
                                 Text(tag.name)

@@ -48,6 +48,18 @@ class ManhwaSource(private val key: String, private val base: String, private va
     private val com = key == "manhwa18"
     private val titlePath = if (com) "manga" else "webtoon"
     private val origin = base.toHttpUrl()
+    private val numericGenre = Regex("[0-9]+")
+    private val genreRoute = Regex("""/${if (com) "genre" else "webtoon-genre"}/[^/?#\\]+/?""")
+    private fun genrePath(value: String): String? = value.takeIf(genreRoute::matches)?.removeSuffix("/")?.takeIf {
+        origin.newBuilder().encodedPath(it).build().encodedPath == it
+    }
+    private fun ccGenres(values: Set<String>) = values.mapTo(linkedSetOf()) {
+        requireNotNull(genrePath(it)) { "Invalid Manhwa18.cc genre." }
+    }
+    private fun comTag(id: String, name: String, route: String? = null): SourceTag {
+        val nameRoute = "/genre/${name.lowercase(java.util.Locale.ROOT).replace(Regex("\\s+"), "-")}"
+        return SourceTag(id, name, aliases = setOfNotNull(route, genrePath(nameRoute)))
+    }
     private fun approved(url: okhttp3.HttpUrl): Boolean =
         url.scheme == origin.scheme && url.port == origin.port && url.username.isEmpty() && url.password.isEmpty() &&
             (url.host == origin.host || origin.host in sourceSessionHosts(key) && url.host in sourceSessionHosts(key))
@@ -129,28 +141,26 @@ class ManhwaSource(private val key: String, private val base: String, private va
         require(filter.language.isBlank() || sourceBrowseLanguages(key).any { it.id == filter.language }) { "Unsupported chapter language." }
         require(filter.category.isBlank() || sourceBrowseCategories(key).any { it.id == filter.category }) { "Unsupported category." }
         require(filter.status in setOf("", "ongoing", "completed", "hiatus")) { "Unsupported publication status." }
-        val selectedGenres = if (com && filter.tags.any { !it.matches(Regex("\\d+")) }) {
+        val selectedGenres = if (!com) ccGenres(filter.tags) else if (filter.tags.any { !numericGenre.matches(it) }) {
+            val values = filter.tags.map { value ->
+                if (numericGenre.matches(value)) value else requireNotNull(genrePath(value)) { "Invalid genre link." }
+            }
             val available = tags()
-            filter.tags.map { value ->
-                if (value.matches(Regex("\\d+"))) value else {
-                    require(Regex("/genre/[a-z0-9-]+/?").matches(value)) { "Invalid genre link." }
-                    available.firstOrNull { it.name.lowercase().replace(Regex("\\s+"), "-") == value.trimEnd('/').substringAfterLast('/') }?.id
-                        ?: throw IllegalArgumentException("This genre is no longer available. Refresh the source filters.")
-                }
-            }.toSet()
+            selectedBrowseTagIds(key, values.toSet(), available).also { selected ->
+                require(selected.all(numericGenre::matches)) { "This genre is no longer available. Refresh the source filters." }
+            }
         } else filter.tags
         val url = if (com) "$base/tim-kiem".toHttpUrl().newBuilder().apply {
             addQueryParameter("page", "$page")
             if (query.isNotBlank()) addQueryParameter("q", query)
             addQueryParameter("sort", when (filter.sort) { "Views" -> "top"; "Likes" -> "like"; "Title" -> "az"; "Recently added" -> "new"; else -> "update" })
             val genres = selectedGenres + listOfNotNull(filter.category.takeIf { it.isNotEmpty() }, "63".takeIf { filter.language == "ko" })
-            require(genres.all { it.matches(Regex("\\d+")) }) { "Invalid Manhwa18 genre." }
+            require(genres.all(numericGenre::matches)) { "Invalid Manhwa18 genre." }
             if (genres.isNotEmpty()) addQueryParameter("accept_genres", genres.joinToString(","))
             if (filter.status.isNotEmpty()) addQueryParameter("status", when (filter.status) { "ongoing" -> "1"; "hiatus" -> "2"; "completed" -> "3"; else -> throw IllegalArgumentException("Unsupported status") })
         }.build() else {
             val route = if (query.isNotBlank()) "/search" else {
-                val genre = filter.tags.singleOrNull()
-                require(genre == null || Regex("/webtoon-genre/[^/?#]+").matches(genre)) { "Invalid Manhwa18.cc genre." }
+                val genre = selectedGenres.singleOrNull()
                 (genre ?: if (filter.language == "ko" || filter.category == "raw") "/raw" else if (filter.status == "completed") "/completed" else "/webtoons") + "/$page"
             }
             "$base$route".toHttpUrl().newBuilder().apply {
@@ -169,13 +179,14 @@ class ManhwaSource(private val key: String, private val base: String, private va
     }
 
     internal suspend fun refineMetadata(page: BrowsePage, filter: BrowseFilter, query: String): BrowsePage {
-        val refine = !com && (query.isNotBlank() || filter.tags.size > 1 || filter.status.isNotBlank()) &&
-            (filter.tags.isNotEmpty() || filter.status.isNotEmpty())
+        val selected = if (com) emptySet() else ccGenres(filter.tags)
+        val refine = !com && (query.isNotBlank() || selected.size > 1 || filter.status.isNotBlank()) &&
+            (selected.isNotEmpty() || filter.status.isNotEmpty())
         val result = if (refine) refineCatalog(page, ::details) { manga ->
-            val tags = manga.metadata().map { it.id }.toSet()
-            if (filter.tags.isNotEmpty() && tags.isEmpty() || filter.status.isNotEmpty() && manga.status.isEmpty())
+            val tags = manga.metadata().filter { it.type == "tag" }.mapNotNull { genrePath(it.id) }.toSet()
+            if (selected.isNotEmpty() && tags.isEmpty() || filter.status.isNotEmpty() && manga.status.isEmpty())
                 throw ContentFailure("Filtered title metadata is unavailable.")
-            filter.tags.all { it in tags } && (filter.status.isEmpty() || manga.status.equals(filter.status, true))
+            selected.all { it in tags } && (filter.status.isEmpty() || manga.status.equals(filter.status, true))
         } else page
         if (!com && query.isNotBlank() && filter.sort == "Title (this page)") {
             val sorted = result.titles.sortedBy { it.title.lowercase(java.util.Locale.ROOT) }
@@ -193,21 +204,29 @@ class ManhwaSource(private val key: String, private val base: String, private va
     suspend fun tags(): List<SourceTag> {
         val d = document(if (com) "/tim-kiem" else "/")
         return if (com) d.select("[data-genre-id]").mapNotNull { e ->
-            e.attr("data-genre-id").takeIf { it.matches(Regex("\\d+")) }?.let { SourceTag(it, e.text()) }
-        }.ifEmpty { comGenres }.also { knownGenres = it } else d.select("a[href*=/webtoon-genre/]").mapNotNull {
-            path(it.absUrl("href"))?.let { p -> SourceTag(p, it.text().trim()) }
+            e.attr("data-genre-id").takeIf(numericGenre::matches)?.let { id ->
+                val route = (e.takeIf { it.hasAttr("href") } ?: e.selectFirst("a[href]"))
+                    ?.absUrl("href")?.let(::path)?.let(::genrePath)
+                comTag(id, e.text().trim(), route)
+            }
+        }.groupBy { it.id }.values.mapNotNull { rows ->
+            rows.firstOrNull { it.name.isNotBlank() }?.copy(aliases = rows.flatMap { it.aliases }.toSet())
+        }.ifEmpty { comGenres.map { comTag(it.id, it.name) } }.also { knownGenres = it } else d.select("a[href*=/webtoon-genre/]").mapNotNull {
+            path(it.absUrl("href"))?.let(::genrePath)?.let { p -> SourceTag(p, it.text().trim()) }
         }.filter { it.name.isNotBlank() }.distinctBy { it.id }
     }
 
     suspend fun details(manga: Manga): Manga = parseDetails(document(sourcePath(manga.id)), manga)
     fun parseDetails(d: Document, manga: Manga): Manga {
         val tags = if (com) d.select(".series-information a[href*=/genre/]") else d.select(".genres-content a")
-        val metadata = JSONArray()
-        tags.forEach { a -> path(a.absUrl("href"))?.let { route ->
-            if (!Regex(if (com) "/genre/[^/]+/?" else "/webtoon-genre/[^/]+/?").matches(route) || a.text().isBlank()) return@let
-            val id = if (com) knownGenres.firstOrNull { it.name.equals(a.text().trim(), true) }?.id ?: route else route
-            metadata.put(JSONObject().put("id", id).put("name", a.text().trim()).put("type", "tag"))
-        } }
+        val metadata = JSONArray(tags.mapNotNull { a ->
+            val route = path(a.absUrl("href"))?.let(::genrePath) ?: return@mapNotNull null
+            val name = a.text().trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val id = if (com) knownGenres.singleOrNull { route in it.aliases || it.name.equals(name, true) }?.id ?: route else route
+            SourceTag(id, name)
+        }.distinctBy { it.id }.map { tag ->
+            JSONObject().put("id", tag.id).put("name", tag.name).put("type", tag.type)
+        })
         val statusText = if (com) d.select(".info-item:has(.info-name:contains(Status)) .info-value").text()
             else d.select(".post-content_item:has(.summary-heading:contains(Status)) .summary-content, .minfo:contains(Status) i").text()
         val status = when (statusText.lowercase().replace(" ", "")) { "completed" -> "completed"; "ongoing" -> "ongoing"; "onhold" -> "hiatus"; else -> "" }

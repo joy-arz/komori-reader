@@ -17,6 +17,30 @@ import org.junit.Test
 class RegularGenreFiltersTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @Test fun previousSourcesOptionsCannotRewriteRestoredGenre() {
+        val previous = ReaderViewModel.BrowseTagOptions("manhwa18", listOf(SourceTag("59", "Action")))
+        assertEquals(emptyList<SourceTag>(), previous.forSource("asura"))
+        assertEquals(setOf("action"), selectedBrowseTagIds("asura", setOf("action"), previous.forSource("asura")))
+    }
+
+    @Test fun restoredNumericAsuraGenreDisplaysAndCanBeRemovedByCanonicalName() = runBlocking<Unit> {
+        val app = compose.activity.application as KomoriApp
+        lateinit var vm: ReaderViewModel
+        compose.runOnUiThread {
+            vm = ReaderViewModel(app)
+            compose.activity.setContent { MaterialTheme(colorScheme = Night, typography = ReaderTypography) {
+                SourceFilters(vm, "asura", BrowseFilter(tags = setOf("1", "action")),
+                    listOf(SourceTag("action", "Action", aliases = setOf("1")))) {}
+            } }
+        }
+        try {
+            compose.onNodeWithText("1 genre selected").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithContentDescription("Remove Action").performScrollTo().performClick()
+            compose.onAllNodesWithContentDescription("Remove Action").assertCountEquals(0)
+            compose.onNodeWithText("Clear genres").assertDoesNotExist()
+        } finally { compose.runOnUiThread { vm.viewModelScope.cancel(); compose.activity.setContent {} } }
+    }
+
     @Test fun selectedGenresCanBeRemovedAndClearedAndLoadFailuresExposeRetry() = runBlocking<Unit> {
         val app = compose.activity.application as KomoriApp
         lateinit var vm: ReaderViewModel
