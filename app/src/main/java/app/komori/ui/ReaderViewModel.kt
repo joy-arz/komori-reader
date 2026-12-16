@@ -67,7 +67,7 @@ class ReaderViewModel(
     val libraryRefreshing = WorkManager.getInstance(app).getWorkInfosByTagFlow("library-manual-refresh")
         .map { rows -> rows.any { !it.state.isFinished } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
-    val libraryUpdates = dao.observeLibraryUpdates().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val libraryUpdates = dao.observeNamedLibraryUpdates().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val results = MutableStateFlow<List<Manga>>(emptyList())
     val incompleteBrowseMetadata = MutableStateFlow<List<Manga>>(emptyList())
     private var browseGeneration = 0L
@@ -1883,13 +1883,17 @@ class ReaderViewModel(
         val selection = selected.value?.id
         val session = readerSession.value
         return task {
-            val title = dao.manga(update.mangaId) ?: return@task
-            val release = if (update.kind == "chapter") dao.chapter(update.releaseId)?.release() else null
+            val title = dao.manga(update.mangaId)
+            val release = if (title != null && update.kind == "chapter") dao.chapter(update.releaseId)?.release() else null
             val saved = release?.let { dao.download(it.id) }
             currentCoroutineContext().ensureActive()
             if (generation != readEntryGeneration || entry != navigationEntry.value ||
                 selection != selected.value?.id || session != readerSession.value) return@task
             readEntryJob = null
+            if (title == null) {
+                notice.value = "This title is no longer available."
+                return@task
+            }
             if (release?.mangaId == title.id && !online() && saved != null && saved.done > 0) {
                 readOffline(saved, dismissUpdates = true)
             } else {
