@@ -87,11 +87,14 @@ class ReliabilityAuditTest {
             first.forEach { rotation.attempted(it.id, false, 100) }
             val next = rotation.candidates(creators, 101)
             assertEquals(2, next.size); assertTrue(next.none { it in first })
-            next.forEach { rotation.attempted(it.id, true, 102) }
+            next.forEach { rotation.attempted(it.id, true, 102, order = AuthorRequestOrder("fixture", 2)) }
+            rotation.attempted(next.first().id, false, now = 103, order = AuthorRequestOrder("fixture", 1))
+            assertTrue(next.first() in rotation.candidates(next, 104))
             assertEquals(3, rotation.candidates(creators, 100 + 1800001).size)
         } finally {
             val edit = app.getSharedPreferences("author-check-rotation", 0).edit()
-            creators.forEach { edit.remove("attempt:${it.id}").remove("due:${it.id}").remove("failures:${it.id}") }; edit.apply()
+            creators.forEach { edit.remove("attempt:${it.id}").remove("due:${it.id}").remove("failures:${it.id}")
+                .remove("process:${it.id}").remove("sequence:${it.id}") }; edit.apply()
         }
     }
 

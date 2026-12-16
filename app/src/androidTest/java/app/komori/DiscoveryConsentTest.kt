@@ -229,6 +229,7 @@ class DiscoveryConsentTest {
         try {
             val dao = db.dao()
             val previous = CreatorSnapshot(creator.id, "[]", 1)
+            dao.putCreator(creator)
             dao.putCreatorSnapshot(previous)
             val queued = CompletableDeferred<Unit>()
             var calls = 0
@@ -241,7 +242,7 @@ class DiscoveryConsentTest {
                 BrowsePage(listOf(title), false)
             }
             val failure = coroutineScope {
-                val refresh = async { runCatching { refreshAuthorCatalog(db, access, creator, browse) }.exceptionOrNull() }
+                val refresh = async { runCatching { refreshAuthorCatalog(db, access, creator, browse = browse) }.exceptionOrNull() }
                 try {
                     withTimeout(5000) { queued.await() }
                     settings.value = approved().copy(enabledSources = "")
@@ -257,11 +258,12 @@ class DiscoveryConsentTest {
             assertTrue(failure is DiscoveryDenied)
 
             settings.value = approved()
-            refreshAuthorCatalog(db, access, creator, browse)
+            refreshAuthorCatalog(db, access, creator, browse = browse)
             assertEquals(2, calls)
             assertEquals(title, dao.manga(title.id))
             assertEquals(title.id, dao.observeLibraryUpdates().first().single().mangaId)
-            assertEquals(JSONArray().put(title.id).toString(), dao.creatorSnapshot(creator.id)?.titleIds)
+            assertEquals(setOf(title.id),
+                AuthorBaseline.decode(requireNotNull(dao.creatorSnapshot(creator.id)).titleIds).known)
         } finally {
             release.countDown()
             db.close()
