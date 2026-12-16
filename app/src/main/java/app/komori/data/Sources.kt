@@ -568,6 +568,9 @@ class WebSource(
                 if (key in setOf("zap", "imhentai") && (filter.language.isNotEmpty() || filter.category.isNotEmpty())) {
                     val native = browse(query, page, filter.copy(language = "", category = ""), creator,
                         deferCreatorDetails = true, continuation = continuation)
+                    // The Authors catalog owns enrichment and retries. Keep its raw
+                    // cursor and ownership candidates intact for local filtering.
+                    if (creator != null && deferCreatorDetails) return native
                     return refineMetadata(native, filter, metadataCreator(query, filter, creator))
                 }
                 if (key == "nhentai" &&

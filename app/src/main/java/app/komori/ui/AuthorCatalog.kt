@@ -115,7 +115,7 @@ class AuthorCatalog(
         // Cache excluded items too; invalidate if a later page adds an owner or detailed metadata.
         if (id in projections) return projections[id]
         val titleOwners = owners[id].orEmpty()
-        val projected = if ((!filter.needsMetadata || id in resolved) && filter.matches(title, titleOwners)) {
+        val projected = if ((!filter.needsMetadata(sourceKey(id)) || id in resolved) && filter.matches(title, titleOwners)) {
             CatalogItem(
                 title,
                 title.title.lowercase(Locale.ROOT),
@@ -168,7 +168,9 @@ class AuthorCatalog(
             val (cursor, response) = outcome
             try {
                 val result = response.getOrThrow()
-                val details = if (filter.needsMetadata) metadata(result.titles.filter { it.id !in resolved && it.id !in incomplete }) else emptyMap()
+                val details = metadata(result.titles.filter {
+                    filter.needsMetadata(sourceKey(it.id)) && it.id !in resolved && it.id !in incomplete
+                })
                 currentCoroutineContext().ensureActive()
                 val fresh = result.paginationIds.any { it !in cursor.paginationIds }
                 cursor.paginationIds.addAll(result.paginationIds)
@@ -184,7 +186,7 @@ class AuthorCatalog(
                 result.titles.forEach {
                     val ownerAdded = owners.getOrPut(it.id) { mutableSetOf() }.add(cursor.creator)
                     if (ownerAdded || titles[it.id] != it && it.id !in resolved) invalidateItem(it.id)
-                    if (filter.needsMetadata) {
+                    if (filter.needsMetadata(sourceKey(it.id))) {
                         val detail = details[it.id]
                         if (detail != null) acceptMetadata(it.id, detail)
                         else if (it.id !in resolved) { titles[it.id] = it; incomplete.putIfAbsent(it.id, it) }
