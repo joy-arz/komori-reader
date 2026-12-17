@@ -221,7 +221,10 @@ class OverhaulScreensTest {
                 compose.onNodeWithContentDescription("Open $it settings")
                     .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
             }
-            check(settingsTiles.map { it.left }.distinct().size == 2 && settingsTiles.map { it.top }.distinct().size == 2)
+            val (reading, sources, appTile, support) = settingsTiles
+            check(reading.left == sources.left && reading.right == appTile.right)
+            check(sources.top == appTile.top && sources.right < appTile.left)
+            check(reading.bottom < sources.top && appTile.bottom < support.top)
             shot("settings")
             compose.runOnUiThread {
                 vm.selected.value = book

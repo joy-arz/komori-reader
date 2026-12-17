@@ -77,53 +77,71 @@ internal fun SettingsToggle(title: String, detail: String, checked: Boolean, cha
 }
 
 @Composable
-internal fun SettingsNavigation(choose: (String) -> Unit) {
-    val entries = listOf(
-        Triple("Reading", "Reader and Library", KomoriIcons.MenuBook),
-        Triple("Sources", "Catalogs and order", KomoriIcons.Explore),
-        Triple("App", "Theme, storage and backups", KomoriIcons.Tune),
-        Triple("Support", "Help and project info", KomoriIcons.PersonOutline),
-    )
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = ShelfSpacing.Medium)) {
-        val columns = if (maxWidth >= 272.dp) 2 else 1
+internal fun SettingsNavigation(modifier: Modifier = Modifier, choose: (String) -> Unit) {
+    BoxWithConstraints(modifier.fillMaxWidth().padding(vertical = ShelfSpacing.Medium)) {
+        val split = maxWidth >= 240.dp
         Column(verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium)) {
-            entries.chunked(columns).forEach { entriesInRow ->
-                Row(
-                    Modifier.height(IntrinsicSize.Min),
-                    horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium),
-                ) {
-                    entriesInRow.forEach { (title, detail, icon) ->
-                        SettingsDestination(title, detail, icon, Modifier.weight(1f).fillMaxHeight()) { choose(title) }
-                    }
+            SettingsDestination("Reading", "Reader and Library", KomoriIcons.MenuBook, featured = true) { choose("Reading") }
+            if (split) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium)) {
+                    SettingsDestination("Sources", "Catalogs and DNS", KomoriIcons.Explore,
+                        Modifier.weight(1f).fillMaxHeight(), compact = true) { choose("Sources") }
+                    SettingsDestination("App", "Theme, storage and backups", KomoriIcons.Tune,
+                        Modifier.weight(1f).fillMaxHeight(), compact = true) { choose("App") }
                 }
+            } else {
+                SettingsDestination("Sources", "Catalogs and DNS", KomoriIcons.Explore) { choose("Sources") }
+                SettingsDestination("App", "Theme, storage and backups", KomoriIcons.Tune) { choose("App") }
             }
+            SettingsDestination("Support", "Help and project info", KomoriIcons.PersonOutline) { choose("Support") }
         }
     }
 }
 
 @Composable
-private fun SettingsDestination(title: String, detail: String, icon: ImageVector, modifier: Modifier, open: () -> Unit) {
-    ShelfCard(modifier) {
-        Column(
-            Modifier.fillMaxWidth().heightIn(min = 116.dp)
-                .clickable(role = Role.Button, onClick = open)
-                .semantics { contentDescription = "Open $title settings" }
-                .padding(ShelfSpacing.Medium),
-            verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Small),
+private fun SettingsDestination(
+    title: String, detail: String, icon: ImageVector, modifier: Modifier = Modifier,
+    compact: Boolean = false, featured: Boolean = false, open: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val tile = Modifier.fillMaxWidth()
+        .heightIn(min = when { featured -> 108.dp; compact -> 120.dp; else -> 80.dp })
+        .clickable(role = Role.Button, onClick = open)
+        .semantics { contentDescription = "Open $title settings" }
+        .padding(ShelfSpacing.Gutter)
+    val badge: @Composable () -> Unit = {
+        Box(
+            Modifier.size(if (featured) 48.dp else 36.dp).clip(MaterialTheme.shapes.small)
+                .background(if (featured) colors.primary else colors.primaryContainer),
+            contentAlignment = Alignment.Center,
         ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(36.dp).clip(MaterialTheme.shapes.extraSmall)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            Icon(icon, null, Modifier.size(if (featured) 24.dp else 18.dp),
+                tint = if (featured) colors.onPrimary else colors.onPrimaryContainer)
+        }
+    }
+    val arrow: @Composable () -> Unit = {
+        Icon(KomoriIcons.ChevronRight, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+    }
+    val labels: @Composable (Modifier) -> Unit = { labelModifier ->
+        Column(labelModifier, verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
+            Text(title, style = if (featured) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+    }
+    ShelfCard(modifier, selected = featured) {
+        if (compact) {
+            Column(tile.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Small)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    badge()
+                    arrow()
                 }
-                Icon(KomoriIcons.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                labels(Modifier)
             }
-            Column {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            Row(tile, horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium), verticalAlignment = Alignment.CenterVertically) {
+                badge()
+                labels(Modifier.weight(1f))
+                arrow()
             }
         }
     }
@@ -153,9 +171,7 @@ internal fun SettingsScreen(vm: ReaderViewModel, settings: Settings) {
     )
     Column(Modifier.fillMaxSize()) {
         if (section.isEmpty()) {
-            Column(Modifier.fillMaxSize().padding(horizontal = ShelfSpacing.Gutter).roundedScrollViewport().verticalScroll(rememberScrollState())) {
-                SettingsNavigation { section = it }
-            }
+            SettingsLanding { section = it }
             return@Column
         }
         TextButton(
