@@ -84,3 +84,9 @@
 | Saved searches and permissions | JVM boundary checks; Compose rejection; real DataStore reopen with 20 tags and 512 UTF-16 code units; ViewModel restore with intercepted HTTP | Stored filters survive reopening; rejected writes preserve data; B’s tag failure survives A’s late completion; denied restore makes no catalog request |
 
 - GitHub checks are tracked separately: Android build and the full API 26/30/34/36 device matrix include Phase E regressions. The targeted API 36 run repeats `BatchSelectionTest` and is a separate merge gate.
+- **Acceptance merged:** [#49](https://github.com/joy-arz/komori-reader/pull/49) at `c8c5ed6001439d3e60d3636bba5a6fee14c06db1`. [Android build](https://github.com/joy-arz/komori-reader/actions/runs/49938259282), [API 26/30/34/36 matrix](https://github.com/joy-arz/komori-reader/actions/runs/49938259175), and [targeted API 36](https://github.com/joy-arz/komori-reader/actions/runs/49938259090) passed. An existing streaming-reader check timed out on the first API 34 attempt; the unchanged commit passed on retry.
+
+## Next-release navigation order
+
+- Standalone dock change: Compress immediately before Settings. Keep persisted IDs `5` and `4`, respectively; clicks use those IDs and both the indicator and compact-dock scrolling use display positions. No compression or storage behavior changes.
+- Independent review confirmed the ID/display split and led to a stronger viewport assertion: a restored Settings tab must scroll fully into view. Final disposable API 30 **4/4**, JVM **344 passed / 9 skipped**, lint, both debug APKs, `git diff --check`, and v0.8.36 notes rendering passed.

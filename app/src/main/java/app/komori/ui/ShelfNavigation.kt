@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.komori.data.NavigationState
 
 private val DockShape = RoundedCornerShape(24.dp)
 private val DockPill = RoundedCornerShape(20.dp)
@@ -56,13 +57,16 @@ private val CompressIcon = ImageVector.Builder("Compress", 24.dp, 24.dp, 24f, 24
         fill = SolidColor(Color.Black),
     ).build()
 
+private data class DockDestination(val tab: Int, val name: String, val label: String, val icon: ImageVector)
+
+// Display order is independent of the IDs stored in NavigationState.
 private val Destinations = listOf(
-    Triple("Library", "Library", KomoriIcons.CollectionsBookmark),
-    Triple("Discover", "Browse", KomoriIcons.Explore),
-    Triple("Authors", "Authors", KomoriIcons.PersonOutline),
-    Triple("Downloads", "Queue", KomoriIcons.Download),
-    Triple("Settings", "Settings", KomoriIcons.Tune),
-    Triple("Compress", "Compress", CompressIcon),
+    DockDestination(0, "Library", "Library", KomoriIcons.CollectionsBookmark),
+    DockDestination(1, "Discover", "Browse", KomoriIcons.Explore),
+    DockDestination(2, "Authors", "Authors", KomoriIcons.PersonOutline),
+    DockDestination(3, "Downloads", "Queue", KomoriIcons.Download),
+    DockDestination(NavigationState.COMPRESS_TAB, "Compress", "Compress", CompressIcon),
+    DockDestination(4, "Settings", "Settings", KomoriIcons.Tune),
 )
 
 /** The released Komori dock, with a native shared indicator after UI Layouts' Animated Tabs. */
@@ -74,7 +78,7 @@ internal fun ShelfNavigation(selected: Int, choose: (Int) -> Unit) {
     val measurer = rememberTextMeasurer()
     val maxLabelWidth = remember(measurer, labelStyle, density) {
         with(density) {
-            Destinations.maxOf { (_, label, _) -> measurer.measure(label, style = labelStyle).size.width }.toDp()
+            Destinations.maxOf { measurer.measure(it.label, style = labelStyle).size.width }.toDp()
         }
     }
     BoxWithConstraints(
@@ -101,13 +105,14 @@ internal fun ShelfNavigation(selected: Int, choose: (Int) -> Unit) {
         val unit = innerWidth / (Destinations.lastIndex + activeWeight)
         val scroll = rememberScrollState()
         val scrollable = viewportWidth < innerWidth
+        val selectedIndex = Destinations.indexOfFirst { it.tab == selected }
         if (scrollable) {
-            LaunchedEffect(selected, viewportWidth, unit, density) {
-                val offset = unit * (selected + .5f) - viewportWidth / 2
+            LaunchedEffect(selectedIndex, viewportWidth, unit, density) {
+                val offset = unit * (selectedIndex + .5f) - viewportWidth / 2
                 scroll.scrollTo(with(density) { offset.roundToPx().coerceAtLeast(0) })
             }
         }
-        val motion = updateTransition(selected, label = "Dock selection")
+        val motion = updateTransition(selectedIndex, label = "Dock selection")
         val indicatorIndex by motion.animateFloat(
             transitionSpec = { tween(DockMotionMillis, easing = FastOutSlowInEasing) },
             label = "Shared pill position",
@@ -139,13 +144,13 @@ internal fun ShelfNavigation(selected: Int, choose: (Int) -> Unit) {
                     .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = .10f), Color.Transparent))),
             )
             Row(Modifier.width(innerWidth).selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
-                Destinations.forEachIndexed { index, (name, shortName, icon) ->
-                    val active = selected == index
+                Destinations.forEachIndexed { index, (tab, name, shortName, icon) ->
+                    val active = selected == tab
                     Row(
                         Modifier.weight(if (active) activeWeight else 1f)
                             .height(ShelfSpacing.Target)
                             .clip(DockPill)
-                            .selectable(active, role = Role.Tab, onClick = { choose(index) })
+                            .selectable(active, role = Role.Tab, onClick = { choose(tab) })
                             .semantics { contentDescription = name }
                             .padding(horizontal = TabPadding),
                         horizontalArrangement = Arrangement.Center,
