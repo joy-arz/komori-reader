@@ -3,15 +3,9 @@ package app.komori.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.komori.data.*
@@ -102,38 +96,4 @@ internal fun SourceDiagnostics(vm: ReaderViewModel) {
             }
         }
     }
-}
-
-@Composable
-internal fun SourceDnsSettings(selected: SourceDnsProvider, choose: (SourceDnsProvider) -> Unit) {
-    var show by remember { mutableStateOf(false) }
-    Column {
-        Text("DNS over HTTPS", style = MaterialTheme.typography.titleMedium)
-        TextButton(onClick = { show = true }) { Text("DNS provider: ${selected.label}") }
-        Text("For native catalog and image lookups. If a provider cannot resolve a name, Komori tries device DNS. Browser verification uses your device’s network settings.",
-            style = MaterialTheme.typography.bodySmall)
-    }
-    if (show) AlertDialog(
-        onDismissRequest = { show = false },
-        title = { Text("DNS provider") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
-                SourceDnsProvider.entries.forEach { option ->
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .selectable(option == selected, role = Role.RadioButton, onClick = {
-                                choose(option)
-                                show = false
-                            }),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(option == selected, onClick = null)
-                        Spacer(Modifier.width(12.dp))
-                        Text(option.label)
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { show = false }) { Text("Cancel") } },
-    )
 }

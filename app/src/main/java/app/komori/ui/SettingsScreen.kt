@@ -95,13 +95,13 @@ internal fun SettingsNavigation(modifier: Modifier = Modifier, choose: (String) 
             SettingsDestination("Reading", "Reader and Library", KomoriIcons.MenuBook, featured = true) { choose("Reading") }
             if (split) {
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium)) {
-                    SettingsDestination("Sources", "Catalogs and DNS", KomoriIcons.Explore,
+                    SettingsDestination("Sources", "Catalogs and order", KomoriIcons.Explore,
                         Modifier.weight(1f).fillMaxHeight(), compact = true) { choose("Sources") }
                     SettingsDestination("App", "Theme, storage and backups", KomoriIcons.Tune,
                         Modifier.weight(1f).fillMaxHeight(), compact = true) { choose("App") }
                 }
             } else {
-                SettingsDestination("Sources", "Catalogs and DNS", KomoriIcons.Explore) { choose("Sources") }
+                SettingsDestination("Sources", "Catalogs and order", KomoriIcons.Explore) { choose("Sources") }
                 SettingsDestination("App", "Theme, storage and backups", KomoriIcons.Tune) { choose("App") }
             }
             SettingsDestination("Support", "Help and project info", KomoriIcons.PersonOutline) { choose("Support") }
@@ -206,7 +206,6 @@ internal fun SettingsScreen(vm: ReaderViewModel, settings: Settings) {
                 if (section == "Sources") {
                     val enabled = settings.enabledSources.split(',')
                     val default = enabledSourceOrder(settings).firstOrNull()
-                    item { SourceDnsSettings(settings.sourceDnsProvider, vm::chooseSourceDns) }
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
                             SettingsHeading("Sources")

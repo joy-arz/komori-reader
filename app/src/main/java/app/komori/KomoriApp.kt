@@ -9,11 +9,6 @@ import coil.memory.MemoryCache
 import app.komori.ui.CoverFallbackInterceptor
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
 
 class KomoriApp : Application(), ImageLoaderFactory {
     private val applicationScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
@@ -58,15 +53,7 @@ class KomoriApp : Application(), ImageLoaderFactory {
 
     val settings by lazy { SettingsStore(this, legacySourceInstall) }
     val sessions by lazy { SourceSessions(this) }
-    val source by lazy {
-        val provider = settings.sourceDnsProviders.stateIn(applicationScope, SharingStarted.Eagerly, null)
-        // OkHttp performs lookups on its own threads. Give persisted settings a bounded cold-start wait.
-        val dns = SourceDns({
-            provider.value ?: runBlocking { withTimeoutOrNull(2_500) { provider.filterNotNull().first() } }
-                ?: SourceDnsProvider.CLOUDFLARE
-        })
-        Sources(sessions.client(dns), MangaDex.client(dns))
-    }
+    val source by lazy { Sources(sessions.client(), MangaDex.client()) }
 
     override fun newImageLoader() =
         ImageLoader.Builder(this)

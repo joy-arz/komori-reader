@@ -245,8 +245,8 @@ class SourceSessions(context: Context) {
             }
         )
 
-    fun client(dns: okhttp3.Dns = SourceDns.Default): OkHttpClient =
-        MangaDex.client(dns)
+    fun client(): OkHttpClient =
+        MangaDex.client()
             .newBuilder()
             .cookieJar(jar)
             .addInterceptor { chain ->
