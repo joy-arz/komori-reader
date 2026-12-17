@@ -276,9 +276,9 @@ class MangaDex(val client: OkHttpClient, private val baseUrl: String = "https://
     }
 
     companion object {
-        fun client() =
+        fun client(dns: okhttp3.Dns = SourceDns.Default) =
             OkHttpClient.Builder()
-                .dns(SourceDns)
+                .dns(dns)
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(40, TimeUnit.SECONDS)
                 .callTimeout(60, TimeUnit.SECONDS)

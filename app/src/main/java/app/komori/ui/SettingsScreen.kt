@@ -179,6 +179,7 @@ internal fun SettingsScreen(vm: ReaderViewModel, settings: Settings) {
                 if (section == "Sources") {
                     val enabled = settings.enabledSources.split(',')
                     val default = enabledSourceOrder(settings).firstOrNull()
+                    item { SourceDnsSettings(settings.sourceDnsProvider, vm::chooseSourceDns) }
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
                             SettingsHeading("Sources")

@@ -141,7 +141,7 @@ Built with Kotlin and Compose. Native online and offline reading.
 
 ### <img src="https://api.iconify.design/lucide/shield-check.svg?color=%23A3E635" width="22" height="22" align="absmiddle"> Source verification and network
 
-- Native source/CDN resolution uses Cloudflare DNS-over-HTTPS with device DNS as a connectivity fallback. HTTPS certificate verification stays enabled. Browser verification uses your device/browser network configuration.
+- Under **Settings → Sources → DNS over HTTPS**, choose Cloudflare (default), Google, OpenDNS, Quad9, AdGuard DNS (unfiltered), or Device DNS. The choice applies to new native catalog and image lookups. If the provider cannot resolve a name, Komori tries device DNS. Browser verification still uses your device’s network settings, and HTTPS certificate checks stay enabled.
 - MangaDex image transfers use the dedicated API client and retain a recovered HTTP/1.1 path for 15 minutes after a bounded reset retry. Empty preferred-quality lists fall back to the available image quality.
 - The user-operated **Verify source** screen shares source cookies and user agent with native requests and cover loading.
 - Reader retries stop automatically for missing pages, invalid content, storage failures and TLS errors. Transient failures have a page-specific session budget; manual retry resets it.
