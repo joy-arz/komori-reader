@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.komori.BuildConfig
@@ -80,8 +81,16 @@ internal fun SettingsToggle(title: String, detail: String, checked: Boolean, cha
 @Composable
 internal fun SettingsNavigation(modifier: Modifier = Modifier, choose: (String) -> Unit) {
     BoxWithConstraints(modifier.fillMaxWidth().padding(vertical = ShelfSpacing.Medium)) {
-        val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val split = maxWidth >= 240.dp + 48.dp * (fontScale - 1f)
+        val measurer = rememberTextMeasurer()
+        val titleStyle = MaterialTheme.typography.titleMedium
+        val density = LocalDensity.current
+        val titleWidth = with(density) {
+            maxOf(measurer.measure("Sources", style = titleStyle).size.width,
+                measurer.measure("App", style = titleStyle).size.width).toDp()
+        }
+        val comfortableWidth = 240.dp + 60.dp * (density.fontScale - 1f).coerceAtLeast(0f)
+        val titleFitWidth = (titleWidth + ShelfSpacing.Gutter * 2 + 2.dp) * 2 + ShelfSpacing.Medium
+        val split = maxWidth >= maxOf(comfortableWidth, titleFitWidth)
         Column(verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium)) {
             SettingsDestination("Reading", "Reader and Library", KomoriIcons.MenuBook, featured = true) { choose("Reading") }
             if (split) {

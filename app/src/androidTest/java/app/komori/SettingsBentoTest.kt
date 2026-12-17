@@ -44,7 +44,7 @@ class SettingsBentoTest {
 
     @Test fun narrowScreenStacksCardsWhenLargeTextNeedsMoreRoom() {
         val opened = mutableListOf<String>()
-        show(260.dp, 2f) { opened += it }
+        show(288.dp, 2f) { opened += it }
         val (sources, app) = listOf("Sources", "App").map { card(it).getUnclippedBoundsInRoot() }
         assertTrue(sources.bottom < app.top)
         destinations.forEach { card(it).performScrollTo().assertIsDisplayed().performClick() }
