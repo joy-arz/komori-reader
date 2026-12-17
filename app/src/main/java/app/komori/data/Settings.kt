@@ -197,14 +197,23 @@ class SettingsStore(context: Context, private val legacyInstall: Boolean = false
     }
 
     suspend fun saveSearch(row: SavedSearch) {
+        initializeSources()
         preferences.edit { p ->
-            val rows = savedSearches(p[stringPreferencesKey("savedSearches")] ?: "[]")
-            p[stringPreferencesKey("savedSearches")] = savedSearchJson(rows.filter { it.id != row.id } + row)
+            val consent = Settings(
+                enabledSources = p[stringPreferencesKey("enabledSources")].orEmpty(),
+                adultSourcesConfirmed = p[booleanPreferencesKey("adultSourcesConfirmed")] == true,
+            )
+            if (!SourceConsentPolicy.canDiscover(row.navigation.source, consent)) throw DiscoveryDenied()
+            val key = stringPreferencesKey("savedSearches")
+            p[key] = editSavedSearches(p[key] ?: "[]", row.id, row)
         }
     }
 
     suspend fun removeSearch(id: String) {
-        preferences.edit { p -> p[stringPreferencesKey("savedSearches")] = savedSearchJson(savedSearches(p[stringPreferencesKey("savedSearches")] ?: "[]").filter { it.id != id }) }
+        preferences.edit { p ->
+            val key = stringPreferencesKey("savedSearches")
+            p[key]?.let { p[key] = editSavedSearches(it, id) }
+        }
     }
 
     suspend fun checkStatus(value: String) {

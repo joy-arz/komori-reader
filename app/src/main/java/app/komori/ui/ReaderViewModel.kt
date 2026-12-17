@@ -535,13 +535,11 @@ class ReaderViewModel(
                     val creatorSource = sourceKey(creatorFilter!!.id)
                     if (activeSource.value != creatorSource) {
                         browseFilter.value = BrowseFilter()
-                        tagsJob?.cancel()
-                        tags.value = BrowseTagOptions()
                     }
-                    activeSource.value = creatorSource
+                    setBrowseSource(creatorSource)
                 }
                 if (activeSource.value.isEmpty())
-                    activeSource.value = discovery.sources.first().firstOrNull() ?: throw DiscoveryDenied()
+                    setBrowseSource(discovery.sources.first().firstOrNull() ?: throw DiscoveryDenied())
                 val key = activeSource.value
                 browseFilter.value = browseFilter.value.copy(sort = contextualSearchSort(activeSource.value, query, browseFilter.value.sort))
                 val foundPage = discovery.request(key) {
@@ -645,9 +643,7 @@ class ReaderViewModel(
         selected.value = null
         chapters.value = emptyList()
         currentTab.value = 1
-        activeSource.value = sourceKey(manga.id)
-        tagsJob?.cancel()
-        tags.value = BrowseTagOptions()
+        setBrowseSource(sourceKey(manga.id))
         browseFilter.value = when {
             sourceKey(manga.id) in gallerySources -> BrowseFilter(facetPath = tag.id)
             tag.type == "category" -> BrowseFilter(category = tag.id)
@@ -664,16 +660,29 @@ class ReaderViewModel(
     }
 
     private fun replaceBrowseSource(key: String) {
-        activeSource.value = key
+        setBrowseSource(key)
         browseFilter.value = BrowseFilter()
-        tags.value = BrowseTagOptions()
-        tagsJob?.cancel()
         search("", null)
+    }
+
+    private fun setBrowseSource(key: String) {
+        if (activeSource.value == key) return
+        resetBrowseTags()
+        activeSource.value = key
+    }
+
+    private fun resetBrowseTags() {
+        tagGeneration++
+        tagsJob?.cancel()
+        tagsJob = null
+        tags.value = BrowseTagOptions()
+        tagsLoading.value = false
+        tagsError.value = null
     }
 
     private fun clearRevokedBrowse(report: Boolean = true) {
         browseGeneration++
-        tagGeneration++
+        resetBrowseTags()
         results.value = emptyList()
         incompleteBrowseMetadata.value = emptyList()
         paginationIds.clear()
@@ -682,9 +691,6 @@ class ReaderViewModel(
         nextOffset = 1
         canLoadMore = false
         browseNeedsReload = true
-        tags.value = BrowseTagOptions()
-        tagsLoading.value = false
-        tagsError.value = null
         if (detailJob?.isActive != true) loading.value = false
         if (report) error.value = DiscoveryDenied().message
     }
@@ -713,8 +719,7 @@ class ReaderViewModel(
             else {
                 browseGeneration++
                 searchJob?.cancel()
-                tagsJob?.cancel()
-                activeSource.value = ""
+                setBrowseSource("")
                 results.value = emptyList()
                 incompleteBrowseMetadata.value = emptyList()
                 loading.value = false
@@ -740,7 +745,7 @@ class ReaderViewModel(
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
                 if (generation == tagGeneration && activeSource.value == key) tagsError.value = connectionMessage(error)
-            } finally { if (generation == tagGeneration) tagsLoading.value = false }
+            } finally { if (generation == tagGeneration && activeSource.value == key) tagsLoading.value = false }
         }
     }
 
@@ -1040,7 +1045,7 @@ class ReaderViewModel(
         cancelReadEntry()
         cancelDetails()
         searchJob?.cancel()
-        tagsJob?.cancel()
+        resetBrowseTags()
         loading.value = false
         val enabled = discoverySources.value
         var previous = history.removeLastOrNull()
@@ -1057,7 +1062,7 @@ class ReaderViewModel(
             currentTab.value = previous.tab
             query = previous.query
             searchQuery.value = previous.query
-            activeSource.value = previous.source
+            setBrowseSource(previous.source)
             browseFilter.value = previous.filter
             creatorFilter = previous.creator
             activeCreator.value = previous.creator
@@ -2171,10 +2176,13 @@ class ReaderViewModel(
 
     internal fun cancelCompression() { compressionJob?.cancel() }
 
-    fun saveCurrentSearch(name: String) = task {
-        require(activeSource.value in sourceNames) { "Choose a source first." }
-        app.settings.saveSearch(SavedSearch(java.util.UUID.randomUUID().toString(), name.trim(),
-            NavigationState(tab = 1, source = activeSource.value, query = query, filter = browseFilter.value, creator = creatorFilter)))
+    internal fun currentSearchSnapshot() =
+        NavigationState(tab = 1, source = activeSource.value, query = query, filter = browseFilter.value, creator = creatorFilter)
+
+    internal suspend fun saveSearch(name: String, state: NavigationState) {
+        require(state.source in sourceNames) { "Choose a source first." }
+        discovery.check(state.source)
+        app.settings.saveSearch(SavedSearch(java.util.UUID.randomUUID().toString(), name.trim(), state))
         notice.value = "Search saved"
     }
     fun removeSavedSearch(id: String) = task { app.settings.removeSearch(id) }
@@ -2182,7 +2190,7 @@ class ReaderViewModel(
         discovery.check(saved.navigation.source)
         pushScreen()
         selected.value = null
-        activeSource.value = saved.navigation.source
+        setBrowseSource(saved.navigation.source)
         browseFilter.value = saved.navigation.filter
         creatorFilter = saved.navigation.creator
         search(saved.navigation.query, saved.navigation.creator)
@@ -2819,7 +2827,6 @@ class ReaderViewModel(
                     canNavigateBack.value = history.isNotEmpty()
                     if (activeSource.value in revoked) {
                         searchJob?.cancel()
-                        tagsJob?.cancel()
                         clearRevokedBrowse(report = currentTab.value == 1 && selected.value == null)
                     }
                 }
@@ -2845,7 +2852,7 @@ class ReaderViewModel(
     private suspend fun restoreNavigation(restored: NavigationState) {
         app.settings.flow.first()
         currentTab.value = restored.tab
-        activeSource.value = restored.source.takeIf { it in sourceNames }.orEmpty()
+        setBrowseSource(restored.source.takeIf { it in sourceNames }.orEmpty())
         browseNeedsReload = activeSource.value.isNotEmpty()
         browseFilter.value = restored.filter
         searchQuery.value = restored.query
