@@ -1,5 +1,10 @@
 # Komori changelog
 
+## 0.8.38
+
+- Komori uses Android's DNS settings for catalogs and images. The in-app DNS-over-HTTPS provider picker has been removed.
+- Source lookups no longer wait for the app's saved DNS provider on startup. Android Private DNS and HTTPS certificate verification are unaffected.
+
 ## 0.8.37
 
 - Settings puts Reading above side-by-side Sources and App cards, with Support below. Cards stack on narrow layouts when text needs more room. A Komori illustration appears only when it fits below the cards.

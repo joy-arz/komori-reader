@@ -12,12 +12,19 @@ import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import okhttp3.Dns
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 
 class SourceConsentTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun nativeSourceClientsUseAndroidDns() {
+        val app = compose.activity.application as KomoriApp
+        assertSame(Dns.SYSTEM, app.source.client.dns)
+        assertSame(Dns.SYSTEM, MangaDex.client().dns)
+    }
 
     @Test fun realStoreMigratesDefaultsPreservesChoicesAndRequiresAtomicConsent() = runBlocking<Unit> {
         val app = compose.activity.application as KomoriApp

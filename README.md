@@ -141,7 +141,7 @@ Built with Kotlin and Compose. Native online and offline reading.
 
 ### <img src="https://api.iconify.design/lucide/shield-check.svg?color=%23A3E635" width="22" height="22" align="absmiddle"> Source verification and network
 
-- Under **Settings → Sources → DNS over HTTPS**, choose Cloudflare (default), Google, OpenDNS, Quad9, AdGuard DNS (unfiltered), or Device DNS. The choice applies to new native catalog and image lookups. If the provider cannot resolve a name, Komori tries device DNS. Browser verification still uses your device’s network settings, and HTTPS certificate checks stay enabled.
+- Native catalog and image requests use Android's DNS settings, including Private DNS if configured on the device. Browser verification also uses your device's network settings. HTTPS certificate checks stay enabled.
 - MangaDex image transfers use the dedicated API client and retain a recovered HTTP/1.1 path for 15 minutes after a bounded reset retry. Empty preferred-quality lists fall back to the available image quality.
 - The user-operated **Verify source** screen shares source cookies and user agent with native requests and cover loading.
 - Reader retries stop automatically for missing pages, invalid content, storage failures and TLS errors. Transient failures have a page-specific session budget; manual retry resets it.
@@ -182,7 +182,7 @@ Reorderable source tabs: AsuraScans, HiveToons, DemonicScans, WeebCentral, Atsum
 
 > **Comix is removed.** Existing source preferences are filtered automatically.
 
-Encrypted DNS addresses the tested network’s DNS redirection. Direct endpoint/IP restrictions and site verification can still affect availability. [Source, filter and background-download details](docs/SOURCES_2026-10-26.md).
+Network DNS, direct endpoint restrictions, and site verification can affect availability. [Source, filter and background-download details](docs/SOURCES_2026-10-26.md).
 
 MangaDex and scanlation groups are credited in the application. This is an independent client, not an official MangaDex app. Source availability and policy can change.
 
