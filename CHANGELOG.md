@@ -1,5 +1,12 @@
 # Komori changelog
 
+## 0.8.36
+
+- Find **Compress** immediately before **Settings**, now the last item in the navigation bar.
+- See actual titles in author updates even for works you haven't saved. Followed authors' first checks and overlapping refreshes preserve seen updates and avoid false first-check discoveries.
+- Browse the newest works first on both Atsumaru catalogs. Author language and required-tag filters use each source's supported choices or verified title details.
+- Reuse Asura and Manhwa genres from title details and saved searches. Komori rejects searches it cannot save intact and clears old genre options when you switch sources.
+
 ## 0.8.35
 
 - Use the new **Compress** tab to free space without removing manga from your Library or Downloads. Komori works offline, verifies each chapter before replacing its original files, and preserves reading progress and offline access. JPEG recompression can reduce image quality.
