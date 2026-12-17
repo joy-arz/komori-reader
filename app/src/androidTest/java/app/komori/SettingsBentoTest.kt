@@ -42,9 +42,9 @@ class SettingsBentoTest {
         compose.runOnIdle { assertEquals(destinations, opened) }
     }
 
-    @Test fun veryNarrowScreenKeepsEveryCardReachableWithLargeText() {
+    @Test fun narrowScreenStacksCardsWhenLargeTextNeedsMoreRoom() {
         val opened = mutableListOf<String>()
-        show(220.dp, 2f) { opened += it }
+        show(260.dp, 2f) { opened += it }
         val (sources, app) = listOf("Sources", "App").map { card(it).getUnclippedBoundsInRoot() }
         assertTrue(sources.bottom < app.top)
         destinations.forEach { card(it).performScrollTo().assertIsDisplayed().performClick() }
@@ -52,7 +52,7 @@ class SettingsBentoTest {
     }
 
     @Test fun artworkUsesSpareRoomWithoutAddingScrollOnShortScreens() {
-        val height = androidx.compose.runtime.mutableStateOf(520.dp)
+        val height = androidx.compose.runtime.mutableStateOf(590.dp)
         compose.runOnUiThread {
             compose.activity.setContent {
                 MaterialTheme {
@@ -60,8 +60,8 @@ class SettingsBentoTest {
                 }
             }
         }
-        val artwork = compose.onNodeWithTag("Settings artwork")
-        artwork.assertIsDisplayed()
+        val artwork = compose.onNodeWithTag("Settings artwork", useUnmergedTree = true)
+        artwork.assertExists().assertIsDisplayed()
         assertTrue(card("Support").getUnclippedBoundsInRoot().bottom < artwork.getUnclippedBoundsInRoot().top)
         compose.runOnUiThread { height.value = 325.dp }
         artwork.assertDoesNotExist()

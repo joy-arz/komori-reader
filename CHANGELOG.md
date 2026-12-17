@@ -2,7 +2,7 @@
 
 ## 0.8.37
 
-- Settings uses a 1–2–1 card layout: Reading, Sources and App side by side, then Support. A Komori illustration appears only when there is room below the cards.
+- Settings puts Reading above side-by-side Sources and App cards, with Support below. Cards stack on narrow layouts when text needs more room. A Komori illustration appears only when it fits below the cards.
 - Choose Cloudflare, Google, OpenDNS, Quad9, AdGuard DNS (unfiltered), or Device DNS under **Settings → Sources**. The choice is saved and applies to new native catalog and image lookups.
 
 ## 0.8.36

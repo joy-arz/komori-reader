@@ -21,6 +21,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -79,7 +80,8 @@ internal fun SettingsToggle(title: String, detail: String, checked: Boolean, cha
 @Composable
 internal fun SettingsNavigation(modifier: Modifier = Modifier, choose: (String) -> Unit) {
     BoxWithConstraints(modifier.fillMaxWidth().padding(vertical = ShelfSpacing.Medium)) {
-        val split = maxWidth >= 240.dp
+        val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val split = maxWidth >= 240.dp + 48.dp * (fontScale - 1f)
         Column(verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Medium)) {
             SettingsDestination("Reading", "Reader and Library", KomoriIcons.MenuBook, featured = true) { choose("Reading") }
             if (split) {
