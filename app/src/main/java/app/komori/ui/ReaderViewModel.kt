@@ -1462,6 +1462,8 @@ class ReaderViewModel(
         }
     }
 
+    internal fun chooseSourceDns(provider: SourceDnsProvider) = task { app.settings.sourceDnsProvider(provider) }
+
     fun setting(key: String, value: Boolean) = task {
         if (key == "wifi") downloadCoordinator.setWifiOnly(value)
         else app.settings.set(key, value)

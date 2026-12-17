@@ -9,8 +9,14 @@ import coil.memory.MemoryCache
 import app.komori.ui.CoverFallbackInterceptor
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 class KomoriApp : Application(), ImageLoaderFactory {
+    private val applicationScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
     internal var downloadRuntime: DownloadRuntime? = null
     internal var startupRecovery: kotlinx.coroutines.Job? = null
         private set
@@ -22,7 +28,7 @@ class KomoriApp : Application(), ImageLoaderFactory {
         super.onCreate()
         legacySourceInstall = getDatabasePath("komori.db").exists() ||
             java.io.File(filesDir, "datastore/settings.preferences_pb").exists()
-        startupRecovery = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default).launch {
+        startupRecovery = applicationScope.launch {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { AppUpdates.recoverTemporaryFiles(this@KomoriApp) }
                 runCatching { app.komori.ui.ReaderCacheFiles.clean(java.io.File(cacheDir, "reader")) }
@@ -52,7 +58,15 @@ class KomoriApp : Application(), ImageLoaderFactory {
 
     val settings by lazy { SettingsStore(this, legacySourceInstall) }
     val sessions by lazy { SourceSessions(this) }
-    val source by lazy { Sources(sessions.client(), MangaDex.client()) }
+    val source by lazy {
+        val provider = settings.sourceDnsProviders.stateIn(applicationScope, SharingStarted.Eagerly, null)
+        // OkHttp performs lookups on its own threads. Give persisted settings a bounded cold-start wait.
+        val dns = SourceDns({
+            provider.value ?: runBlocking { withTimeoutOrNull(2_500) { provider.filterNotNull().first() } }
+                ?: SourceDnsProvider.CLOUDFLARE
+        })
+        Sources(sessions.client(dns), MangaDex.client(dns))
+    }
 
     override fun newImageLoader() =
         ImageLoader.Builder(this)

@@ -7,6 +7,7 @@ import androidx.datastore.core.CorruptionException
 import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emitAll
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.retryWhen
 
 private val Context.settingsStore by preferencesDataStore("settings")
+private val sourceDnsProviderKey = stringPreferencesKey("sourceDnsProvider")
 
 data class Settings(
     val language: String = "en",
@@ -62,6 +64,7 @@ data class Settings(
     val libraryStart: String = "last",
     val lastLibraryView: String = "collection:Saved",
     val preferencesUnavailable: Boolean = false,
+    val sourceDnsProvider: SourceDnsProvider = SourceDnsProvider.CLOUDFLARE,
 )
 
 class SettingsStore(context: Context, private val legacyInstall: Boolean = false,
@@ -128,6 +131,7 @@ class SettingsStore(context: Context, private val legacyInstall: Boolean = false
                 adultSourcesConfirmed = p[booleanPreferencesKey("adultSourcesConfirmed")] ?: false,
                 libraryStart = p[stringPreferencesKey("libraryStart")] ?: "last",
                 lastLibraryView = p[stringPreferencesKey("lastLibraryView")] ?: "collection:Saved",
+                sourceDnsProvider = SourceDnsProvider.fromId(p[sourceDnsProviderKey]),
             )
         })
     }.retryWhen { failure, attempt ->
@@ -139,6 +143,19 @@ class SettingsStore(context: Context, private val legacyInstall: Boolean = false
         if (failure !is IOException) throw failure
         // Never replace the stored preferences or enable sources from an unreadable file.
         emit(Settings(enabledSources = "", autoUpdateDownload = false, preferencesUnavailable = true))
+    }
+
+    internal val sourceDnsProviders = preferences.data
+        .map { SourceDnsProvider.fromId(it[sourceDnsProviderKey]) }
+        .retryWhen { failure, attempt ->
+            if (failure !is IOException) return@retryWhen false
+            delay(minOf(attempt + 1, 6) * 5_000L)
+            true
+        }
+        .distinctUntilChanged()
+
+    suspend fun sourceDnsProvider(provider: SourceDnsProvider) {
+        preferences.edit { it[sourceDnsProviderKey] = provider.id }
     }
 
     suspend fun set(key: String, value: Boolean) {

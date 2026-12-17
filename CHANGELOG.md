@@ -1,5 +1,10 @@
 # Komori changelog
 
+## 0.8.37
+
+- Settings puts Reading above side-by-side Sources and App cards, with Support below. Cards stack on narrow layouts when text needs more room. A Komori illustration appears only when it fits below the cards.
+- Choose Cloudflare, Google, OpenDNS, Quad9, AdGuard DNS (unfiltered), or Device DNS under **Settings → Sources**. The choice is saved and applies to new native catalog and image lookups.
+
 ## 0.8.36
 
 - Find **Compress** immediately before **Settings**, now the last item in the navigation bar.
