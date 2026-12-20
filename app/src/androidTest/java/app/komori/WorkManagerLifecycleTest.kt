@@ -520,6 +520,7 @@ class WorkManagerLifecycleTest {
             val published = PublishedChapter(root)
             val identity = "committed-replacement/page-0"
             val candidate = published.replacement(identity)
+            val reader = Any()
             try {
                 assertTrue(candidate.mkdirs())
                 val predecessor = java.io.File(root, "0.img").apply { writeBytes(fixture.bytes) }
@@ -533,6 +534,11 @@ class WorkManagerLifecycleTest {
                 assertTrue(published.hasPendingCheckpoint())
                 assertTrue(predecessor.isFile)
                 writePageDigest(page)
+                ChapterFiles.reading(reader, listOf(id))
+                LocalFiles.recoverInterrupted(app)
+                assertTrue("Deferred retirement must retain its checkpoint", published.hasPendingCheckpoint())
+                assertTrue(predecessor.isFile)
+                ChapterFiles.releaseReader(reader)
                 LocalFiles.recoverInterrupted(app)
                 assertFalse(published.hasPendingCheckpoint())
                 assertFalse(predecessor.exists())
@@ -540,6 +546,7 @@ class WorkManagerLifecycleTest {
                 assertArrayEquals(fixture.bytes, page.readBytes())
                 assertEquals(row, app.dao.download(id))
             } finally {
+                ChapterFiles.releaseReader(reader)
                 app.dao.removeDownload(id)
                 root.deleteRecursively()
             }

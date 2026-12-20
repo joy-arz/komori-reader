@@ -18,6 +18,10 @@ import org.json.JSONException
 import org.json.JSONObject
 
 internal data class CompressionOutcome(val savedBytes: Long)
+internal class CompressionCleanupNeedsRepair(cause: IOException) : ContentFailure(
+    "The compressed chapter and its original are incomplete. Remaining files were kept. To download it again, remove this chapter from Downloads first.",
+    cause,
+)
 internal data class CompressionTitle(
     val id: String, val name: String, val originalChapters: Int, val compressedChapters: Int, val pendingCleanup: Int = 0,
 )
@@ -301,7 +305,7 @@ internal object ChapterCompression {
                     if (!directory(source) || originals.keys().asSequence().any { name ->
                             val file = File(source, name)
                             !regular(file) || imageDigest(file) != originals.optString(name)
-                        }) throw e
+                         }) throw CompressionCleanupNeedsRepair(e)
                     ChapterFiles.publishCompression(id) { publication.restoreCompressionPredecessor(source) }
                     syncDirectory(root)
                     recover(root, id)

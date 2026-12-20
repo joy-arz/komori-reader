@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PageContentIdentityTest {
+    @Test fun downloadRejectsManifestThatWouldFailCheckpointRecovery() {
+        val publication = PublishedChapter(java.io.File("unused"))
+        publication.requireWritableManifest("first\nsecond", 2)
+        for (manifest in listOf("first\nsecond\nunexpected", "first\n ", "first")) {
+            assertThrows(ContentFailure::class.java) { publication.requireWritableManifest(manifest, 2) }
+        }
+    }
+
     @Test fun nhentaiMediaPathsSurviveDeliveryRotationButContentOrderCountAndExtensionChange() {
         val first = listOf("https://i.nhentai.net/galleries/123/1.jpg", "https://i.nhentai.net/galleries/123/2.png")
         val rotated = first.map { it.replace("i.nhentai.net", "i3.nhentai.net") }

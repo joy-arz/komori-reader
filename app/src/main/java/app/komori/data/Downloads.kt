@@ -260,7 +260,7 @@ class ChapterDownloadWorker(context: Context, params: WorkerParameters) :
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         // The manifest tracks image identity, not expiring delivery-host URLs.
                         val identity = PageContentIdentity.manifest(sourceKey(id), urls)
-                        publication.requireWritableManifest(identity)
+                        publication.requireWritableManifest(identity, urls.size)
                         val oldManifest = File(previous, "manifest").takeIf { it.exists() }?.let { storageOperation { it.readText() } }
                         val compatible = oldManifest == identity ||
                             oldManifest != null && PageContentIdentity.legacyCompatible(sourceKey(id), oldManifest, urls)

@@ -149,7 +149,7 @@ class CompressionStorageTest {
 
     @Test fun batchResumesPendingCleanupBeforeStagingAnotherChapter() = runBlocking<Unit> {
         val original = detailedJpeg(186)
-        withChapter(listOf(original)) { pending ->
+        withChapter(listOf(original), queuePosition = 99) { pending ->
             withChapter(listOf(detailedJpeg(187))) { fresh ->
                 val root = chapterStorageRoot(app, pending.id)
                 val interruption = java.io.IOException("Interrupted retirement")
@@ -215,6 +215,37 @@ class CompressionStorageTest {
             assertFalse(ChapterCompression.isCompressed(app, fixture.id))
             assertArrayEquals(page, pageFile(app, fixture.id, 0).readBytes())
             assertRows(fixture)
+        }
+    }
+
+    @Test fun damagedReplacementWithPartiallyRetiredOriginalDoesNotBlockOtherChapters() = runBlocking<Unit> {
+        withChapter(listOf(detailedJpeg(194), detailedJpeg(195))) { damaged ->
+            withChapter(listOf(detailedJpeg(196))) { fresh ->
+                val interruption = java.io.IOException("Interrupted retirement")
+                assertSame(interruption, runCatching {
+                    ChapterCompression.compress(app, damaged.id, afterPublication = { throw interruption })
+                }.exceptionOrNull())
+                assertTrue(damaged.pages.first().delete())
+                pageFile(app, damaged.id, 0).writeText("damaged replacement")
+                val root = chapterStorageRoot(app, damaged.id)
+                val before = snapshot(root)
+                val vm = withContext(Dispatchers.Main) {
+                    ReaderViewModel(app, null, SavedStateHandle(), online = { false })
+                }
+                try {
+                    withContext(Dispatchers.Main) { vm.startCompression() }
+                    withTimeout(15_000) {
+                        vm.compression.first { !it.running && it.message?.contains("Remaining files were kept") == true }
+                    }
+                    assertTrue(ChapterCompression.isCompressed(app, fresh.id))
+                    val after = snapshot(root)
+                    assertEquals(before.keys, after.keys)
+                    before.forEach { (path, bytes) -> assertArrayEquals(path, bytes, after.getValue(path)) }
+                    assertRows(damaged)
+                } finally {
+                    vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+                }
+            }
         }
     }
 
@@ -349,6 +380,7 @@ class CompressionStorageTest {
         bytes: List<ByteArray>,
         source: String = "local",
         signed: Boolean = true,
+        queuePosition: Long = 42L,
         block: suspend (Fixture) -> Unit,
     ) {
         app.startupRecovery?.join()
@@ -357,7 +389,7 @@ class CompressionStorageTest {
         val manga = sourceId(source, "/book/$token/")
         val root = chapterStorageRoot(app, id)
         val row = Download(id, manga, "Compression fixture", bytes.size, bytes.size, "Complete",
-            dataSaver = false, queuePosition = 42L)
+            dataSaver = false, queuePosition = queuePosition)
         val progress = Progress(id, manga, "$manga-1", page = bytes.lastIndex, completed = true, scroll = 0.375f)
         try {
             assertTrue(root.mkdirs())

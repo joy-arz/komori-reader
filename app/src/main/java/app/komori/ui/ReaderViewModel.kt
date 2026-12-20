@@ -2162,7 +2162,7 @@ class ReaderViewModel(
                         val stillPending = withContext(Dispatchers.IO) {
                             ChapterCompression.hasJournal(chapterStorageRoot(app, row.releaseId))
                         }
-                        if (stillPending) {
+                        if (stillPending && e !is CompressionCleanupNeedsRepair) {
                             lastFailure = "Compression paused because ${row.label} still needs cleanup. $lastFailure"
                             break
                         }
