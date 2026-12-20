@@ -2,6 +2,7 @@
 
 ## 0.8.39
 
+- Shuffle titles in a custom library without changing its saved order. Tap Restore library order to undo the shuffle, or restart Komori to reset it.
 - Compress finishes pending cleanup before staging another chapter. If cleanup can't safely finish, it pauses the batch and keeps the files for a retry.
 - Download replacements are synced before old files are removed. After an interruption, Komori can finish cleanup for a verified replacement that was already marked complete.
 - HentaiZap Discover keeps English and Popular selected while following numbered pages. Duplicate gallery links are consolidated and malformed links no longer break the results page.

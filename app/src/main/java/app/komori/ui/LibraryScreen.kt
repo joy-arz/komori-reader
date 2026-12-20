@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.komori.data.*
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
@@ -70,6 +71,7 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
     var imagesSection by rememberSaveable { mutableStateOf(false) }
     var initialized by rememberSaveable { mutableStateOf(false) }
     val libraryGrid = rememberLazyGridState()
+    val uiScope = rememberCoroutineScope()
     var collectionName by rememberSaveable { mutableStateOf("Saved") }
     val collection = LibraryCollection.fromRoute("collection:$collectionName")
     var filters by rememberSaveable(stateSaver = LibraryFiltersSaver) { mutableStateOf(LibraryFilters()) }
@@ -111,6 +113,15 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
         initialized = true
     }
     val persistedLibrarySelection = filters.category.orEmpty()
+    val shuffledLibraries by vm.libraryShuffle.collectAsStateWithLifecycle()
+    val shuffleOrder = filters.category?.takeIf { librarySection && !imagesSection }?.let(shuffledLibraries::get)
+    val libraryTitles = remember(filters.category, manga, memberships, settings.libraryAlphabetical) {
+        val category = filters.category
+        if (category == null) emptyList() else {
+            val ids = memberships.asSequence().filter { it.categoryId == category }.map { it.mangaId }.toSet()
+            manga.filter { it.id in ids }.let { if (settings.libraryAlphabetical) it.sortedBy { book -> book.title.lowercase() } else it }
+        }
+    }
     val route = if (librarySection) "library:$persistedLibrarySelection" else "collection:${collection.label}"
     LaunchedEffect(initialized, route) {
         if (initialized) vm.libraryView(route)
@@ -244,6 +255,19 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                     ) { Text(library.name, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                 }
             }
+            filters.category?.let { category ->
+                IconButton(
+                    onClick = {
+                        vm.toggleLibraryShuffle(category, libraryTitles.map { it.id })
+                        uiScope.launch { libraryGrid.scrollToItem(0) }
+                    },
+                    enabled = shuffleOrder != null || libraryTitles.size >= 2,
+                    modifier = Modifier.size(ShelfSpacing.Target),
+                ) {
+                    if (shuffleOrder == null) Icon(KomoriIcons.Shuffle, "Shuffle library")
+                    else Icon(KomoriIcons.Sort, "Restore library order")
+                }
+            }
             if (filters.category != null) IconButton(
                 onClick = { filters = filters.copy(category = null) },
                 modifier = Modifier.size(ShelfSpacing.Target),
@@ -328,7 +352,7 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
             }
             // The remembered custom-library selection only narrows the Libraries tab.
             val appliedFilters = if (librarySection) filters else filters.copy(category = null)
-            val titles = remember(baseTitles, query, shelfById, countById, downloadedIds, categoriesByTitle, appliedFilters, settings.libraryAlphabetical) {
+            val titles = remember(baseTitles, query, shelfById, countById, downloadedIds, categoriesByTitle, appliedFilters, settings.libraryAlphabetical, shuffleOrder) {
                 filterLibraryTitles(
                     baseTitles.filter { it.title.contains(query, true) },
                     shelfById,
@@ -337,7 +361,9 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                     categoriesByTitle,
                     appliedFilters,
                 ).let {
-                    if (settings.libraryAlphabetical)
+                    if (shuffleOrder != null)
+                        it.sortedBy { book -> shuffleOrder[book.id] ?: Int.MAX_VALUE }
+                    else if (settings.libraryAlphabetical)
                         it.sortedBy { book -> book.title.lowercase() }
                     else it
                 }

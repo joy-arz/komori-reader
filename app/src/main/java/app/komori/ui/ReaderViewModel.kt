@@ -45,6 +45,24 @@ class ReaderViewModel(
         dao.observeCreators().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val downloads =
         dao.observeDownloads().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    // Display order only: deliberately exclude it from SavedStateHandle and settings.
+    private val shuffledLibraries = MutableStateFlow<Map<String, Map<String, Int>>>(emptyMap())
+    internal val libraryShuffle = shuffledLibraries.asStateFlow()
+
+    internal fun toggleLibraryShuffle(categoryId: String, normalIds: List<String>) {
+        shuffledLibraries.update { current ->
+            when {
+                categoryId in current -> current - categoryId
+                normalIds.size < 2 -> current
+                else -> {
+                    // A shuffle button should visibly change the order, including for two titles.
+                    val random = normalIds.shuffled()
+                    val order = if (random == normalIds) random.drop(1) + random.first() else random
+                    current + (categoryId to order.withIndex().associate { it.value to it.index })
+                }
+            }
+        }
+    }
     val savedImages =
         dao.observeSavedImages().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     private val uncheckedSavedImages = MutableStateFlow(emptySet<String>())
