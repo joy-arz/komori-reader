@@ -1,5 +1,7 @@
 package app.komori
 
+import app.komori.data.DownloadMaintenance
+
 import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.test.platform.app.InstrumentationRegistry
@@ -508,6 +510,47 @@ class WorkManagerLifecycleTest {
                 root.deleteRecursively()
                 app.dao.removeDownload(id)
                 client.dispatcher.executorService.shutdown()
+            }
+        }
+    }
+
+    @Test fun startupFinishesVerifiedReplacementAfterRoomAlreadyCommitted() = runBlocking<Unit> {
+        Fixture().use { fixture ->
+            app.startupRecovery?.join()
+            val id = id()
+            val root = chapterStorageRoot(app, id)
+            val published = PublishedChapter(root)
+            val identity = "committed-replacement/page-0"
+            val candidate = published.replacement(identity)
+            val reader = Any()
+            try {
+                assertTrue(candidate.mkdirs())
+                val predecessor = java.io.File(root, "0.img").apply { writeBytes(fixture.bytes) }
+                val page = java.io.File(candidate, "0.img").apply { writeBytes(fixture.bytes) }
+                java.io.File(candidate, "manifest").writeText(identity)
+                val row = Download(id, id, "Committed fixture", 1, 1, "Complete")
+                app.dao.putDownload(row)
+                ChapterFiles.locked(id) { published.publish(candidate, 1) }
+                // Complete in Room does not authorize removal when a page lacks proof.
+                LocalFiles.recoverInterrupted(app)
+                assertTrue(published.hasPendingCheckpoint())
+                assertTrue(predecessor.isFile)
+                writePageDigest(page)
+                ChapterFiles.reading(reader, listOf(id))
+                LocalFiles.recoverInterrupted(app)
+                assertTrue("Deferred retirement must retain its checkpoint", published.hasPendingCheckpoint())
+                assertTrue(predecessor.isFile)
+                ChapterFiles.releaseReader(reader)
+                assertEquals(1, DownloadMaintenance(app).scan(setOf(id)) {}.checked)
+                assertFalse(published.hasPendingCheckpoint())
+                assertFalse(predecessor.exists())
+                assertEquals(page, pageFile(app, id, 0))
+                assertArrayEquals(fixture.bytes, page.readBytes())
+                assertEquals(row, app.dao.download(id))
+            } finally {
+                ChapterFiles.releaseReader(reader)
+                app.dao.removeDownload(id)
+                root.deleteRecursively()
             }
         }
     }

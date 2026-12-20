@@ -11,6 +11,7 @@ private val generationName = Regex("generation-[0-9a-f]{64}")
 private val pageArtifact = Regex("[0-9]+[.]img([.]sha256|[.]repair)?")
 private val transferTemporary = Regex("((page-[0-9]+-|chapter-control-)[0-9]+|[0-9]+[.]img[.]sha256)[.]part")
 private const val MAX_STAGED_MANIFEST_BYTES = 16L * 1024 * 1024
+internal const val MAX_CHAPTER_PAGES = 10_000
 
 private fun storageDigest(value: String) =
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -50,23 +51,16 @@ internal class PublishedChapter(private val root: File) {
 
     fun replacement(identity: String): File = File(root, "generation-${storageDigest(identity)}")
 
-    fun prepareWorkerReplacement(directory: File): Boolean {
-        if (!ChapterCompression.hasGenerationMarker(root, current())) return false
-        ChapterCompression.syncGeneration(directory)
-        return true
-    }
-
     fun syncResumedWorkerReplacement(directory: File) {
-        if (root.listFiles().orEmpty().any { it != directory && ChapterCompression.hasGenerationMarker(root, it) }) {
-            ChapterCompression.syncGeneration(directory)
-            ChapterCompression.syncDirectory(root)
-        }
+        ChapterCompression.syncGeneration(directory)
+        ChapterCompression.syncDirectory(root)
     }
 
-    fun publish(directory: File, pages: Int, durableCheckpoint: Boolean = false) {
+    fun publish(directory: File, pages: Int) {
         check(directory.parentFile == root && generationName.matches(directory.name))
+        check(pages in 1..MAX_CHAPTER_PAGES)
         writeChapterControlFile(File(directory, ROOM_CHECKPOINT), pages.toString())
-        if (durableCheckpoint) ChapterCompression.syncDirectory(directory)
+        ChapterCompression.syncDirectory(directory)
         writeChapterControlFile(File(root, ACTIVE_GENERATION), directory.name)
     }
 
@@ -86,7 +80,7 @@ internal class PublishedChapter(private val root: File) {
             if (!regularFile(it) || it.length() !in 1..10)
                 throw StorageFailure("Could not read the pending chapter checkpoint. Existing files were kept.")
             storageOperation {
-                it.readText().toIntOrNull()?.takeIf { count -> count in 1..10_000 }
+                it.readText().toIntOrNull()?.takeIf { count -> count in 1..MAX_CHAPTER_PAGES }
                     ?: throw StorageFailure("Could not read the pending chapter checkpoint. Existing files were kept.")
             }
         }
@@ -121,9 +115,39 @@ internal class PublishedChapter(private val root: File) {
         if (!regularFile(manifest) || manifest.length() !in 1..MAX_STAGED_MANIFEST_BYTES)
             throw StorageFailure("Could not verify the published chapter manifest. The pending checkpoint was kept.")
         val identity = storageOperation { manifest.readText() }
-        val entries = identity.split('\n')
-        if (replacement(identity) != directory || entries.size != pages || entries.any { it.isBlank() })
+        if (replacement(identity) != directory || !manifestHasPages(identity, pages))
             throw StorageFailure("The published manifest does not match its pending checkpoint. Existing files were kept.")
+    }
+
+    fun verifyCheckpointPages(directory: File, pages: Int, checkActive: () -> Unit) {
+        verifyCheckpointManifest(directory, pages)
+        if (!(0 until pages).all {
+                checkActive()
+                reusablePage(directory, it, requireDigest = true)
+            })
+            throw StorageFailure("Published pages could not be verified. The pending checkpoint was kept.")
+    }
+
+    /** Caller holds the chapter lock. Do not advance Room or reclaim an unverified replacement. */
+    fun finishCommittedCheckpoint(id: String, row: Download?, checkActive: () -> Unit) {
+        if (row?.state != "Complete" || row.done != row.total) return
+        val directory = selectedDirectory()
+        if (!directory.isDirectory || Files.isSymbolicLink(directory.toPath())) return
+        val pages = pendingCheckpoint(directory) ?: return
+        if (pages != row.total) return
+        verifyCheckpointPages(directory, pages, checkActive)
+        syncResumedWorkerReplacement(directory)
+        discardSuperseded(id, directory)
+    }
+
+    private fun manifestHasPages(identity: String, pages: Int) =
+        identity.split('\n').let { it.size == pages && it.none(String::isBlank) }
+
+    fun requireWritableManifest(identity: String, pages: Int) {
+        if (identity.toByteArray().size.toLong() !in 1..MAX_STAGED_MANIFEST_BYTES)
+            throw ContentFailure("The chapter page list is too large to save safely.")
+        if (!manifestHasPages(identity, pages))
+            throw ContentFailure("The chapter page list could not be saved safely.")
     }
 
     /** Only an empty or positively owned replacement can be adopted for the new manifest. */
@@ -137,8 +161,12 @@ internal class PublishedChapter(private val root: File) {
     }
 
     /** Called under the chapter lock, after the current pending checkpoint has been handled. */
-    fun pruneSupersededStages(id: String, published: File, keep: File? = null, selectNewest: Boolean = false) {
-        if (current() != published || hasPendingCheckpointIn(published) || ChapterCompression.hasJournal(root)) return
+    fun pruneSupersededStages(id: String, published: File, keep: File? = null, selectNewest: Boolean = false) =
+        pruneSupersededStages(id, published, keep, selectNewest, roomCommitted = false)
+
+    private fun pruneSupersededStages(id: String, published: File, keep: File?, selectNewest: Boolean, roomCommitted: Boolean) {
+        if (current() != published || (!roomCommitted && hasPendingCheckpointIn(published)) ||
+            ChapterCompression.hasJournal(root)) return
         val stages = root.listFiles().orEmpty().filter {
             it != published && !hasPendingCheckpointIn(it) && ownedStage(it)
         }
@@ -170,15 +198,21 @@ internal class PublishedChapter(private val root: File) {
 
     /** Called only after publication and its Room checkpoint. Cleanup failures cannot change lookup. */
     fun discardSuperseded(id: String, directory: File) {
-        if (directory == root) return
-        File(directory, ROOM_CHECKPOINT).delete()
-        if (ChapterCompression.hasJournal(root)) return
+        if (directory == root || ChapterCompression.hasJournal(root)) return
+        val checkpoint = File(directory, ROOM_CHECKPOINT)
         runCatching {
-            pruneSupersededStages(id, directory)
-            // After a durable pointer change, any new reader can only pin the new directory.
+            if (current() != directory || (existsOrLinked(checkpoint) && !regularFile(checkpoint))) return
             ChapterFiles.requireNotReading(id)
-            root.listFiles().orEmpty().filter { regularFile(it) && (it.name == "manifest" ||
-                pageArtifact.matches(it.name)) }.forEach { it.delete() }
+            pruneSupersededStages(id, directory, keep = null, selectNewest = false, roomCommitted = true)
+            val originals = root.listFiles() ?: throw StorageFailure("Could not inspect the original chapter.")
+            originals.filter { regularFile(it) && (it.name == "manifest" || pageArtifact.matches(it.name)) }
+                .forEach { if (!it.delete()) throw StorageFailure("Could not remove an original chapter file.") }
+            if (existsOrLinked(checkpoint)) {
+                // Retain the recovery signal until predecessor retirement is durable.
+                ChapterCompression.syncDirectory(root)
+                if (!checkpoint.delete()) throw StorageFailure("Could not clear the chapter checkpoint.")
+                ChapterCompression.syncDirectory(directory)
+            }
         }
     }
 }

@@ -1,12 +1,16 @@
 package app.komori.data
 
 import java.io.IOException
+import java.net.ProtocolException
 import java.net.SocketException
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLHandshakeException
 import kotlinx.coroutines.*
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
@@ -101,6 +105,37 @@ class SourceConnectionRecoveryTest {
             assertFalse(requiresSourceAction(error))
         }
         assertEquals(2, attempts.get())
+    }
+
+    @Test fun truncatedHttpBodyRetriesOnceAndKeepsOtherProtocolFailuresDistinct() = runBlocking<Unit> {
+        for ((message, expectedCalls) in listOf("unexpected end of stream" to 2, "unexpected status line" to 1)) {
+            val attempts = AtomicInteger()
+            val client = OkHttpClient.Builder().addInterceptor {
+                attempts.incrementAndGet()
+                throw ProtocolException(message)
+            }.build()
+            val failure = runCatching {
+                sourceRequest("nhentai", SourceStage.CATALOG) {
+                    SourceConnectionRecovery(client, "nhentai", 0).read(request) { it.code }
+                }
+            }.exceptionOrNull() as SourceRequestFailure
+            assertEquals(expectedCalls, attempts.get())
+            assertEquals(expectedCalls == 2, failure.failure is SourceConnectionResetException)
+            assertEquals(expectedCalls == 2, failure.message.contains("after a retry"))
+        }
+    }
+
+    @Test fun recoversFromATruncatedBodyAfterHeadersArrive() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("incomplete ".repeat(1000))
+                .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+            server.enqueue(MockResponse().setBody("complete"))
+            val input = Request.Builder().url(server.url("/")).build()
+            val result = SourceConnectionRecovery(OkHttpClient(), "nhentai", 0)
+                .read(input) { it.body!!.string() }
+            assertEquals("complete", result)
+            assertEquals(2, server.requestCount)
+        }
     }
 
     @Test

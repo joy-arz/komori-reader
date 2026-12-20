@@ -201,9 +201,13 @@ object LocalFiles {
                 try {
                     ChapterCompression.recover(root, id)
                     val published = publication.current()
-                    // Only the worker may finish a durable Room checkpoint. Leave its files
-                    // alone here, including damaged checkpoints and unknown long-ID roots.
-                    if (!publication.hasPendingCheckpoint()) {
+                    val checkpoint = publication.pendingCheckpoint(published)
+                    if (checkpoint != null) {
+                        // Only the worker may write a new Room checkpoint. Startup can finish
+                        // retirement when Room already committed the exact published count.
+                        val owner = currentCoroutineContext()
+                        publication.finishCommittedCheckpoint(id, app.dao.download(id)) { owner.ensureActive() }
+                    } else {
                         if (published == root && sourceKey(id) == "local" && app.dao.download(id) == null) {
                             ChapterFiles.withoutReaderPins(id) { root.deleteRecursively() }
                         } else {

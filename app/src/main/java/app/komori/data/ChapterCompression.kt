@@ -18,6 +18,10 @@ import org.json.JSONException
 import org.json.JSONObject
 
 internal data class CompressionOutcome(val savedBytes: Long)
+internal class CompressionCleanupNeedsRepair(cause: IOException) : ContentFailure(
+    "The compressed chapter and its original are incomplete. Remaining files were kept. To download it again, remove this chapter from Downloads first.",
+    cause,
+)
 internal data class CompressionTitle(
     val id: String, val name: String, val originalChapters: Int, val compressedChapters: Int, val pendingCleanup: Int = 0,
 )
@@ -150,6 +154,8 @@ internal object ChapterCompression {
                 return@locked CompressionOutcome(0)
             if (isCompressed(app, releaseId)) return@locked CompressionOutcome(0)
             ChapterFiles.requireCompressionIdle()
+            val owner = currentCoroutineContext()
+            publication.finishCommittedCheckpoint(releaseId, row) { owner.ensureActive() }
             if (publication.hasPendingCheckpoint()) throw ContentFailure("Wait for the download update to finish before compressing.")
             val current = publication.current()
             val allowedPages = (0 until row.total).map { "$it.img" }
@@ -232,7 +238,6 @@ internal object ChapterCompression {
                     if (current == root) 0L else current.name.length.toLong()
                 val keptBytes = names(replacement).sumOf { it.length() } + replacement.name.length
                 if (keptBytes >= beforeBytes) return@locked CompressionOutcome(0)
-                val owner = currentCoroutineContext()
                 verifyReplacement(replacement, token, allowedPages, JSONObject(originals)) { owner.ensureActive() }
                 syncDirectory(replacement)
                 syncDirectory(root)
@@ -301,7 +306,7 @@ internal object ChapterCompression {
                     if (!directory(source) || originals.keys().asSequence().any { name ->
                             val file = File(source, name)
                             !regular(file) || imageDigest(file) != originals.optString(name)
-                        }) throw e
+                         }) throw CompressionCleanupNeedsRepair(e)
                     ChapterFiles.publishCompression(id) { publication.restoreCompressionPredecessor(source) }
                     syncDirectory(root)
                     recover(root, id)

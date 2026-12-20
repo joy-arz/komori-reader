@@ -213,6 +213,56 @@ class SourcesTest {
     private fun fixture(name: String): String =
         checkNotNull(javaClass.getResource("/sources/$name.html")).readText()
 
+    @Test fun zapEnglishPopularityFollowsNumberedPagesWithoutLosingFilters() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val source = WebSource("zap", server.url("/").toString().trimEnd('/'), MangaDex.client())
+            val card = fixture("zap-browse").substringBefore("<a rel=\"next\"")
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/search-results/"))
+            server.enqueue(MockResponse().setBody(card + """<nav class="pagination">
+                <a href="?page=2">2</a>
+            </nav>"""))
+            server.enqueue(MockResponse().setBody(card.replace("/gallery/7/", "/gallery/8/") +
+                """<nav class="pagination"><a href="http://other.invalid/search/?page=3">3</a>
+                    <a href="/tag/other/?page=3">3</a><a href="?page=1">Previous</a></nav>"""))
+            val filter = BrowseFilter(sort = "Popular", language = "en")
+            val first = source.browse("", 1, filter)
+            assertEquals("/gallery/7/", sourcePath(first.titles.single().id))
+            assertTrue("Numbered next page must remain loadable", first.hasMore)
+            val second = source.browse("", 2, filter)
+            assertEquals("/gallery/8/", sourcePath(second.titles.single().id))
+            assertFalse("Unrelated links are not pagination", second.hasMore)
+            for (page in listOf("1", "2")) {
+                val url = server.takeRequest().requestUrl!!
+                assertEquals("/search/", url.encodedPath)
+                assertEquals(page, url.queryParameter("page"))
+                assertEquals("yes", url.queryParameter("filter"))
+                assertEquals("1", url.queryParameter("en"))
+                assertEquals("1", url.queryParameter("pp"))
+                assertNull(url.queryParameter("jp"))
+                assertNull(url.queryParameter("lt"))
+                if (page == "1") assertEquals("/search-results/", server.takeRequest().requestUrl!!.encodedPath)
+            }
+        }
+    }
+
+    @Test fun zapCatalogSkipsInvalidLinksAndNormalizesSlashVariants() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val source = WebSource("zap", server.url("/").toString().trimEnd('/'), MangaDex.client())
+            val card = fixture("zap-browse").substringAfter("<section class=\"hz-gallery-results\">")
+                .substringBefore("</section>")
+            server.enqueue(MockResponse().setBody("<section class='hz-gallery-results'>" +
+                card.replace("/gallery/7/", "https://foreign.invalid/gallery/4/") +
+                card.replace("/gallery/7/", "mailto:bad") +
+                card.replace("/gallery/7/", "/gallery/8") +
+                card.replace("/gallery/7/", "/gallery/8/") +
+                card.replaceFirst("/gallery/7/", "/gallery/9/") + "</section>"))
+            val rows = source.browse("", 1, BrowseFilter()).titles
+            assertEquals(listOf("/gallery/8/", "/gallery/7/"), rows.map { sourcePath(it.id) })
+            assertTrue(rows.first().cover.isNotBlank())
+            assertEquals("A mismatched cover must not display another title", "", rows.last().cover)
+        }
+    }
+
     @Test
     fun zapUsesGalleryReaderAndCompletePageManifest() = runBlocking {
         MockWebServer().use { server ->

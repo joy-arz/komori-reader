@@ -111,6 +111,15 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
         initialized = true
     }
     val persistedLibrarySelection = filters.category.orEmpty()
+    val shuffledLibraries by vm.libraryShuffle.collectAsStateWithLifecycle()
+    val shuffleOrder = filters.category?.takeIf { librarySection && !imagesSection }?.let(shuffledLibraries::get)
+    val libraryTitles = remember(filters.category, manga, memberships, settings.libraryAlphabetical) {
+        val category = filters.category
+        if (category == null) emptyList() else {
+            val ids = memberships.asSequence().filter { it.categoryId == category }.map { it.mangaId }.toSet()
+            manga.filter { it.id in ids }.let { if (settings.libraryAlphabetical) it.sortedBy { book -> book.title.lowercase() } else it }
+        }
+    }
     val route = if (librarySection) "library:$persistedLibrarySelection" else "collection:${collection.label}"
     LaunchedEffect(initialized, route) {
         if (initialized) vm.libraryView(route)
@@ -244,6 +253,19 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                     ) { Text(library.name, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                 }
             }
+            filters.category?.let { category ->
+                IconButton(
+                    onClick = {
+                        vm.toggleLibraryShuffle(category, libraryTitles.map { it.id })
+                        libraryGrid.requestScrollToItem(0)
+                    },
+                    enabled = shuffleOrder != null || libraryTitles.size >= 2,
+                    modifier = Modifier.size(ShelfSpacing.Target),
+                ) {
+                    if (shuffleOrder == null) Icon(KomoriIcons.Shuffle, "Shuffle library")
+                    else Icon(KomoriIcons.Sort, "Restore library order")
+                }
+            }
             if (filters.category != null) IconButton(
                 onClick = { filters = filters.copy(category = null) },
                 modifier = Modifier.size(ShelfSpacing.Target),
@@ -328,7 +350,7 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
             }
             // The remembered custom-library selection only narrows the Libraries tab.
             val appliedFilters = if (librarySection) filters else filters.copy(category = null)
-            val titles = remember(baseTitles, query, shelfById, countById, downloadedIds, categoriesByTitle, appliedFilters, settings.libraryAlphabetical) {
+            val titles = remember(baseTitles, query, shelfById, countById, downloadedIds, categoriesByTitle, appliedFilters, settings.libraryAlphabetical, shuffleOrder) {
                 filterLibraryTitles(
                     baseTitles.filter { it.title.contains(query, true) },
                     shelfById,
@@ -336,10 +358,10 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                     downloadedIds,
                     categoriesByTitle,
                     appliedFilters,
-                ).let {
-                    if (settings.libraryAlphabetical)
-                        it.sortedBy { book -> book.title.lowercase() }
-                    else it
+                ).let { matches ->
+                    val normal = if (settings.libraryAlphabetical) matches.sortedBy { it.title.lowercase() } else matches
+                    if (shuffleOrder == null) normal
+                    else normal.sortedBy { shuffleOrder[it.id] ?: Int.MAX_VALUE }
                 }
             }
             val unreadCounts = remember(countById) { countById.mapValues { it.value.unread } }

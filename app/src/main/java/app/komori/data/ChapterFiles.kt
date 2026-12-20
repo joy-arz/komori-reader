@@ -63,7 +63,13 @@ object ChapterFiles {
     }
 
     internal fun requireNoPendingPublication(directory: File) {
-        if (PublishedChapter(directory).hasPendingCheckpoint())
+        val publication = PublishedChapter(directory)
+        val selected = publication.selectedDirectory()
+        // A missing compressed generation cannot hold a Room checkpoint. Explicit
+        // removal may clear the remaining files; automatic recovery still retains them.
+        if (selected != directory && !selected.exists() && !Files.isSymbolicLink(selected.toPath()) &&
+            ChapterCompression.hasJournal(directory)) return
+        if (publication.hasPendingCheckpoint())
             throw ContentFailure("A download update is still pending for this chapter. Let it finish before deleting.")
     }
 

@@ -27,6 +27,77 @@ import java.util.UUID
 class LibraryQueueUxTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @Test fun customLibraryShuffleIsScopedAndResetsOnFreshLaunch() = runBlocking<Unit> {
+        val app = compose.activity.application as KomoriApp
+        val previous = app.settings.flow.first()
+        val token = UUID.randomUUID().toString().take(8)
+        val category = LibraryCategory("shuffle-$token", "Shuffle $token")
+        val books = listOf(Manga("shuffle-a-$token", "A $token", "", ""), Manga("shuffle-b-$token", "B $token", "", ""))
+        var vm: ReaderViewModel? = null
+        fun launchLibrary() = compose.runOnUiThread {
+            vm?.viewModelScope?.cancel()
+            val fresh = ReaderViewModel(app).also { vm = it }
+            compose.activity.setContent {
+                MaterialTheme { Surface(Modifier.fillMaxSize().systemBarsPadding()) { Library(fresh) {} } }
+            }
+        }
+        fun assertOrder(first: Manga, second: Manga) {
+            compose.waitUntil(5000) { books.all { compose.onAllNodesWithText(it.title).fetchSemanticsNodes().isNotEmpty() } }
+            val left = compose.onNodeWithText(first.title).getUnclippedBoundsInRoot()
+            val right = compose.onNodeWithText(second.title).getUnclippedBoundsInRoot()
+            assertTrue("Expected ${first.title} before ${second.title}", left.top < right.top ||
+                (left.top == right.top && left.left < right.left))
+        }
+        try {
+            compose.runOnUiThread { compose.activity.setContent {} }
+            compose.waitForIdle()
+            app.dao.putCategory(category)
+            books.forEachIndexed { index, book ->
+                app.dao.putManga(book)
+                app.dao.putShelf(Shelf(book.id, saved = true, touched = Long.MAX_VALUE - index))
+                app.dao.putMembership(CategoryMembership(book.id, category.id))
+            }
+            app.settings.set("compact", true)
+            app.settings.libraryView("library:${category.id}", true)
+            launchLibrary()
+            val shuffle = compose.onNodeWithContentDescription("Shuffle library")
+            val restore = compose.onNodeWithContentDescription("Restore library order")
+            assertOrder(books[0], books[1])
+            shuffle.assertIsEnabled().performClick()
+            assertOrder(books[1], books[0])
+            restore.performClick()
+            assertOrder(books[0], books[1])
+            shuffle.performClick()
+
+            compose.onNodeWithText("Collection").performClick()
+            restore.assertDoesNotExist()
+            assertOrder(books[0], books[1])
+            compose.onNodeWithText("Libraries").performClick()
+            assertOrder(books[1], books[0])
+
+            // Compose recreation alone may preserve state; a fresh app ViewModel must not.
+            compose.runOnUiThread { compose.activity.setContent {} }
+            compose.waitForIdle()
+            launchLibrary()
+            assertOrder(books[0], books[1])
+            shuffle.assertIsEnabled()
+            restore.assertDoesNotExist()
+            assertEquals(books.map { it.id }.toSet(),
+                app.dao.backupMemberships().filter { it.categoryId == category.id }.map { it.mangaId }.toSet())
+        } finally {
+            compose.runOnUiThread { vm?.viewModelScope?.cancel(); compose.activity.setContent {} }
+            app.settings.set("compact", previous.compact)
+            app.settings.libraryView(previous.libraryStart, true)
+            app.settings.libraryView(previous.lastLibraryView)
+            app.dao.deleteCategory(category.id)
+            val db = app.database.openHelper.writableDatabase
+            books.forEach {
+                db.execSQL("DELETE FROM shelf WHERE mangaId = ?", arrayOf(it.id))
+                db.execSQL("DELETE FROM manga WHERE id = ?", arrayOf(it.id))
+            }
+        }
+    }
+
     @Test fun libraryTabsPersistLastAndPinnedViewsWithoutLeakingIntoCollections() = runBlocking<Unit> {
         val app = compose.activity.application as KomoriApp
         val previous = app.settings.flow.first()
