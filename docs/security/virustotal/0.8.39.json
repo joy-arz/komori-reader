@@ -1,0 +1,19 @@
+{
+  "version": "0.8.39",
+  "sha256": "bbaea13e4ed446a65a543d220b0812d3540fd507849af7f3d84a730309f0d681",
+  "apk_size": 7594254,
+  "report_url": "https://www.virustotal.com/gui/file/bbaea13e4ed446a65a543d220b0812d3540fd507849af7f3d84a730309f0d681/detection",
+  "recorded_at": "2026-12-20T06:33:59+00:00",
+  "status": "completed",
+  "source": "virustotal-api",
+  "stats": {
+    "malicious": 0,
+    "suspicious": 0,
+    "undetected": 67,
+    "harmless": 0,
+    "timeout": 0,
+    "confirmed-timeout": 0,
+    "failure": 0,
+    "type-unsupported": 6
+  }
+}
