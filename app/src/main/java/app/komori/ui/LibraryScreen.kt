@@ -41,7 +41,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.komori.data.*
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 
 @Composable
 internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
@@ -71,7 +70,6 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
     var imagesSection by rememberSaveable { mutableStateOf(false) }
     var initialized by rememberSaveable { mutableStateOf(false) }
     val libraryGrid = rememberLazyGridState()
-    val uiScope = rememberCoroutineScope()
     var collectionName by rememberSaveable { mutableStateOf("Saved") }
     val collection = LibraryCollection.fromRoute("collection:$collectionName")
     var filters by rememberSaveable(stateSaver = LibraryFiltersSaver) { mutableStateOf(LibraryFilters()) }
@@ -259,7 +257,7 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                 IconButton(
                     onClick = {
                         vm.toggleLibraryShuffle(category, libraryTitles.map { it.id })
-                        uiScope.launch { libraryGrid.scrollToItem(0) }
+                        libraryGrid.requestScrollToItem(0)
                     },
                     enabled = shuffleOrder != null || libraryTitles.size >= 2,
                     modifier = Modifier.size(ShelfSpacing.Target),
@@ -360,12 +358,10 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
                     downloadedIds,
                     categoriesByTitle,
                     appliedFilters,
-                ).let {
-                    if (shuffleOrder != null)
-                        it.sortedBy { book -> shuffleOrder[book.id] ?: Int.MAX_VALUE }
-                    else if (settings.libraryAlphabetical)
-                        it.sortedBy { book -> book.title.lowercase() }
-                    else it
+                ).let { matches ->
+                    val normal = if (settings.libraryAlphabetical) matches.sortedBy { it.title.lowercase() } else matches
+                    if (shuffleOrder == null) normal
+                    else normal.sortedBy { shuffleOrder[it.id] ?: Int.MAX_VALUE }
                 }
             }
             val unreadCounts = remember(countById) { countById.mapValues { it.value.unread } }
