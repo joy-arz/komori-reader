@@ -205,13 +205,8 @@ object LocalFiles {
                     if (checkpoint != null) {
                         // Only the worker may write a new Room checkpoint. Startup can finish
                         // retirement when Room already committed the exact published count.
-                        val row = app.dao.download(id)
-                        if (row?.state == "Complete" && row.total == checkpoint && row.done == checkpoint) {
-                            val owner = currentCoroutineContext()
-                            publication.verifyCheckpointPages(published, checkpoint) { owner.ensureActive() }
-                            publication.syncResumedWorkerReplacement(published)
-                            publication.discardSuperseded(id, published)
-                        }
+                        val owner = currentCoroutineContext()
+                        publication.finishCommittedCheckpoint(id, app.dao.download(id)) { owner.ensureActive() }
                     } else {
                         if (published == root && sourceKey(id) == "local" && app.dao.download(id) == null) {
                             ChapterFiles.withoutReaderPins(id) { root.deleteRecursively() }

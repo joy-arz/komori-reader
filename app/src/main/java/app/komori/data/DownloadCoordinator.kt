@@ -66,7 +66,23 @@ internal class DownloadCoordinator(
                     if (app.dao.download(id) == null) return@withContext
                     val directory = chapterStorageRoot(app, id)
                     ChapterFiles.requireNotReading(id)
-                    ChapterFiles.requireNoPendingPublication(directory)
+                    try {
+                        ChapterFiles.requireNoPendingPublication(directory)
+                    } catch (pending: ContentFailure) {
+                        // Don't wait behind a worker before cancelling it. Resume only
+                        // cleanup for an already committed replacement whose lock is free.
+                        ChapterFiles.tryLocked(id) {
+                            val owner = currentCoroutineContext()
+                            try {
+                                PublishedChapter(directory).finishCommittedCheckpoint(id, app.dao.download(id)) {
+                                    owner.ensureActive()
+                                }
+                            } catch (_: IOException) {
+                                throw pending
+                            }
+                        }
+                        ChapterFiles.requireNoPendingPublication(directory)
+                    }
                     currentCoroutineContext().ensureActive()
                     settle = true
                     cancelDeletedWork(id)

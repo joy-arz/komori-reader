@@ -128,6 +128,18 @@ internal class PublishedChapter(private val root: File) {
             throw StorageFailure("Published pages could not be verified. The pending checkpoint was kept.")
     }
 
+    /** Caller holds the chapter lock. Do not advance Room or reclaim an unverified replacement. */
+    fun finishCommittedCheckpoint(id: String, row: Download?, checkActive: () -> Unit) {
+        if (row?.state != "Complete" || row.done != row.total) return
+        val directory = selectedDirectory()
+        if (!directory.isDirectory || Files.isSymbolicLink(directory.toPath())) return
+        val pages = pendingCheckpoint(directory) ?: return
+        if (pages != row.total) return
+        verifyCheckpointPages(directory, pages, checkActive)
+        syncResumedWorkerReplacement(directory)
+        discardSuperseded(id, directory)
+    }
+
     private fun manifestHasPages(identity: String, pages: Int) =
         identity.split('\n').let { it.size == pages && it.none(String::isBlank) }
 

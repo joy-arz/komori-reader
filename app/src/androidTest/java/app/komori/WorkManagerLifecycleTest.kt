@@ -1,5 +1,7 @@
 package app.komori
 
+import app.komori.data.DownloadMaintenance
+
 import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.test.platform.app.InstrumentationRegistry
@@ -539,7 +541,7 @@ class WorkManagerLifecycleTest {
                 assertTrue("Deferred retirement must retain its checkpoint", published.hasPendingCheckpoint())
                 assertTrue(predecessor.isFile)
                 ChapterFiles.releaseReader(reader)
-                LocalFiles.recoverInterrupted(app)
+                assertEquals(1, DownloadMaintenance(app).scan(setOf(id)) {}.checked)
                 assertFalse(published.hasPendingCheckpoint())
                 assertFalse(predecessor.exists())
                 assertEquals(page, pageFile(app, id, 0))

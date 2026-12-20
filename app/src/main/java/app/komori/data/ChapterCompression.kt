@@ -154,6 +154,8 @@ internal object ChapterCompression {
                 return@locked CompressionOutcome(0)
             if (isCompressed(app, releaseId)) return@locked CompressionOutcome(0)
             ChapterFiles.requireCompressionIdle()
+            val owner = currentCoroutineContext()
+            publication.finishCommittedCheckpoint(releaseId, row) { owner.ensureActive() }
             if (publication.hasPendingCheckpoint()) throw ContentFailure("Wait for the download update to finish before compressing.")
             val current = publication.current()
             val allowedPages = (0 until row.total).map { "$it.img" }
@@ -236,7 +238,6 @@ internal object ChapterCompression {
                     if (current == root) 0L else current.name.length.toLong()
                 val keptBytes = names(replacement).sumOf { it.length() } + replacement.name.length
                 if (keptBytes >= beforeBytes) return@locked CompressionOutcome(0)
-                val owner = currentCoroutineContext()
                 verifyReplacement(replacement, token, allowedPages, JSONObject(originals)) { owner.ensureActive() }
                 syncDirectory(replacement)
                 syncDirectory(root)

@@ -10,6 +10,7 @@ import app.komori.data.ChapterCompression
 import app.komori.data.ChapterFiles
 import app.komori.data.ContentFailure
 import app.komori.data.Download
+import app.komori.data.DownloadCoordinator
 import app.komori.data.ImageFormats
 import app.komori.data.LocalFiles
 import app.komori.data.Manga
@@ -226,7 +227,7 @@ class CompressionStorageTest {
                     ChapterCompression.compress(app, damaged.id, afterPublication = { throw interruption })
                 }.exceptionOrNull())
                 assertTrue(damaged.pages.first().delete())
-                pageFile(app, damaged.id, 0).writeText("damaged replacement")
+                assertTrue(chapterDirectory(app, damaged.id).deleteRecursively())
                 val root = chapterStorageRoot(app, damaged.id)
                 val before = snapshot(root)
                 val vm = withContext(Dispatchers.Main) {
@@ -242,6 +243,9 @@ class CompressionStorageTest {
                     assertEquals(before.keys, after.keys)
                     before.forEach { (path, bytes) -> assertArrayEquals(path, bytes, after.getValue(path)) }
                     assertRows(damaged)
+                    DownloadCoordinator(app).delete(damaged.row)
+                    assertNull(app.dao.download(damaged.id))
+                    assertFalse(root.exists())
                 } finally {
                     vm.viewModelScope.coroutineContext.job.cancelAndJoin()
                 }
