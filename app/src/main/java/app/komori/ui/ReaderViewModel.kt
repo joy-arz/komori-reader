@@ -2111,14 +2111,19 @@ class ReaderViewModel(
     private val compressionTitles = combine(downloads, library, compressionRevision) { rows, books, _ ->
         withContext(Dispatchers.IO) {
             val titles = books.associateBy { it.id }
-            rows.filter { it.state == "Complete" && it.total > 0 && it.done == it.total }.groupBy { it.mangaId }
+            rows.mapNotNull { row ->
+                val pending = ChapterCompression.hasJournal(chapterStorageRoot(app, row.releaseId))
+                if (row.canCompress || pending) row to pending else null
+            }.groupBy { (row, _) -> row.mangaId }
                 .map { (id, chapters) ->
-                    val compressed = chapters.count { ChapterCompression.isCompressed(app, it.releaseId) }
-                    val pending = chapters.count { ChapterCompression.hasJournal(chapterStorageRoot(app, it.releaseId)) }
-                    CompressionTitle(id, titles[id]?.title ?: chapters.first().label, chapters.size - compressed, compressed, pending)
+                    val complete = chapters.map { (row, _) -> row }.filter { it.canCompress }
+                    val compressed = complete.count { ChapterCompression.isCompressed(app, it.releaseId) }
+                    val pending = chapters.count { (_, pending) -> pending }
+                    CompressionTitle(id, titles[id]?.title ?: chapters.first().first.label, complete.size - compressed, compressed, pending)
                 }.sortedBy { it.name.lowercase(java.util.Locale.ROOT) }
         }
     }
+    private val Download.canCompress get() = state == "Complete" && total > 0 && done == total
     internal val compression = combine(compressionTitles, compressionStatus) { titles, status -> status.copy(titles = titles) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CompressionUiState())
 
@@ -2133,11 +2138,11 @@ class ReaderViewModel(
             try {
                 compressionStatus.value = CompressionUiState(running = true, message = "Checking downloaded chapters…")
                 val rows = withContext(Dispatchers.IO) {
-                    app.dao.observeDownloads().first().filter {
-                        it.state == "Complete" && it.total > 0 && it.done == it.total &&
-                            (ChapterCompression.hasJournal(chapterStorageRoot(app, it.releaseId)) ||
-                                !ChapterCompression.isCompressed(app, it.releaseId))
-                    }
+                    app.dao.observeDownloads().first().mapNotNull { row ->
+                        val pending = ChapterCompression.hasJournal(chapterStorageRoot(app, row.releaseId))
+                        if (pending || (row.canCompress && !ChapterCompression.isCompressed(app, row.releaseId)))
+                            row to pending else null
+                    }.sortedByDescending { (_, pending) -> pending }.map { (row, _) -> row }
                 }
                 compressionStatus.update { it.copy(total = rows.size) }
                 for ((index, row) in rows.withIndex()) {
@@ -2154,6 +2159,13 @@ class ReaderViewModel(
                     } catch (e: IOException) {
                         failed++
                         lastFailure = connectionMessage(e)
+                        val stillPending = withContext(Dispatchers.IO) {
+                            ChapterCompression.hasJournal(chapterStorageRoot(app, row.releaseId))
+                        }
+                        if (stillPending) {
+                            lastFailure = "Compression paused because ${row.label} still needs cleanup. $lastFailure"
+                            break
+                        }
                     } finally {
                         compressionStatus.update { it.copy(completed = index + 1) }
                     }

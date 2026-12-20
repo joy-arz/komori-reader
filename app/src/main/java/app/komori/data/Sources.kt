@@ -1085,12 +1085,24 @@ class WebSource(
             }
             builder
         }
-        val d = document(url.build().toString().removePrefix(base))
-        val more = if (key == "zap") d.selectFirst("a[rel=next]") != null
+        val request = url.build()
+        val d = document(request.toString().removePrefix(base))
+        val more = if (key == "zap") zapHasNextListingPage(d, page)
             else d.select(".pagination li:not(.disabled) a[href]").any {
-                it.absUrl("href").toHttpUrl().queryParameter("page")?.toIntOrNull() == page + 1
+                it.absUrl("href").toHttpUrlOrNull()?.queryParameter("page")?.toIntOrNull() == page + 1
             }
         return BrowsePage(parseGalleryBrowse(d), more)
+    }
+
+    private fun zapHasNextListingPage(doc: Document, page: Int): Boolean {
+        val listing = doc.location().toHttpUrlOrNull()?.takeIf(::sourceOriginMatches) ?: return false
+        return doc.select("a[rel=next][href], .pagination a[href]").any { link ->
+            if (link.closest(".disabled, [aria-disabled=true]") != null) return@any false
+            val url = link.absUrl("href").toHttpUrlOrNull() ?: return@any false
+            // Use the link as a signal only. The next request is rebuilt from the active filters.
+            sourceOriginMatches(url) && url.encodedPath.trimEnd('/') == listing.encodedPath.trimEnd('/') &&
+                url.queryParameter("page")?.toLongOrNull() == page.toLong() + 1
+        }
     }
 
     private fun parseGalleryBrowse(d: Document): List<Manga> =
@@ -1100,8 +1112,14 @@ class WebSource(
                     ?: return@mapNotNull null
                 val img = card.selectFirst(if (key == "zap") ".hz-gallery-card__cover img" else ".inner_thumb img")
                     ?: return@mapNotNull null
-                val path = link.absUrl("href").toHttpUrl().encodedPath
+                val gallery = link.absUrl("href").toHttpUrlOrNull()?.takeIf(::sourceOriginMatches)
+                    ?: return@mapNotNull null
+                val path = gallery.encodedPath.removeSuffix("/") + "/"
                 if (!Regex("/gallery/\\d+/").matches(path) || link.text().isBlank()) return@mapNotNull null
+                val linkedGallery = img.closest("a[href]")?.absUrl("href")?.toHttpUrlOrNull()
+                    ?.takeIf { Regex("/gallery/\\d+/?").matches(it.encodedPath) }
+                val coverMatches = linkedGallery == null ||
+                    sourceOriginMatches(linkedGallery) && linkedGallery.encodedPath.removeSuffix("/") + "/" == path
                 val languages = card.select("a[href]").mapNotNull { a ->
                     val url = a.absUrl("href").toHttpUrlOrNull()
                     if (url?.host == base.toHttpUrl().host &&
@@ -1116,7 +1134,7 @@ class WebSource(
                     }
                 }
                 Manga(sourceId(key, path), link.text(), "",
-                    img.absUrl(if (img.hasAttr("data-src")) "data-src" else "src"),
+                    if (coverMatches) img.absUrl(if (img.hasAttr("data-src")) "data-src" else "src") else "",
                     tagsJson = coverLanguageTags(languages))
             }.distinctBy { it.id }
 

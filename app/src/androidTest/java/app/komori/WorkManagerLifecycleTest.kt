@@ -511,4 +511,38 @@ class WorkManagerLifecycleTest {
             }
         }
     }
+
+    @Test fun startupFinishesVerifiedReplacementAfterRoomAlreadyCommitted() = runBlocking<Unit> {
+        Fixture().use { fixture ->
+            app.startupRecovery?.join()
+            val id = id()
+            val root = chapterStorageRoot(app, id)
+            val published = PublishedChapter(root)
+            val identity = "committed-replacement/page-0"
+            val candidate = published.replacement(identity)
+            try {
+                assertTrue(candidate.mkdirs())
+                val predecessor = java.io.File(root, "0.img").apply { writeBytes(fixture.bytes) }
+                val page = java.io.File(candidate, "0.img").apply { writeBytes(fixture.bytes) }
+                java.io.File(candidate, "manifest").writeText(identity)
+                val row = Download(id, id, "Committed fixture", 1, 1, "Complete")
+                app.dao.putDownload(row)
+                ChapterFiles.locked(id) { published.publish(candidate, 1) }
+                // Complete in Room does not authorize removal when a page lacks proof.
+                LocalFiles.recoverInterrupted(app)
+                assertTrue(published.hasPendingCheckpoint())
+                assertTrue(predecessor.isFile)
+                writePageDigest(page)
+                LocalFiles.recoverInterrupted(app)
+                assertFalse(published.hasPendingCheckpoint())
+                assertFalse(predecessor.exists())
+                assertEquals(page, pageFile(app, id, 0))
+                assertArrayEquals(fixture.bytes, page.readBytes())
+                assertEquals(row, app.dao.download(id))
+            } finally {
+                app.dao.removeDownload(id)
+                root.deleteRecursively()
+            }
+        }
+    }
 }

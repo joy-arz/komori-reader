@@ -218,11 +218,8 @@ class ChapterDownloadWorker(context: Context, params: WorkerParameters) :
                         val previous = publication.current()
                         val checkpoint = publication.pendingCheckpoint(previous)
                         if (checkpoint != null) {
-                            publication.verifyCheckpointManifest(previous, checkpoint)
-                            if (!(0 until checkpoint).all { page ->
-                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                                reusablePage(previous, page, requireDigest = true)
-                            }) throw StorageFailure("Published pages could not be verified. The pending checkpoint was kept.")
+                            val owner = kotlinx.coroutines.currentCoroutineContext()
+                            publication.verifyCheckpointPages(previous, checkpoint) { owner.ensureActive() }
                             publication.syncResumedWorkerReplacement(previous)
                             // Publication is already durable. Process death between the
                             // pointer switch and the Room write does not require the source.
@@ -258,9 +255,12 @@ class ChapterDownloadWorker(context: Context, params: WorkerParameters) :
                         val urls = source.pages(id, record.dataSaver)
                         if (urls.isEmpty())
                             throw ContentFailure("This release has no downloadable pages.")
+                        if (urls.size > MAX_CHAPTER_PAGES)
+                            throw ContentFailure("This release has too many pages to download safely.")
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         // The manifest tracks image identity, not expiring delivery-host URLs.
                         val identity = PageContentIdentity.manifest(sourceKey(id), urls)
+                        publication.requireWritableManifest(identity)
                         val oldManifest = File(previous, "manifest").takeIf { it.exists() }?.let { storageOperation { it.readText() } }
                         val compatible = oldManifest == identity ||
                             oldManifest != null && PageContentIdentity.legacyCompatible(sourceKey(id), oldManifest, urls)
@@ -347,10 +347,10 @@ class ChapterDownloadWorker(context: Context, params: WorkerParameters) :
                         }
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         if (replacing) {
-                            val durable = publication.prepareWorkerReplacement(directory)
+                            ChapterCompression.syncGeneration(directory)
                             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                            ChapterFiles.publishReplacement(id) { publication.publish(directory, urls.size, durable) }
-                            if (durable) ChapterCompression.syncDirectory(root)
+                            ChapterFiles.publishReplacement(id) { publication.publish(directory, urls.size) }
+                            ChapterCompression.syncDirectory(root)
                         }
                         record = record.copy(total = urls.size, done = completed)
                         persist("Complete")
@@ -409,7 +409,7 @@ class ChapterDownloadWorker(context: Context, params: WorkerParameters) :
     }
 }
 
-private fun reusablePage(directory: File, index: Int, requireDigest: Boolean): Boolean {
+internal fun reusablePage(directory: File, index: Int, requireDigest: Boolean): Boolean {
     val file = File(directory, "$index.img")
     val signature = File(directory, "${file.name}.sha256")
     if (File(directory, "$index.img.repair").exists() || !validImage(file)) return false

@@ -1,6 +1,7 @@
 package app.komori.data
 
 import java.io.IOException
+import java.net.ProtocolException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.delay
 import okhttp3.ConnectionPool
@@ -31,6 +32,10 @@ internal class SourceConnectionRecovery(
     }
     @Volatile private var compatibilityUntil: Long? = null
 
+    private fun interruptedResponse(error: IOException): Boolean =
+        isConnectionReset(error) ||
+            (error is ProtocolException && error.message.equals("unexpected end of stream", ignoreCase = true))
+
     suspend fun <T> read(request: Request, consume: (Response) -> T): T {
         if (source != "nhentai" || request.method != "GET")
             return client.newCall(request).readResponse(consume)
@@ -40,7 +45,7 @@ internal class SourceConnectionRecovery(
                 .newCall(request)
                 .readResponse(consume)
         } catch (error: IOException) {
-            if (!isConnectionReset(error)) throw error
+            if (!interruptedResponse(error)) throw error
         }
         delay(retryDelayMillis)
         try {
@@ -52,7 +57,7 @@ internal class SourceConnectionRecovery(
                 if (usingCompatibility) null else clock() + TimeUnit.MINUTES.toNanos(15)
             return result
         } catch (error: IOException) {
-            if (isConnectionReset(error)) throw SourceConnectionResetException(source, error)
+            if (interruptedResponse(error)) throw SourceConnectionResetException(source, error)
             throw error
         }
     }

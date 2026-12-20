@@ -15,6 +15,7 @@ import app.komori.data.LocalFiles
 import app.komori.data.Manga
 import app.komori.data.Progress
 import app.komori.data.PublishedChapter
+import app.komori.data.Shelf
 import app.komori.data.StorageFailure
 import app.komori.data.chapterDirectory
 import app.komori.data.chapterStorageRoot
@@ -37,10 +38,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -144,6 +147,46 @@ class CompressionStorageTest {
         }
     }
 
+    @Test fun batchResumesPendingCleanupBeforeStagingAnotherChapter() = runBlocking<Unit> {
+        val original = detailedJpeg(186)
+        withChapter(listOf(original)) { pending ->
+            withChapter(listOf(detailedJpeg(187))) { fresh ->
+                val root = chapterStorageRoot(app, pending.id)
+                val interruption = java.io.IOException("Interrupted retirement")
+                assertSame(interruption, runCatching {
+                    ChapterCompression.compress(app, pending.id, afterPublication = { throw interruption })
+                }.exceptionOrNull())
+                // The active replacement is intact, but recovery must not unlink a changed predecessor.
+                pending.pages.single().writeText("unexpected predecessor bytes")
+                val vm = withContext(Dispatchers.Main) {
+                    ReaderViewModel(app, null, SavedStateHandle(), online = { false })
+                }
+                try {
+                    withContext(Dispatchers.Main) { vm.startCompression() }
+                    val paused = withTimeout(15_000) {
+                        vm.compression.first { !it.running && it.message?.contains("still needs cleanup") == true }
+                    }
+                    assertEquals(1, paused.completed)
+                    assertTrue(ChapterCompression.hasJournal(root))
+                    assertUnchanged(fresh)
+
+                    pending.pages.single().writeBytes(original)
+                    withContext(Dispatchers.Main) { vm.startCompression() }
+                    withTimeout(15_000) {
+                        vm.compression.first { !it.running && it.message?.startsWith("1 compressed") == true }
+                    }
+                    assertFalse(ChapterCompression.hasJournal(root))
+                    assertFalse(pending.pages.single().exists())
+                    assertTrue(ChapterCompression.isCompressed(app, fresh.id))
+                    assertRows(pending)
+                    assertRows(fresh)
+                } finally {
+                    vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+                }
+            }
+        }
+    }
+
     @Test fun durableDownloadReplacementCanRetireACompressedGeneration() = runBlocking<Unit> {
         withChapter(listOf(detailedJpeg(191))) { fixture ->
             assertTrue(ChapterCompression.compress(app, fixture.id).savedBytes > 0)
@@ -158,9 +201,8 @@ class CompressionStorageTest {
                 assertTrue(staged.mkdir())
                 File(staged, "manifest").writeText(manifest)
                 File(staged, "0.img").apply { writeBytes(page); writePageDigest(this) }
-                val durable = publication.prepareWorkerReplacement(staged)
-                assertTrue(durable)
-                ChapterFiles.publishReplacement(fixture.id) { publication.publish(staged, 1, durable) }
+                ChapterCompression.syncGeneration(staged)
+                ChapterFiles.publishReplacement(fixture.id) { publication.publish(staged, 1) }
                 assertEquals(1, publication.pendingCheckpoint(staged))
                 assertTrue(compressed.isDirectory)
                 publication.syncResumedWorkerReplacement(staged)
@@ -247,18 +289,33 @@ class CompressionStorageTest {
 
     @Test fun offlineReaderUsesTheCompressedPageUnderTheSameReleaseId() = runBlocking<Unit> {
         withChapter(listOf(detailedJpeg(196)), source = "weeb") { fixture ->
-            assertTrue(ChapterCompression.compress(app, fixture.id).savedBytes > 0)
-            val release = Release(fixture.id, fixture.row.mangaId, "1", null, "", "en", emptyList(), "", 1)
-            val vm = withContext(Dispatchers.Main) { ReaderViewModel(app, null, SavedStateHandle(), online = { false }) }
+            val title = Manga(fixture.row.mangaId, "Compression identity fixture", "Saved description", "")
+            val shelf = Shelf(title.id, saved = true, liked = true, lastRelease = fixture.id)
             try {
-                val page = vm.pageFileFor(release, 0)
-                assertEquals(pageFile(app, fixture.id, 0), page)
-                assertNotEquals(fixture.pages.single(), page)
-                assertTrue(validImage(page))
-                assertRows(fixture)
+                app.dao.putManga(title)
+                app.dao.putShelf(shelf)
+                val mangaIds = app.dao.allMangaIds().toSet()
+                val libraryEntries = app.dao.backupShelf()
+                assertTrue(ChapterCompression.compress(app, fixture.id).savedBytes > 0)
+                assertEquals("Compression must not create another title", mangaIds, app.dao.allMangaIds().toSet())
+                assertEquals("Compression must preserve the saved title", title, app.dao.manga(title.id))
+                assertEquals("Compression must not change Library entries", libraryEntries, app.dao.backupShelf())
+                val release = Release(fixture.id, title.id, "1", null, "", "en", emptyList(), "", 1)
+                val vm = withContext(Dispatchers.Main) { ReaderViewModel(app, null, SavedStateHandle(), online = { false }) }
+                try {
+                    val page = vm.pageFileFor(release, 0)
+                    assertEquals(pageFile(app, fixture.id, 0), page)
+                    assertNotEquals(fixture.pages.single(), page)
+                    assertTrue(validImage(page))
+                    assertRows(fixture)
+                } finally {
+                    withContext(Dispatchers.Main) { vm.closeReader() }
+                    vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+                }
             } finally {
-                withContext(Dispatchers.Main) { vm.closeReader() }
-                vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+                val db = app.database.openHelper.writableDatabase
+                db.execSQL("DELETE FROM shelf WHERE mangaId = ?", arrayOf(title.id))
+                db.execSQL("DELETE FROM manga WHERE id = ?", arrayOf(title.id))
             }
         }
     }
