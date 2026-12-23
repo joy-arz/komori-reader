@@ -170,7 +170,7 @@ class UpgradePreservationTest {
         assertEquals("collection:Downloaded", settings.lastLibraryView)
         assertEquals(listOf(search), savedSearches(settings.savedSearches))
         assertEquals("mangadex,weeb,asura,demonic,atsu", settings.sources)
-        assertEquals(setOf("mangadex", "weeb", "asura", "demonic", "atsu"), settings.enabledSources.split(',').toSet())
+        assertEquals(setOf("weeb", "asura", "demonic", "atsu"), settings.enabledSources.split(',').toSet())
         assertFalse(settings.adultSourcesConfirmed)
 
         assertEquals(pagePaths.joinToString("\n"), File(chapterDirectory(app, CHAPTER), "manifest").readText())

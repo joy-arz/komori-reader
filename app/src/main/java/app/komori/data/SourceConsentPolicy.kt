@@ -1,9 +1,9 @@
 package app.komori.data
 
 object SourceConsentPolicy {
-    val adultSources = setOf("zap", "imhentai", "nhentai", "manhwa18", "manhwa18cc", "atsuadult")
+    val adultSources = setOf("zap", "imhentai", "nhentai", "manhwa18", "manhwa18cc", "atsuadult") + indonesianSources
     const val defaultEnabled = "asura,hive,demonic,weeb,atsu"
-    const val legacyEnabled = "demonic,weeb,mangadex,zap,imhentai,nhentai,manhwa18,manhwa18cc"
+    const val legacyEnabled = "demonic,weeb,zap,imhentai,nhentai,manhwa18,manhwa18cc"
 
     data class Initial(val enabled: String, val confirmed: Boolean)
 
@@ -25,6 +25,6 @@ object SourceConsentPolicy {
 
     /** This gates catalog diagnostics and browser launch, not access to saved titles. */
     fun canUseSourceTools(source: String, settings: Settings): Boolean =
-        !settings.preferencesUnavailable && source in sourceNames && (source !in adultSources ||
+        !settings.preferencesUnavailable && source in selectableSourceNames && (source !in adultSources ||
             settings.adultSourcesConfirmed && source in settings.enabledSources.split(','))
 }

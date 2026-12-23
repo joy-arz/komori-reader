@@ -18,6 +18,7 @@ import org.json.JSONException
 import org.json.JSONObject
 
 internal data class CompressionOutcome(val savedBytes: Long)
+internal class CompressionReaderBusy : ContentFailure("Close the reader, then resume compression.")
 internal class CompressionCleanupNeedsRepair(cause: IOException) : ContentFailure(
     "The compressed chapter and its original are incomplete. Remaining files were kept. To download it again, remove this chapter from Downloads first.",
     cause,
@@ -31,6 +32,7 @@ internal data class CompressionUiState(
     val message: String? = null,
     val completed: Int = 0,
     val total: Int = 0,
+    val resumable: Boolean = false,
 )
 
 /** Filesystem-only replacement; compression never writes a download or library row. */
@@ -143,6 +145,7 @@ internal object ChapterCompression {
     suspend fun compress(
         app: KomoriApp, releaseId: String, availableBytes: (File) -> Long = { it.usableSpace },
         afterPublication: () -> Unit = {},
+        batchId: String? = null,
         progress: (String) -> Unit = {},
     ): CompressionOutcome = withContext(Dispatchers.IO) {
         ChapterFiles.locked(releaseId) {
@@ -152,7 +155,11 @@ internal object ChapterCompression {
             val row = app.dao.download(releaseId)
             if (row == null || row.state != "Complete" || row.done != row.total || row.total !in 1..MAX_PAGES)
                 return@locked CompressionOutcome(0)
-            if (isCompressed(app, releaseId)) return@locked CompressionOutcome(0)
+            if (isCompressed(app, releaseId)) {
+                val marker = json(File(publication.current(), MARKER))
+                val saved = marker.optString("batchSavedBytes").toLongOrNull()?.coerceAtLeast(0) ?: 0
+                return@locked CompressionOutcome(if (batchId != null && marker.optString("batch") == batchId) saved else 0)
+            }
             ChapterFiles.requireCompressionIdle()
             val owner = currentCoroutineContext()
             publication.finishCommittedCheckpoint(releaseId, row) { owner.ensureActive() }
@@ -166,6 +173,7 @@ internal object ChapterCompression {
             }
             for (name in allowedPages) {
                 currentCoroutineContext().ensureActive()
+                ChapterFiles.requireCompressionIdle()
                 val file = File(current, name)
                 if (!regular(file) || present(File(current, "$name.repair")) || !validImage(file))
                     throw ContentFailure("This chapter needs repair before it can be compressed.")
@@ -207,6 +215,7 @@ internal object ChapterCompression {
                 var saved = 0L
                 for ((index, name) in allowedPages.withIndex()) {
                     currentCoroutineContext().ensureActive()
+                    ChapterFiles.requireCompressionIdle()
                     val source = File(current, name)
                     val target = File(replacement, name)
                     reserve(source.length())
@@ -230,15 +239,27 @@ internal object ChapterCompression {
                     if (imageDigest(copy) != digest) invalid()
                     syncFile(copy)
                 }
-                writeChapterControlFile(File(replacement, MARKER), JSONObject().put("token", token)
-                    .put("pages", JSONObject(verified)).put("changed", JSONObject(changed)).toString())
+                val markerFile = File(replacement, MARKER)
+                val marker = JSONObject().put("token", token)
+                    .put("pages", JSONObject(verified)).put("changed", JSONObject(changed))
+                if (batchId != null) marker.put("batch", batchId).put("batchSavedBytes", "0".repeat(19))
+                writeChapterControlFile(markerFile, marker.toString())
                 // Include the retained digests, marker and pointer when deciding
                 // whether this chapter actually frees space.
                 val beforeBytes = originals.keys.sumOf { File(current, it).length() } +
                     if (current == root) 0L else current.name.length.toLong()
                 val keptBytes = names(replacement).sumOf { it.length() } + replacement.name.length
                 if (keptBytes >= beforeBytes) return@locked CompressionOutcome(0)
-                verifyReplacement(replacement, token, allowedPages, JSONObject(originals)) { owner.ensureActive() }
+                val savedBytes = beforeBytes - keptBytes
+                if (batchId != null) {
+                    // Fixed width keeps the size comparison valid after saving the outcome.
+                    marker.put("batchSavedBytes", savedBytes.toString().padStart(19, '0'))
+                    writeChapterControlFile(markerFile, marker.toString())
+                }
+                verifyReplacement(replacement, token, allowedPages, JSONObject(originals)) {
+                    owner.ensureActive()
+                    ChapterFiles.requireCompressionIdle()
+                }
                 syncDirectory(replacement)
                 syncDirectory(root)
                 if (app.dao.download(releaseId) != row) throw ContentFailure("The download changed; its original was kept.")
@@ -251,7 +272,7 @@ internal object ChapterCompression {
                     afterPublication()
                     recover(root, releaseId)
                 }
-                CompressionOutcome(beforeBytes - keptBytes)
+                CompressionOutcome(savedBytes)
             } catch (e: Throwable) {
                 failure = e
                 throw e

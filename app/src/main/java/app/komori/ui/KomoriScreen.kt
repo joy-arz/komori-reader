@@ -436,8 +436,8 @@ internal fun Discover(vm: ReaderViewModel) {
     }
     BackHandler(searchExpanded) { closeSearch() }
     LaunchedEffect(searchExpanded) { if (searchExpanded) focusRequester.requestFocus() }
-    LaunchedEffect(activeSource) { closeSearch() }
-    if (showFilters) key(activeSource) {
+    LaunchedEffect(activeSource) { closeSearch(); showFilters = false }
+    if (showFilters && activeSource !in indonesianSources) key(activeSource) {
         SourceFilters(vm, activeSource, filter, tags.forSource(activeSource)) { showFilters = false }
     }
     Column(Modifier.fillMaxSize()) {
@@ -519,7 +519,7 @@ internal fun Discover(vm: ReaderViewModel) {
                     }
                 }
                 RefreshControl("Refresh discover", loading, vm::refreshDiscover, activeSource.isNotEmpty())
-                RoundControl(
+                if (activeSource !in indonesianSources) RoundControl(
                     KomoriIcons.FilterList,
                     "Filters and sorting",
                     {
@@ -661,10 +661,12 @@ internal fun Discover(vm: ReaderViewModel) {
                     else if (activeSource.isEmpty()) "Choose a source in Settings to browse titles."
                     else "Try another search or adjust the filters.",
                     if (activeSource.isEmpty()) "Open settings" else if (browseError != null) "Retry"
-                    else if (vm.canLoadMore) "Continue searching" else "Open filters",
+                    else if (vm.canLoadMore) "Continue searching"
+                    else if (activeSource in indonesianSources) "Search titles" else "Open filters",
                     onAction = {
                         if (activeSource.isEmpty()) vm.currentTab.value = 4
                         else if (browseError != null || vm.canLoadMore) vm.search(more = vm.canLoadMore && browseError == null)
+                        else if (activeSource in indonesianSources) searchExpanded = true
                         else { showFilters = true; vm.loadTags() }
                     },
                     recovery = if (browseError != null && activeSource in sourceOrigins) {

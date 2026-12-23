@@ -217,7 +217,7 @@ internal fun SettingsScreen(vm: ReaderViewModel, settings: Settings) {
                             Spacer(Modifier.height(ShelfSpacing.Small))
                         }
                         // Keep all source handles composed together for continuous drag and accessibility scrolling.
-                        sourceOrder(settings.sources).forEachIndexed { index, key ->
+                        sourceOrder(settings.sources).filter { it in selectableSourceNames }.forEachIndexed { index, key ->
                             key(key) {
                                 val name = sourceNames.getValue(key)
                                 val isEnabled = key in enabled
@@ -249,7 +249,7 @@ internal fun SettingsScreen(vm: ReaderViewModel, settings: Settings) {
                                             Modifier.heightIn(min = ShelfSpacing.Target)
                                                 .semantics { contentDescription = "Enable $name" },
                                         )
-                                        ReorderHandle(name, rowHeight, index > 0, index < sourceNames.size - 1) {
+                                        ReorderHandle(name, rowHeight, index > 0, index < selectableSourceNames.size - 1) {
                                             vm.moveSource(key, it)
                                         }
                                     }

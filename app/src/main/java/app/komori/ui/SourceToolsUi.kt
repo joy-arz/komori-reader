@@ -5,6 +5,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -63,7 +64,11 @@ internal fun SavedSearchDialog(vm: ReaderViewModel, dismiss: () -> Unit) {
                     Text(row.name, style = MaterialTheme.typography.titleSmall)
                     Text("${sourceNames[row.navigation.source]} · ${row.navigation.filter.searchType} · ${row.navigation.filter.sort.ifEmpty { "Default sort" }}", style = MaterialTheme.typography.bodySmall)
                     Row {
-                        TextButton(onClick = { vm.restoreSearch(row); dismiss() }) { Text("Open") }
+                        if (row.navigation.source in selectableSourceNames) {
+                            TextButton(onClick = { vm.restoreSearch(row); dismiss() }) { Text("Open") }
+                        } else {
+                            Text("Source retired", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.bodySmall)
+                        }
                         TextButton(onClick = { vm.removeSavedSearch(row.id) }) { Text("Delete") }
                     }
                 }
@@ -78,13 +83,14 @@ internal fun SourceDiagnostics(vm: ReaderViewModel) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     Text("Source capabilities", style = MaterialTheme.typography.titleMedium)
     Text("Toggles control Discover and automatic checks. Existing Library titles remain accessible.", style = MaterialTheme.typography.bodySmall)
-    sourceNames.forEach { (key, name) ->
+    selectableSourceNames.forEach { (key, name) ->
         key(key) {
             // Keep a stable layout child for each provider as consent adds or removes its controls.
             Column(verticalArrangement = Arrangement.spacedBy(ShelfSpacing.Tight)) {
                 Text(name, style = MaterialTheme.typography.titleSmall)
                 if (SourceConsentPolicy.canUseSourceTools(key, settings)) {
-                    Text("${sourceSearchTypes(key).joinToString()} · ${vm.app.source.sorts(key).joinToString()}", style = MaterialTheme.typography.bodySmall)
+                    Text(listOf(sourceSearchTypes(key), vm.app.source.sorts(key)).filter { it.isNotEmpty() }
+                        .joinToString(" · ") { it.joinToString() }, style = MaterialTheme.typography.bodySmall)
                     Text(statuses[key] ?: "Native access has not been checked in this session.", style = MaterialTheme.typography.bodySmall)
                     Row {
                         TextButton(onClick = { vm.testSource(key) }) { Text("Test access") }

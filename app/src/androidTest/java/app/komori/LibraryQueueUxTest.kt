@@ -225,7 +225,8 @@ class LibraryQueueUxTest {
     @Test fun sourceHandleDragPersistsOrderAndAccessibleActionsMoveBack() = runBlocking<Unit> {
         val app = compose.activity.application as KomoriApp
         val previous = app.settings.flow.first()
-        val original = sourceOrder(previous.sources)
+        fun visibleOrder(sources: String) = sourceOrder(sources).filter { it in selectableSourceNames }
+        val original = visibleOrder(previous.sources)
         lateinit var vm: ReaderViewModel
         compose.runOnUiThread {
             vm = ReaderViewModel(app)
@@ -244,11 +245,11 @@ class LibraryQueueUxTest {
                 moveBy(androidx.compose.ui.geometry.Offset(0f, rowDistance + 8f), 500)
                 up()
             }
-            compose.waitUntil(5000) { runBlocking { sourceOrder(app.settings.flow.first().sources).first() != original.first() } }
+            compose.waitUntil(5000) { runBlocking { visibleOrder(app.settings.flow.first().sources).first() != original.first() } }
             assertEquals(previous.enabledSources, app.settings.flow.first().enabledSources)
             val earlier = compose.onNodeWithContentDescription("Reorder $first").fetchSemanticsNode().config[SemanticsActions.CustomActions].single { it.label == "Move earlier" }
             compose.runOnUiThread { assertTrue(earlier.action()) }
-            compose.waitUntil(5000) { runBlocking { sourceOrder(app.settings.flow.first().sources) == original } }
+            compose.waitUntil(5000) { runBlocking { visibleOrder(app.settings.flow.first().sources) == original } }
             screenshot("komori-source-reorder")
         } finally {
             compose.runOnUiThread { vm.viewModelScope.cancel(); compose.activity.setContent {} }

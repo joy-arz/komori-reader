@@ -119,8 +119,8 @@ class SavedSearchIntegrationTest {
         lateinit var vm: ReaderViewModel
         compose.runOnUiThread {
             vm = ReaderViewModel(app, null, SavedStateHandle(), source,
-                MutableStateFlow(Settings(enabledSources = "mangadex")), online = { true })
-            vm.chooseSource("mangadex")
+                MutableStateFlow(Settings(enabledSources = "weeb")), online = { true })
+            vm.chooseSource("weeb")
             vm.search("q".repeat(513))
             val snapshot = vm.currentSearchSnapshot()
             compose.activity.setContent {
@@ -168,13 +168,13 @@ class SavedSearchIntegrationTest {
     @Test fun revokedSourceCannotSilentlySaveTheReplacementSearchFromAnOpenDialog() = runBlocking<Unit> {
         val app = compose.activity.application as KomoriApp
         val before = app.settings.flow.first().savedSearches
-        val permissions = MutableStateFlow(Settings(enabledSources = "mangadex,asura"))
+        val permissions = MutableStateFlow(Settings(enabledSources = "weeb,asura"))
         val source = Sources(OkHttpClient.Builder().addInterceptor { it.fixture("""{"data":[]}""") }.build())
         val dismissed = AtomicBoolean()
         lateinit var vm: ReaderViewModel
         compose.runOnUiThread {
             vm = ReaderViewModel(app, null, SavedStateHandle(), source, permissions, online = { true })
-            vm.chooseSource("mangadex")
+            vm.chooseSource("weeb")
             vm.search("Original fixture")
             val snapshot = vm.currentSearchSnapshot()
             compose.activity.setContent { MaterialTheme { SaveSearchDialog(vm, snapshot) { dismissed.set(true) } } }
@@ -205,12 +205,12 @@ class SavedSearchIntegrationTest {
             .put("navigation", NavigationState(tab = 1, source = "asura",
                 filter = BrowseFilter(tags = setOf("a".repeat(32768)))).encode())
         val key = stringPreferencesKey("savedSearches")
-        val restored = SavedSearch("new", "x".repeat(98) + "😀", NavigationState(tab = 1, source = "mangadex",
+        val restored = SavedSearch("new", "x".repeat(98) + "😀", NavigationState(tab = 1, source = "asura",
             query = "q".repeat(510) + "😀", filter = BrowseFilter("Title", (1..20).map { "tag-$it" }.toSet(),
                 language = "ja", category = "ko", status = "completed", ratings = setOf("safe", "erotica"))))
         try {
             withStore { store, data ->
-                store.enableSource("mangadex", true)
+                store.enableSource("asura", true)
                 data.edit { it[key] = JSONArray().put(unreadable).toString() }
                 store.saveSearch(restored)
                 val saved = store.flow.first().savedSearches
@@ -221,7 +221,7 @@ class SavedSearchIntegrationTest {
                     assertTrue(runCatching { store.saveSearch(bad) }.exceptionOrNull() is IllegalArgumentException)
                     assertEquals(saved, data.data.first()[key])
                 }
-                store.enableSource("mangadex", false)
+                store.enableSource("asura", false)
                 assertTrue(runCatching { store.saveSearch(restored.copy(id = "revoked")) }.exceptionOrNull() is DiscoveryDenied)
                 assertEquals(saved, data.data.first()[key])
             }
@@ -231,7 +231,7 @@ class SavedSearchIntegrationTest {
                 val remaining = JSONArray(data.data.first()[key])
                 assertEquals(1, remaining.length())
                 assertEquals(unreadable.toString(), remaining.getJSONObject(0).toString())
-                store.enableSource("mangadex", true)
+                store.enableSource("asura", true)
                 val escaped = """[{"id":"malformed","name":"\uD800","navigation":"{}"},{"id":"other","name":"Other","navigation":"{}"}]"""
                 data.edit { it[key] = escaped }
                 assertTrue(runCatching { store.saveSearch(restored) }.exceptionOrNull() is IllegalArgumentException)

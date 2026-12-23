@@ -122,6 +122,7 @@ class SourceConnectionRecoveryTest {
             assertEquals(expectedCalls, attempts.get())
             assertEquals(expectedCalls == 2, failure.failure is SourceConnectionResetException)
             assertEquals(expectedCalls == 2, failure.message.contains("after a retry"))
+            assertEquals(expectedCalls == 2, failure.message.contains("before receiving a response"))
         }
     }
 
@@ -134,6 +135,24 @@ class SourceConnectionRecoveryTest {
             val result = SourceConnectionRecovery(OkHttpClient(), "nhentai", 0)
                 .read(input) { it.body!!.string() }
             assertEquals("complete", result)
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test fun repeatedTruncationReportsThatHeadersArrived() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            repeat(2) {
+                server.enqueue(MockResponse().setBody("incomplete ".repeat(1000))
+                    .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+            }
+            val input = Request.Builder().url(server.url("/")).build()
+            val failure = runCatching {
+                sourceRequest("nhentai", SourceStage.CATALOG) {
+                    SourceConnectionRecovery(OkHttpClient(), "nhentai", 0).read(input) { it.body!!.string() }
+                }
+            }.exceptionOrNull() as SourceRequestFailure
+            assertTrue(failure.message.contains("while reading the response"))
+            assertFalse(requiresSourceAction(failure))
             assertEquals(2, server.requestCount)
         }
     }

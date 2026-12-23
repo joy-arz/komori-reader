@@ -37,7 +37,10 @@ class SourceRequestFailure(val source: String, val stage: SourceStage, val failu
             else "HTTP ${http.status}. Retry later or choose another release."
         }
         FailureKind.TRANSIENT -> when (failure) {
-            is SourceConnectionResetException -> "The connection dropped again after a retry. Try another network or retry later."
+            is SourceConnectionResetException -> {
+                val phase = if (failure.receivedHeaders) "while reading the response" else "before receiving a response"
+                "The native connection dropped $phase after a retry. Browser access can still work. Try another network or retry later."
+            }
             is JSONException, is IllegalArgumentException -> "The source format could not be read. Refresh or report this source."
             is SocketTimeoutException -> "The request timed out. Retry when the connection is stable."
             else -> "The connection was interrupted. Retry, or try another network if it persists."

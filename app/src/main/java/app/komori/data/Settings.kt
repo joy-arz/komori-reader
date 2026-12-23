@@ -62,6 +62,7 @@ data class Settings(
     val libraryStart: String = "last",
     val lastLibraryView: String = "collection:Saved",
     val preferencesUnavailable: Boolean = false,
+    val legacyMangaDexChecks: Boolean = false,
 )
 
 class SettingsStore(context: Context, private val legacyInstall: Boolean = false,
@@ -117,7 +118,9 @@ class SettingsStore(context: Context, private val legacyInstall: Boolean = false
                 checkAuthors = p[booleanPreferencesKey("checkAuthors")] ?: false,
                 notifyChapterUpdates = p[booleanPreferencesKey("notifyChapterUpdates")] ?: false,
                 libraryCheckStatus = p[stringPreferencesKey("libraryCheckStatus")] ?: "Automatic checks are off. The first check establishes a baseline.",
-                enabledSources = p[stringPreferencesKey("enabledSources")] ?: SourceConsentPolicy.defaultEnabled,
+                enabledSources = (p[stringPreferencesKey("enabledSources")] ?: SourceConsentPolicy.defaultEnabled)
+                    .split(',').filter { it in selectableSourceNames }.joinToString(","),
+                legacyMangaDexChecks = "mangadex" in p[stringPreferencesKey("enabledSources")].orEmpty().split(','),
                 savedSearches = p[stringPreferencesKey("savedSearches")] ?: "[]",
                 exportFolder = p[stringPreferencesKey("exportFolder")] ?: "",
                 backupFolder = p[stringPreferencesKey("backupFolder")] ?: "",
@@ -200,7 +203,8 @@ class SettingsStore(context: Context, private val legacyInstall: Boolean = false
         initializeSources()
         preferences.edit { p ->
             val consent = Settings(
-                enabledSources = p[stringPreferencesKey("enabledSources")].orEmpty(),
+                enabledSources = p[stringPreferencesKey("enabledSources")].orEmpty()
+                    .split(',').filter { it in selectableSourceNames }.joinToString(","),
                 adultSourcesConfirmed = p[booleanPreferencesKey("adultSourcesConfirmed")] == true,
             )
             if (!SourceConsentPolicy.canDiscover(row.navigation.source, consent)) throw DiscoveryDenied()
@@ -221,7 +225,7 @@ class SettingsStore(context: Context, private val legacyInstall: Boolean = false
     }
 
     suspend fun enableSource(key: String, enabled: Boolean) {
-        require(key in sourceNames)
+        require(key in sourceNames && (!enabled || key in selectableSourceNames))
         initializeSources()
         preferences.edit { p ->
             check(!SourceConsentPolicy.needsConfirmation(key, enabled,
