@@ -42,10 +42,10 @@ internal fun CompressScreen(state: CompressionUiState, onStart: () -> Unit, onSt
     val originalCount = remember(titles) { titles.count { it.originalChapters > 0 } }
     val compressedCount = remember(titles) { titles.count { it.compressedChapters > 0 } }
     val pendingCleanup = remember(titles) { titles.sumOf { it.pendingCleanup } }
-    val canStart = !state.running && (originalCount > 0 || pendingCleanup > 0)
+    val canStart = !state.running && (state.resumable || originalCount > 0 || pendingCleanup > 0)
     var confirm by rememberSaveable(canStart) { mutableStateOf(false) }
 
-    if (confirm && canStart) {
+    if (confirm && canStart && !state.resumable) {
         AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text("Compress all downloads?") },
@@ -85,7 +85,10 @@ internal fun CompressScreen(state: CompressionUiState, onStart: () -> Unit, onSt
                         modifier = Modifier.heightIn(min = ShelfSpacing.Target),
                     ) { Text("Stop compression") }
                 } else {
-                    ActionButton(onClick = { confirm = true }, enabled = canStart) { Text("Compress all") }
+                    if (state.resumable) CompressionProgress(state.completed, state.total)
+                    ActionButton(onClick = { if (state.resumable) onStart() else confirm = true }, enabled = canStart) {
+                        Text(if (state.resumable) "Resume compression" else "Compress all")
+                    }
                 }
                 state.message?.let { message ->
                     Text(

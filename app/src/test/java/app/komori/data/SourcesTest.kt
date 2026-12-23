@@ -19,7 +19,7 @@ class SourcesTest {
         assertEquals(path, sourcePath(first))
         assertEquals("mangadex", sourceKey("a-legacy-uuid"))
         assertEquals(
-            listOf("asura", "hive", "weeb", "atsu", "atsuadult", "demonic", "mangadex", "zap", "imhentai", "nhentai", "manhwa18", "manhwa18cc", "manhwadesu"),
+            listOf("asura", "hive", "weeb", "atsu", "atsuadult", "demonic", "mangadex", "zap", "imhentai", "nhentai", "manhwa18", "manhwa18cc", "manhwadesu", "mangapoi"),
             sourceOrder("weeb,weeb,unknown"),
         )
     }
@@ -492,8 +492,8 @@ class SourcesTest {
     fun galleryKeysPreserveLegacyOrderAndImageReferers() {
         val keys = listOf("zap", "imhentai", "nhentai")
         assertTrue(keys.all { Regex("[a-z0-9]+").matches(it) })
-        assertEquals(13, sourceNames.size)
-        assertEquals(listOf("asura", "hive", "demonic", "weeb", "atsu", "atsuadult", "mangadex") + keys + listOf("manhwa18", "manhwa18cc", "manhwadesu"),
+        assertEquals(14, sourceNames.size)
+        assertEquals(listOf("asura", "hive", "demonic", "weeb", "atsu", "atsuadult", "mangadex") + keys + listOf("manhwa18", "manhwa18cc", "manhwadesu", "mangapoi"),
             sourceOrder("demonic,weeb,comix,mangadex"))
         val sources = Sources(MangaDex.client())
         for ((key, base) in listOf("zap" to "https://hentaizap.com", "imhentai" to "https://imhentai.xxx")) {

@@ -2123,10 +2123,8 @@ class ReaderViewModel(
     fun exportFolder(uri: android.net.Uri?) = task { app.settings.exportFolder(uri?.toString().orEmpty()) }
     fun cancelFileOperation() { localFileJob?.cancel() }
 
-    private var compressionJob: Job? = null
-    private val compressionStatus = MutableStateFlow(CompressionUiState())
-    private val compressionRevision = MutableStateFlow(0)
-    private val compressionTitles = combine(downloads, library, compressionRevision) { rows, books, _ ->
+    private val compressionBatch = app.compressionBatch
+    private val compressionTitles = combine(downloads, library, compressionBatch.revision) { rows, books, _ ->
         withContext(Dispatchers.IO) {
             val titles = books.associateBy { it.id }
             rows.mapNotNull { row ->
@@ -2141,70 +2139,11 @@ class ReaderViewModel(
                 }.sortedBy { it.name.lowercase(java.util.Locale.ROOT) }
         }
     }
-    private val Download.canCompress get() = state == "Complete" && total > 0 && done == total
-    internal val compression = combine(compressionTitles, compressionStatus) { titles, status -> status.copy(titles = titles) }
+    internal val compression = combine(compressionTitles, compressionBatch.status) { titles, status -> status.copy(titles = titles) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CompressionUiState())
 
-    internal fun startCompression() {
-        if (compressionJob?.isCompleted == false) return
-        compressionJob = viewModelScope.launch {
-            var saved = 0L
-            var changed = 0
-            var kept = 0
-            var failed = 0
-            var lastFailure: String? = null
-            try {
-                compressionStatus.value = CompressionUiState(running = true, message = "Checking downloaded chapters…")
-                val rows = withContext(Dispatchers.IO) {
-                    app.dao.observeDownloads().first().mapNotNull { row ->
-                        val pending = ChapterCompression.hasJournal(chapterStorageRoot(app, row.releaseId))
-                        if (pending || (row.canCompress && !ChapterCompression.isCompressed(app, row.releaseId)))
-                            row to pending else null
-                    }.sortedByDescending { (_, pending) -> pending }.map { (row, _) -> row }
-                }
-                compressionStatus.update { it.copy(total = rows.size) }
-                for ((index, row) in rows.withIndex()) {
-                    currentCoroutineContext().ensureActive()
-                    compressionStatus.update { it.copy(message = "Preparing ${row.label}…") }
-                    try {
-                        val result = ChapterCompression.compress(app, row.releaseId) { status ->
-                            compressionStatus.update { it.copy(message = "${row.label} · $status") }
-                        }
-                        if (result.savedBytes > 0) {
-                            saved += result.savedBytes
-                            changed++
-                        } else kept++
-                    } catch (e: IOException) {
-                        failed++
-                        lastFailure = connectionMessage(e)
-                        val stillPending = withContext(Dispatchers.IO) {
-                            ChapterCompression.hasJournal(chapterStorageRoot(app, row.releaseId))
-                        }
-                        if (stillPending && e !is CompressionCleanupNeedsRepair) {
-                            lastFailure = "Compression paused because ${row.label} still needs cleanup. $lastFailure"
-                            break
-                        }
-                    } finally {
-                        compressionStatus.update { it.copy(completed = index + 1) }
-                    }
-                }
-                val summary = if (rows.isEmpty()) "No completed downloads need compression."
-                else "$changed compressed · $kept kept as-is · $failed not completed · " +
-                    "${android.text.format.Formatter.formatShortFileSize(app, saved)} saved."
-                compressionStatus.update { it.copy(message = listOfNotNull(summary, lastFailure).joinToString(" ")) }
-            } catch (e: CancellationException) {
-                compressionStatus.update { it.copy(message = "Compression stopped. Completed replacements remain available offline.") }
-                throw e
-            } catch (e: Exception) {
-                compressionStatus.update { it.copy(message = connectionMessage(e)) }
-            } finally {
-                compressionStatus.update { it.copy(running = false) }
-                compressionRevision.update { it + 1 }
-            }
-        }
-    }
-
-    internal fun cancelCompression() { compressionJob?.cancel() }
+    internal fun startCompression() = compressionBatch.start()
+    internal fun cancelCompression() = compressionBatch.stop()
 
     internal fun currentSearchSnapshot() =
         NavigationState(tab = 1, source = activeSource.value, query = query, filter = browseFilter.value, creator = creatorFilter)

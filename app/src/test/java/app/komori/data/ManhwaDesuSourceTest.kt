@@ -19,7 +19,7 @@ class ManhwaDesuSourceTest {
 
     @Test fun nativeCatalogSearchChaptersAndOrderedReader() = runBlocking<Unit> {
         MockWebServer().use { server ->
-            val source = ManhwaDesuSource(OkHttpClient(), server.url("/"))
+            val source = IndonesianComicSource(OkHttpClient(), "manhwadesu", server.url("/"))
             fun respond(html: String) = server.enqueue(MockResponse().setBody(html))
             respond(card + card.replace("/komik/example/", "/komik/example") +
                 card.replace("/komik/example/", "https://foreign.example/komik/example/") +
@@ -68,11 +68,41 @@ class ManhwaDesuSourceTest {
 
     @Test fun liveNativeManhwaDesuSmoke() = runBlocking<Unit> {
         assumeTrue(System.getenv("KOMORI_MANHWADESU_SMOKE") == "1")
-        val source = ManhwaDesuSource(MangaDex.client())
+        val source = IndonesianComicSource(MangaDex.client(), "manhwadesu")
         val catalog = source.browse("", 1, BrowseFilter())
         assertTrue(catalog.hasMore)
         assertTrue(source.browse("", 2, BrowseFilter()).titles.any { title -> catalog.titles.none { it.id == title.id } })
         val title = source.browse("circles", 1, BrowseFilter()).titles.first { sourcePath(it.id) == "/komik/circles/" }
+        assertTrue(source.details(title).description.isNotBlank())
+        val chapter = source.chapters(title.id).first { it.release().number == "1" }
+        assertTrue(source.pages(chapter.id).size > 1)
+    }
+
+    @Test fun mangaPoiUsesNativeSearchAndExcludesAdImages() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val source = IndonesianComicSource(OkHttpClient(), "mangapoi", server.url("/"))
+            fun respond(html: String) = server.enqueue(MockResponse().setBody(html))
+            respond("""<div class="flexbox2-item"><div class="flexbox2-content">
+                <a href="/series/sample/" title="Sample"><img data-src="https://images.example/cover.jpg"></a>
+                </div></div>""")
+            val book = source.browse("sample", 1, BrowseFilter()).titles.single()
+            assertEquals("sample", server.takeRequest().requestUrl!!.queryParameter("s"))
+            assertEquals(sourceId("mangapoi", "/series/sample/"), book.id)
+            respond("""<ul class="series-chapterlist"><li><div class="flexch-infoz">
+                <a href="/sample-chapter-1/"><span>Chapter 1</span></a></div></li></ul>""")
+            val release = source.chapters(book.id).single().release()
+            respond("""<div class="reader-area"><img src="https://ads.example/ad.jpg">
+                <div class="lazy-img-wrapper"><img data-src="https://images.example/1.webp"></div>
+                <div class="lazy-img-wrapper"><img data-src="https://images.example/2.webp"></div></div>""")
+            assertEquals(listOf("https://images.example/1.webp", "https://images.example/2.webp"), source.pages(release.id))
+        }
+    }
+
+    @Test fun liveNativeMangaPoiSmoke() = runBlocking<Unit> {
+        assumeTrue(System.getenv("KOMORI_MANHWADESU_SMOKE") == "1")
+        val source = IndonesianComicSource(MangaDex.client(), "mangapoi")
+        assertTrue(source.browse("", 1, BrowseFilter()).hasMore)
+        val title = source.browse("intimate tutoring", 1, BrowseFilter()).titles.first { sourcePath(it.id) == "/series/intimate-tutoring/" }
         assertTrue(source.details(title).description.isNotBlank())
         val chapter = source.chapters(title.id).first { it.release().number == "1" }
         assertTrue(source.pages(chapter.id).size > 1)

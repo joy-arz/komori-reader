@@ -30,7 +30,7 @@ class KomoriTestRunner : AndroidJUnitRunner() {
                 check(initial.enabledSources == SourceConsentPolicy.defaultEnabled)
                 check(!initial.adultSourcesConfirmed)
             }
-            for (key in sourceNames.keys) {
+            for (key in selectableSourceNames.keys) {
                 if (key in SourceConsentPolicy.adultSources) app.settings.confirmAdultSource(key)
                 else app.settings.enableSource(key, true)
             }

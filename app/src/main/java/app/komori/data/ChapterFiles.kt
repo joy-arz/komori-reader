@@ -34,7 +34,7 @@ object ChapterFiles {
     @Synchronized internal fun endReaderSession(owner: Any) { readerSessions -= owner }
     @Synchronized internal fun requireCompressionIdle() {
         if (readerSessions.isNotEmpty() || readers.isNotEmpty())
-            throw ContentFailure("Close the reader before compressing downloads.")
+            throw CompressionReaderBusy()
     }
 
     // Continuous reading can retain paths outside the visible page pins.

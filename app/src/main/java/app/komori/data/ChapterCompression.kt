@@ -18,6 +18,7 @@ import org.json.JSONException
 import org.json.JSONObject
 
 internal data class CompressionOutcome(val savedBytes: Long)
+internal class CompressionReaderBusy : ContentFailure("Close the reader, then resume compression.")
 internal class CompressionCleanupNeedsRepair(cause: IOException) : ContentFailure(
     "The compressed chapter and its original are incomplete. Remaining files were kept. To download it again, remove this chapter from Downloads first.",
     cause,
@@ -31,6 +32,7 @@ internal data class CompressionUiState(
     val message: String? = null,
     val completed: Int = 0,
     val total: Int = 0,
+    val resumable: Boolean = false,
 )
 
 /** Filesystem-only replacement; compression never writes a download or library row. */

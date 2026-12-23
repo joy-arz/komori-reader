@@ -7,6 +7,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.test.platform.app.InstrumentationRegistry
 import app.komori.data.ChapterCompression
+import app.komori.data.CompressionBatch
 import app.komori.data.ChapterFiles
 import app.komori.data.ContentFailure
 import app.komori.data.Download
@@ -39,6 +40,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -167,7 +170,7 @@ class CompressionStorageTest {
                     val paused = withTimeout(15_000) {
                         vm.compression.first { !it.running && it.message?.contains("still needs cleanup") == true }
                     }
-                    assertEquals(1, paused.completed)
+                    assertEquals(0, paused.completed)
                     assertTrue(ChapterCompression.hasJournal(root))
                     assertUnchanged(fresh)
 
@@ -183,6 +186,55 @@ class CompressionStorageTest {
                     assertRows(fresh)
                 } finally {
                     vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+                }
+            }
+        }
+    }
+
+    @Test fun readerPausesBatchAndNewProcessStateResumesAtTheSavedChapter() = runBlocking<Unit> {
+        withChapter(listOf(detailedJpeg(188)), queuePosition = 1) { first ->
+            withChapter(listOf(detailedJpeg(189)), queuePosition = 2) { second ->
+                val storage = File(app.cacheDir, "compression-resume-${UUID.randomUUID()}").apply { mkdir() }
+                val firstScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                val nextScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                val owner = Any()
+                try {
+                    val batch = CompressionBatch(app, firstScope, storage) { id, progress ->
+                        ChapterCompression.compress(app, id, progress = progress).also {
+                            if (id == first.id) ChapterFiles.beginReaderSession(owner)
+                        }
+                    }
+                    batch.start()
+                    val paused = withTimeout(15_000) {
+                        batch.status.first { it.resumable && !it.running && it.message?.contains("reader is open") == true }
+                    }
+                    assertEquals(1, paused.completed)
+                    assertEquals(2, paused.total)
+                    assertTrue(ChapterCompression.isCompressed(app, first.id))
+                    assertUnchanged(second)
+                    firstScope.coroutineContext.job.cancelAndJoin()
+                    ChapterFiles.endReaderSession(owner)
+
+                    val resumed = CompressionBatch(app, nextScope, storage) { id, progress ->
+                        assertEquals("Do not process a finished chapter again", second.id, id)
+                        ChapterCompression.compress(app, id, progress = progress)
+                    }
+                    assertEquals(1, withTimeout(15_000) {
+                        resumed.status.first { it.resumable && !it.running }
+                    }.completed)
+                    resumed.start()
+                    val completed = withTimeout(15_000) {
+                        resumed.status.first { it.completed == 2 && !it.running && !it.resumable }
+                    }
+                    assertTrue(completed.message.orEmpty().startsWith("2 compressed"))
+                    assertTrue(ChapterCompression.isCompressed(app, second.id))
+                    assertRows(first)
+                    assertRows(second)
+                } finally {
+                    ChapterFiles.endReaderSession(owner)
+                    firstScope.coroutineContext.job.cancelAndJoin()
+                    nextScope.coroutineContext.job.cancelAndJoin()
+                    storage.deleteRecursively()
                 }
             }
         }

@@ -1,7 +1,7 @@
 package app.komori.data
 
 object SourceConsentPolicy {
-    val adultSources = setOf("zap", "imhentai", "nhentai", "manhwa18", "manhwa18cc", "atsuadult", "manhwadesu")
+    val adultSources = setOf("zap", "imhentai", "nhentai", "manhwa18", "manhwa18cc", "atsuadult") + indonesianSources
     const val defaultEnabled = "asura,hive,demonic,weeb,atsu"
     const val legacyEnabled = "demonic,weeb,zap,imhentai,nhentai,manhwa18,manhwa18cc"
 

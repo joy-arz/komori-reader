@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.first
 
 class KomoriApp : Application(), ImageLoaderFactory {
     private val applicationScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+    internal val compressionBatch by lazy { CompressionBatch(this, applicationScope) }
     internal var downloadRuntime: DownloadRuntime? = null
     internal var startupRecovery: kotlinx.coroutines.Job? = null
         private set
