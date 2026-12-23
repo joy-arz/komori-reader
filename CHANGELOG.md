@@ -1,5 +1,12 @@
 # Komori changelog
 
+## 0.8.40
+
+- Add ManhwaDesu and MangaPoi as optional 18+ sources for Indonesian title search and public image chapters, with bundled source icons.
+- Remove MangaDex from Discover and source selection while keeping existing Library entries, reading progress, downloads, and legacy reading support.
+- Persist compression batches so Resume compression continues from the saved chapter after an interruption or app restart, and recover replacements that were already verified and committed.
+- Make native connection failures easier to diagnose by clarifying whether a retried source dropped before receiving a response or while reading it.
+
 ## 0.8.39
 
 - Shuffle titles in a custom library without changing its saved order. Tap Restore library order to undo the shuffle, or restart Komori to reset it.
