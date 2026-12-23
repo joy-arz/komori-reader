@@ -1,5 +1,11 @@
 # Komori changelog
 
+## 0.8.41
+
+- Keep nonnumeric ManhwaDesu and MangaPoi chapter labels, including `END` chapters and whitespace-padded titles, as readable unnumbered releases instead of dropping them, and select any complete ManhwaDesu reader source while preferring the manifest default.
+- Extract ManhwaDesu and MangaPoi status and genre metadata, open genre tags in genre browsing with pagination, and reject unsupported filter combinations before making a source request.
+- Add KomikDewasa as an optional 18+ Indonesian source with catalog browsing, title search, clickable genre browsing, chapter lists with `END` and unnumbered labels, public image chapters, and a bundled source icon.
+
 ## 0.8.40
 
 - Add ManhwaDesu and MangaPoi as optional 18+ sources for Indonesian title search and public image chapters, with bundled source icons.
