@@ -10,7 +10,7 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 
-class SourceConnectionResetException(source: String, cause: IOException) :
+class SourceConnectionResetException(source: String, cause: IOException, val receivedHeaders: Boolean = false) :
     IOException(
         "${sourceNames[source]} reset the connection after a fresh-connection retry. Try another network or retry later. Verify Source only handles browser verification.",
         cause,
@@ -48,16 +48,20 @@ internal class SourceConnectionRecovery(
             if (!interruptedResponse(error)) throw error
         }
         delay(retryDelayMillis)
+        var receivedHeaders = false
         try {
             val result =
                 (if (usingCompatibility) client else compatibility)
                     .newCall(request)
-                    .readResponse(consume)
+                    .readResponse { response ->
+                        receivedHeaders = true
+                        consume(response)
+                    }
             compatibilityUntil =
                 if (usingCompatibility) null else clock() + TimeUnit.MINUTES.toNanos(15)
             return result
         } catch (error: IOException) {
-            if (interruptedResponse(error)) throw SourceConnectionResetException(source, error)
+            if (interruptedResponse(error)) throw SourceConnectionResetException(source, error, receivedHeaders)
             throw error
         }
     }

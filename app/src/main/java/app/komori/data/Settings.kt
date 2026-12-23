@@ -117,7 +117,8 @@ class SettingsStore(context: Context, private val legacyInstall: Boolean = false
                 checkAuthors = p[booleanPreferencesKey("checkAuthors")] ?: false,
                 notifyChapterUpdates = p[booleanPreferencesKey("notifyChapterUpdates")] ?: false,
                 libraryCheckStatus = p[stringPreferencesKey("libraryCheckStatus")] ?: "Automatic checks are off. The first check establishes a baseline.",
-                enabledSources = p[stringPreferencesKey("enabledSources")] ?: SourceConsentPolicy.defaultEnabled,
+                enabledSources = (p[stringPreferencesKey("enabledSources")] ?: SourceConsentPolicy.defaultEnabled)
+                    .split(',').filter { it in selectableSourceNames }.joinToString(","),
                 savedSearches = p[stringPreferencesKey("savedSearches")] ?: "[]",
                 exportFolder = p[stringPreferencesKey("exportFolder")] ?: "",
                 backupFolder = p[stringPreferencesKey("backupFolder")] ?: "",
@@ -200,7 +201,8 @@ class SettingsStore(context: Context, private val legacyInstall: Boolean = false
         initializeSources()
         preferences.edit { p ->
             val consent = Settings(
-                enabledSources = p[stringPreferencesKey("enabledSources")].orEmpty(),
+                enabledSources = p[stringPreferencesKey("enabledSources")].orEmpty()
+                    .split(',').filter { it in selectableSourceNames }.joinToString(","),
                 adultSourcesConfirmed = p[booleanPreferencesKey("adultSourcesConfirmed")] == true,
             )
             if (!SourceConsentPolicy.canDiscover(row.navigation.source, consent)) throw DiscoveryDenied()
@@ -221,14 +223,14 @@ class SettingsStore(context: Context, private val legacyInstall: Boolean = false
     }
 
     suspend fun enableSource(key: String, enabled: Boolean) {
-        require(key in sourceNames)
+        require(key in sourceNames && (!enabled || key in selectableSourceNames))
         initializeSources()
         preferences.edit { p ->
             check(!SourceConsentPolicy.needsConfirmation(key, enabled,
                 p[booleanPreferencesKey("adultSourcesConfirmed")] == true)) { "Confirm you are 18 or older before enabling adult sources." }
             val current = p[stringPreferencesKey("enabledSources")].orEmpty().split(',').filter { it in sourceNames }.toMutableSet()
             if (enabled) current.add(key) else current.remove(key)
-            p[stringPreferencesKey("enabledSources")] = sourceNames.keys.filter { it in current }.joinToString(",")
+            p[stringPreferencesKey("enabledSources")] = selectableSourceNames.keys.filter { it in current }.joinToString(",")
         }
     }
 
@@ -238,7 +240,7 @@ class SettingsStore(context: Context, private val legacyInstall: Boolean = false
         preferences.edit { p ->
             val current = p[stringPreferencesKey("enabledSources")].orEmpty().split(',').toSet() + key
             p[booleanPreferencesKey("adultSourcesConfirmed")] = true
-            p[stringPreferencesKey("enabledSources")] = sourceNames.keys.filter { it in current }.joinToString(",")
+            p[stringPreferencesKey("enabledSources")] = selectableSourceNames.keys.filter { it in current }.joinToString(",")
         }
     }
 

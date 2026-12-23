@@ -25,7 +25,7 @@ Built with Kotlin and Compose. Native online and offline reading.
 <img src="docs/images/readme-downloads.webp" width="180" alt="Downloads grouped by title, with offline chapter counts and progress bars">&nbsp;
 <img src="docs/images/readme-support.webp" width="180" alt="Komori's in-app Support page with an optional Ko-fi link">
 
-<sub>Screenshots show a configured installation. Fresh installs keep MangaDex and adult catalogs disabled until you enable them.</sub>
+<sub>Screenshots show a configured installation. Fresh installs keep adult catalogs disabled until you enable them.</sub>
 
 </div>
 
@@ -130,7 +130,6 @@ Built with Kotlin and Compose. Native online and offline reading.
 - Exact **Tag**, **Author**, **Parody**, **Language** and **Category** name browsing, alongside title search.
 - Language and category are separate browse filters. Nhentai can combine them with tags, parodies and creators.
 - HentaiZap and ImHentai retain native title filters and refine metadata-search language/category combinations per fetched page. DemonicScans can refine text search by genre.
-- MangaDex adds translated-language availability, original language/origin, publication status and content-rating choices, retaining safe/suggestive defaults. Saved searches preserve the new choices.
 - Manhwa18 sources add genre/category/status filters where supported. Page-scoped alphabetical text-search sorting is labelled explicitly; local refinements preserve native pagination.
 - Gallery details group tappable tags, parodies, languages and categories, alongside authors and artists.
 - Source-native popularity sorting:
@@ -163,7 +162,7 @@ Built with Kotlin and Compose. Native online and offline reading.
 
 Bundled website icons use green circular frames in Discover, Settings, Authors filters and cover badges. Icons remain available offline. Original artwork and provenance are listed in [source icon credits](docs/images/source-icons/README.md).
 
-Reorderable source tabs: AsuraScans, HiveToons, DemonicScans, WeebCentral, Atsumaru, Atsumaru 18+, MangaDex, HentaiZap, ImHentai, Nhentai, Manhwa18.com and Manhwa18.cc. Asura and Hive lead the default order and are enabled alongside DemonicScans, WeebCentral and regular Atsumaru on fresh installations. Atsumaru follows WeebCentral; its separate 18+ catalog stays disabled until enabled through the shared age confirmation. Newly introduced tabs precede existing sources while preserving their relative order; once arranged, the full custom order is retained. Enable MangaDex or other sources in **Settings → Sources**. Enabling the first dedicated adult source asks for an affirmative 18+ confirmation, saved once for later adult-source toggles. Upgrades retain existing choices.
+Reorderable source tabs are listed below. AsuraScans, HiveToons, DemonicScans, WeebCentral and regular Atsumaru are enabled on fresh installations. Enable more sources in **Settings → Sources**. Enabling the first adult source asks for an affirmative 18+ confirmation, saved once for later adult-source toggles. Upgrades retain existing choices for available sources.
 
 | Source | Status | Highlights |
 |---|---|---|
@@ -173,14 +172,14 @@ Reorderable source tabs: AsuraScans, HiveToons, DemonicScans, WeebCentral, Atsum
 | **WeebCentral** | Experimental | Native paged/webtoon reading and downloads, native genre taxonomy, combined title/genre/category/status filters, and clickable title metadata. Parser and request routing have fixture coverage; live reading acceptance remains pending. |
 | **Atsumaru** | Native | Regular English comics. Title/author search, genres, category/status filters, popularity/rating/alphabetical/new sorting, complete chapter lists and alternate groups. |
 | **Atsumaru 18+** | Optional · 18+ | Separate adult catalog; disabled initially and protected by the shared one-time age confirmation. |
-| **MangaDex** | Native | Search, popularity, rating, update and title sorting, genre, language/origin, publication-status and content-rating filters. |
 | **HentaiZap** | Native | Popular, Top Rated and Downloaded sorting. Tag, parody, language and category filters. |
 | **ImHentai** | Native | Tag, parody, language and category filter combinations in title browsing. |
 | **Nhentai** | Native | Daily, weekly, monthly and all-time popularity. Filters combine with tags, parodies and creators. |
 | **Manhwa18.com** | Native | Catalog search, genres/categories, status and ranking; translated/raw chapters and lazy reader images. |
 | **Manhwa18.cc** | Native | Catalog ranking, translated/raw feeds, genre routes and page-scoped text-search refinements. |
+| **ManhwaDesu** | Optional · 18+ | Indonesian catalog, title search, and public image chapters. |
 
-> **Comix is removed.** Existing source preferences are filtered automatically.
+> **MangaDex and Comix are no longer offered in Discover.** Existing MangaDex Library entries, reading progress, and downloads are retained.
 
 Network DNS, direct endpoint restrictions, and site verification can affect availability. [Source, filter and background-download details](docs/SOURCES_2026-10-26.md).
 

@@ -50,8 +50,9 @@ class SourceConsentTest {
             assertTrue(store.flow.first().adultSourcesConfirmed)
             store.enableSource("nhentai", true)
             assertTrue("nhentai" in store.flow.first().enabledSources.split(','))
-            store.enableSource("mangadex", true)
-            assertTrue("mangadex" in store.flow.first().enabledSources.split(','))
+            assertTrue(runCatching { store.enableSource("mangadex", true) }.isFailure)
+            store.enableSource("manhwadesu", true)
+            assertTrue("manhwadesu" in store.flow.first().enabledSources.split(','))
         }
         withStore(true, emptyMap()) { store ->
             assertEquals(SourceConsentPolicy.legacyEnabled, store.flow.first().enabledSources)
@@ -59,7 +60,7 @@ class SourceConsentTest {
         }
         for (choices in listOf("", "weeb", "mangadex,zap")) withStore(true, mapOf("enabledSources" to choices)) { store ->
             val value = store.flow.first()
-            assertEquals(choices, value.enabledSources)
+            assertEquals(choices.removePrefix("mangadex,"), value.enabledSources)
             assertEquals("zap" in choices, value.adultSourcesConfirmed)
         }
     }

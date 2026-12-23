@@ -775,7 +775,7 @@ class ReaderViewModel(
 
     fun moveSource(key: String, delta: Int) = task {
       mutation.withLock {
-        val order = sourceOrder(app.settings.flow.first().sources).toMutableList()
+        val order = sourceOrder(app.settings.flow.first().sources).filter { it in selectableSourceNames }.toMutableList()
         val index = order.indexOf(key)
         if (index < 0) return@withLock
         val target = (index + delta).coerceIn(0, order.lastIndex)
@@ -2239,7 +2239,7 @@ class ReaderViewModel(
         catch (e: Exception) { sourceStatus.value = sourceStatus.value + (key to connectionMessage(e)) }
     }
 
-    fun resetSourceOrder() = task { app.settings.sources(sourceNames.keys.joinToString(",")) }
+    fun resetSourceOrder() = task { app.settings.sources(selectableSourceNames.keys.joinToString(",")) }
 
     fun retryInterval(seconds: Int) = task { app.settings.retrySeconds(seconds) }
 

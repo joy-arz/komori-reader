@@ -32,7 +32,11 @@ val sourceNames =
         "nhentai" to "Nhentai",
         "manhwa18" to "Manhwa18.com",
         "manhwa18cc" to "Manhwa18.cc",
+        "manhwadesu" to "ManhwaDesu",
     )
+
+// Keep MangaDex identity and legacy reader support, but don't offer it as a new source.
+val selectableSourceNames = sourceNames.filterKeys { it != "mangadex" }
 
 fun sourceKey(id: String) = id.substringBefore(':', "mangadex")
 
@@ -45,13 +49,14 @@ fun contextualSearchSort(source: String, query: String, sort: String): String {
 
 fun sourceReadingLanguage(id: String, global: String, override: String = ""): String = when {
     sourceKey(id) == "mangadex" -> override.ifBlank { global }
+    sourceKey(id) == "manhwadesu" -> "id"
     sourceKey(id) in manhwaSources -> override.ifBlank { if (sourcePath(id).trimEnd('/').endsWith("-raw")) "ko" else "en" }
     else -> "en"
 }
 
 fun sourcePageUrl(id: String): String =
     when (sourceKey(id)) {
-        "asura", "hive", "atsu", "atsuadult" -> sourceOrigins.getValue(sourceKey(id)) + sourcePath(id)
+        "asura", "hive", "atsu", "atsuadult", "manhwadesu" -> sourceOrigins.getValue(sourceKey(id)) + sourcePath(id)
         "demonic" -> "https://demonicscans.org" + sourcePath(id)
         "weeb" -> "https://weebcentral.com" + sourcePath(id)
         "zap" -> "https://hentaizap.com" + sourcePath(id)
@@ -175,6 +180,7 @@ class BrowseContinuation internal constructor(
 class Sources(val client: OkHttpClient, apiClient: OkHttpClient = client) {
     val coverRecovery = CoverRecovery(::details)
     private val dex = MangaDex(apiClient)
+    private val desu = ManhwaDesuSource(client)
     private val atsu = atsumaruSources.associateWith { AtsumaruSource(it, client) }
     private val scans = scanlationSources.associateWith { ScanlationSource(it, sourceOrigins.getValue(it), client) }
     private val manhwa = ManhwaSource("manhwa18", "https://manhwa18.com", client)
@@ -313,6 +319,10 @@ class Sources(val client: OkHttpClient, apiClient: OkHttpClient = client) {
     ): BrowsePage = sourceRequest(key, SourceStage.CATALOG) {
         if (key == "mangadex")
             dex.browsePage(query, (page - 1) * 30, creator, filter)
+        else if (key == "manhwadesu") {
+            require(creator == null) { "ManhwaDesu does not offer an author catalog." }
+            desu.browse(query, page, filter)
+        }
         else if (key in atsumaruSources) atsu.getValue(key).browse(query, page, filter, creator)
         else if (key in scanlationSources) {
             scans.getValue(key).browse(query, page, filter, creator)
@@ -331,12 +341,14 @@ class Sources(val client: OkHttpClient, apiClient: OkHttpClient = client) {
     }
 
     suspend fun tags(key: String): List<SourceTag> = sourceRequest(key, SourceStage.FILTERS) {
-        if (key in atsumaruSources) atsu.getValue(key).tags() else if (key in scanlationSources) scans.getValue(key).tags() else if (key == "mangadex") dex.tags() else if (key in manhwaSources) manhwa(key).tags() else web(key).tags()
+        if (key == "manhwadesu") emptyList()
+        else if (key in atsumaruSources) atsu.getValue(key).tags() else if (key in scanlationSources) scans.getValue(key).tags() else if (key == "mangadex") dex.tags() else if (key in manhwaSources) manhwa(key).tags() else web(key).tags()
     }
 
     suspend fun details(manga: Manga): Manga = sourceRequest(sourceKey(manga.id), SourceStage.DETAILS) {
         if (sourceKey(manga.id) == "local") manga
         else if (sourceKey(manga.id) == "mangadex") dex.details(manga)
+        else if (sourceKey(manga.id) == "manhwadesu") desu.details(manga)
         else if (sourceKey(manga.id) in atsumaruSources) atsu.getValue(sourceKey(manga.id)).details(manga)
         else if (sourceKey(manga.id) in scanlationSources) scans.getValue(sourceKey(manga.id)).details(manga)
         else if (sourceKey(manga.id) in manhwaSources) manhwa(sourceKey(manga.id)).details(manga)
@@ -345,6 +357,7 @@ class Sources(val client: OkHttpClient, apiClient: OkHttpClient = client) {
 
     suspend fun chapters(id: String, language: String) = sourceRequest(sourceKey(id), SourceStage.CHAPTERS) {
         if (sourceKey(id) == "mangadex") dex.chapters(id, language)
+        else if (sourceKey(id) == "manhwadesu") desu.chapters(id)
         else if (sourceKey(id) in atsumaruSources) atsu.getValue(sourceKey(id)).chapters(id)
         else if (sourceKey(id) in scanlationSources) scans.getValue(sourceKey(id)).chapters(id)
         else if (sourceKey(id) in manhwaSources) manhwa(sourceKey(id)).chapters(id)
@@ -352,11 +365,12 @@ class Sources(val client: OkHttpClient, apiClient: OkHttpClient = client) {
     }
 
     suspend fun languages(id: String) = sourceRequest(sourceKey(id), SourceStage.LANGUAGES) {
-        if (sourceKey(id) == "mangadex") dex.languages(id) else if (sourceKey(id) in manhwaSources) listOf("en", "ko") else listOf("en")
+        if (sourceKey(id) == "mangadex") dex.languages(id) else if (sourceKey(id) == "manhwadesu") listOf("id") else if (sourceKey(id) in manhwaSources) listOf("en", "ko") else listOf("en")
     }
 
     suspend fun pages(id: String, saver: Boolean) = sourceRequest(sourceKey(id), SourceStage.MANIFEST) {
         if (sourceKey(id) == "mangadex") dex.pages(id, saver)
+        else if (sourceKey(id) == "manhwadesu") desu.pages(id)
         else if (sourceKey(id) in atsumaruSources) atsu.getValue(sourceKey(id)).pages(id)
         else if (sourceKey(id) in scanlationSources) scans.getValue(sourceKey(id)).pages(id)
         else if (sourceKey(id) in manhwaSources) manhwa(sourceKey(id)).pages(id)
@@ -376,7 +390,7 @@ class Sources(val client: OkHttpClient, apiClient: OkHttpClient = client) {
                         header("Referer", "https://mangadex.org/")
                         header("User-Agent", "Komori/${app.komori.BuildConfig.VERSION_NAME} (Android reader)")
                     }
-                    "asura", "hive", "atsu", "atsuadult", "manhwa18", "manhwa18cc" -> header("Referer", "${sourceOrigins[sourceKey(id)]}/")
+                    "asura", "hive", "atsu", "atsuadult", "manhwa18", "manhwa18cc", "manhwadesu" -> header("Referer", "${sourceOrigins[sourceKey(id)]}/")
                     "demonic" -> header("Referer", "https://demonicscans.org/")
                     "weeb" -> header("Referer", "https://weebcentral.com/")
                     "zap" -> header("Referer", "https://hentaizap.com/")
