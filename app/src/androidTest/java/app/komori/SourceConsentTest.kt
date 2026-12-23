@@ -62,6 +62,9 @@ class SourceConsentTest {
             val value = store.flow.first()
             assertEquals(choices.removePrefix("mangadex,"), value.enabledSources)
             assertEquals("zap" in choices, value.adultSourcesConfirmed)
+            assertEquals("mangadex" in choices, value.legacyMangaDexChecks)
+            store.enableSource("asura", true)
+            assertEquals("mangadex" in choices, store.flow.first().legacyMangaDexChecks)
         }
     }
 

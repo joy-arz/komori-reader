@@ -30,7 +30,8 @@ class KomoriTestRunner : AndroidJUnitRunner() {
                 check(initial.enabledSources == SourceConsentPolicy.defaultEnabled)
                 check(!initial.adultSourcesConfirmed)
             }
-            for (key in selectableSourceNames.keys) {
+            // This runner is also compiled against the unmodified v0.8.25 app.
+            for (key in sourceNames.keys.filterNot { it == "mangadex" }) {
                 if (key in SourceConsentPolicy.adultSources) app.settings.confirmAdultSource(key)
                 else app.settings.enableSource(key, true)
             }

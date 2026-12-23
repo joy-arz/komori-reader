@@ -61,7 +61,11 @@ class LibraryCheckWorker(context: Context, params: WorkerParameters) : Coroutine
         val after = inputData.getString("after").orEmpty()
         val cycle = inputData.getString("cycle") ?: "$id-${System.currentTimeMillis() / TimeUnit.HOURS.toMillis(12)}"
         val failuresBefore = inputData.getInt("failuresBefore", 0)
-        val books = app.dao.observeShelf().first().filter { it.saved && sourceKey(it.mangaId) in enabledSourceOrder(settings) }.map { it.mangaId }.sorted().filter { it > after }
+        val refreshSources = enabledSourceOrder(settings).toSet().let {
+            if (settings.legacyMangaDexChecks) it + "mangadex" else it
+        }
+        val books = app.dao.observeShelf().first().filter { it.saved && sourceKey(it.mangaId) in refreshSources }
+            .map { it.mangaId }.sorted().filter { it > after }
         var checked = 0
         var failed = 0
         var cursor = after

@@ -19,8 +19,8 @@ internal class CompressionBatch(
     private val app: KomoriApp,
     private val scope: CoroutineScope,
     directory: File = app.filesDir,
-    private val compress: suspend (String, (String) -> Unit) -> CompressionOutcome =
-        { id, progress -> ChapterCompression.compress(app, id, progress = progress) },
+    private val compress: suspend (String, String, (String) -> Unit) -> CompressionOutcome =
+        { id, batchId, progress -> ChapterCompression.compress(app, id, batchId = batchId, progress = progress) },
 ) {
     private val plan = AtomicFile(File(directory, "compress-batch-plan.json"))
     private val checkpoint = AtomicFile(File(directory, "compress-batch-checkpoint.json"))
@@ -32,7 +32,7 @@ internal class CompressionBatch(
     val revision = mutableRevision.asStateFlow()
 
     private data class Cursor(val next: Int = 0, val changed: Int = 0, val failed: Int = 0, val saved: Long = 0)
-    private data class Batch(val ids: List<String>, val cursor: Cursor)
+    private data class Batch(val id: String, val ids: List<String>, val cursor: Cursor)
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -63,7 +63,8 @@ internal class CompressionBatch(
         val ids = (0 until array.length()).map { array.getString(it) }
         val next = cursor.getInt("next")
         check(next in 0..ids.size)
-        return Batch(ids, Cursor(next, cursor.getInt("changed"), cursor.getInt("failed"), cursor.getLong("saved")))
+        return Batch(cursor.getString("batch"), ids,
+            Cursor(next, cursor.getInt("changed"), cursor.getInt("failed"), cursor.getLong("saved")))
     }
 
     private fun write(file: AtomicFile, text: String) {
@@ -82,7 +83,7 @@ internal class CompressionBatch(
         ChapterCompression.syncDirectory(file.baseFile.parentFile!!)
     }
 
-    private fun save(cursor: Cursor) = write(checkpoint, JSONObject()
+    private fun save(batchId: String, cursor: Cursor) = write(checkpoint, JSONObject().put("batch", batchId)
         .put("next", cursor.next).put("changed", cursor.changed).put("failed", cursor.failed)
         .put("saved", cursor.saved).toString())
 
@@ -108,8 +109,9 @@ internal class CompressionBatch(
                     return
                 }
                 write(plan, JSONArray(ids).toString())
-                save(Cursor())
-                Batch(ids, Cursor())
+                val id = java.util.UUID.randomUUID().toString()
+                save(id, Cursor())
+                Batch(id, ids, Cursor())
             }
             batch = active
             var lastFailure: String? = null
@@ -120,7 +122,7 @@ internal class CompressionBatch(
                 show(active, "Preparing $label…", running = true)
                 var next = active.cursor
                 try {
-                    val result = if (rows[id] == null) CompressionOutcome(0) else compress(id) { progress ->
+                    val result = if (rows[id] == null) CompressionOutcome(0) else compress(id, active.id) { progress ->
                         mutableStatus.update { it.copy(message = "$label · $progress") }
                     }
                     if (result.savedBytes > 0) next = next.copy(changed = next.changed + 1, saved = next.saved + result.savedBytes)
@@ -136,7 +138,7 @@ internal class CompressionBatch(
                     next = next.copy(failed = next.failed + 1)
                 }
                 next = next.copy(next = next.next + 1)
-                save(next)
+                save(active.id, next)
                 active = active.copy(cursor = next)
                 batch = active
             }

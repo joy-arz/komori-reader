@@ -43,7 +43,7 @@ class UpgradePreservationTest {
         .toString())
     private val download = Download(CHAPTER, BOOK, "Vol. 2 · Ch. 7", 2, 2, "Complete", queuePosition = 73)
     private val category get() = LibraryCategory(CATEGORY, "Upgrade ${args.getString("upgradeFixtureToken")}", 11)
-    private val search = SavedSearch(SEARCH, "Upgrade search", NavigationState(tab = 1, source = "weeb", query = "fixture"))
+    private val search = SavedSearch(SEARCH, "Upgrade search", NavigationState(tab = 1, source = "mangadex", query = "fixture"))
     private val pagePaths = listOf("/data-saver/upgrade825/1.png", "/data-saver/upgrade825/2.png")
     // Two different, valid 8x12 RGB PNGs, never fetched from a real source.
     private val pages = listOf(
@@ -78,6 +78,7 @@ class UpgradePreservationTest {
             app.settings.libraryView("library:$CATEGORY", default = true)
             app.settings.libraryView("collection:Downloaded")
             app.settings.enableSource("hive", false)
+            app.settings.enableSource("mangadex", true)
             app.settings.saveSearch(search)
             app.settings.sources("mangadex,weeb,asura,demonic,atsu")
 
