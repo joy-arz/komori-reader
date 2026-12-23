@@ -179,6 +179,7 @@ Reorderable source tabs are listed below. AsuraScans, HiveToons, DemonicScans, W
 | **Manhwa18.cc** | Native | Catalog ranking, translated/raw feeds, genre routes and page-scoped text-search refinements. |
 | **ManhwaDesu** | Optional · 18+ | Indonesian catalog, title search, and public image chapters. |
 | **MangaPoi** | Optional · 18+ | Indonesian catalog, title search, and public image chapters. |
+| **KomikDewasa** | Optional · 18+ | Indonesian catalog, title search, genres, and public image chapters. |
 
 > **MangaDex and Comix are no longer offered in Discover.** Existing MangaDex Library entries, reading progress, and downloads are retained.
 

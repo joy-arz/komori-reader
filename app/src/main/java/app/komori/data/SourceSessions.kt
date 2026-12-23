@@ -32,6 +32,7 @@ val sourceOrigins =
         "manhwa18cc" to "https://manhwa18.cc",
         "manhwadesu" to "https://manhwadesu.email",
         "mangapoi" to "https://mangapoi.cloud",
+        "komikdewasa" to "https://komikdewasa.art",
     )
 
 internal data class SourceRequestContext(val key: String, val image: Boolean = false)

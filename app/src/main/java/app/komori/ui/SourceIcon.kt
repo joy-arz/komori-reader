@@ -31,6 +31,7 @@ internal fun sourceIconResource(key: String): Int = when (key) {
     "manhwa18cc" -> R.drawable.source_manhwa18cc
     "manhwadesu" -> R.drawable.source_manhwadesu
     "mangapoi" -> R.drawable.source_mangapoi
+    "komikdewasa" -> R.drawable.source_komikdewasa
     else -> error("No icon registered for source $key")
 }
 
