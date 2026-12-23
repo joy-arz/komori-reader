@@ -103,5 +103,13 @@
     "originalSha256": "bcf5d4ab98e170001bb6bdf73d7694463b4c9bea1dc5d6c760ee8ed52ade5d4c",
     "asset": "app/src/main/res/drawable-nodpi/source_mangapoi.png",
     "assetSha256": "bcf5d4ab98e170001bb6bdf73d7694463b4c9bea1dc5d6c760ee8ed52ade5d4c"
+  },
+  "komikdewasa": {
+    "url": "https://komikdewasa.art/wp-content/uploads/2022/05/cropped-Screenshot_20220509_010230_1-192x192.jpg",
+    "bytes": 8973,
+    "sha256": "8990f479ee8eb8be22d102c01345d82ce2ebed6255df90153800c49c860c7872",
+    "originalSha256": "8990f479ee8eb8be22d102c01345d82ce2ebed6255df90153800c49c860c7872",
+    "asset": "app/src/main/res/drawable-nodpi/source_komikdewasa.jpg",
+    "assetSha256": "8990f479ee8eb8be22d102c01345d82ce2ebed6255df90153800c49c860c7872"
   }
 }

@@ -34,11 +34,12 @@ val sourceNames =
         "manhwa18cc" to "Manhwa18.cc",
         "manhwadesu" to "ManhwaDesu",
         "mangapoi" to "MangaPoi",
+        "komikdewasa" to "KomikDewasa",
     )
 
 // Keep MangaDex identity and legacy reader support, but don't offer it as a new source.
 val selectableSourceNames = sourceNames.filterKeys { it != "mangadex" }
-internal val indonesianSources = setOf("manhwadesu", "mangapoi")
+internal val indonesianSources = setOf("manhwadesu", "mangapoi", "komikdewasa")
 
 fun sourceKey(id: String) = id.substringBefore(':', "mangadex")
 
@@ -58,7 +59,7 @@ fun sourceReadingLanguage(id: String, global: String, override: String = ""): St
 
 fun sourcePageUrl(id: String): String =
     when (sourceKey(id)) {
-        "asura", "hive", "atsu", "atsuadult", "manhwadesu", "mangapoi" -> sourceOrigins.getValue(sourceKey(id)) + sourcePath(id)
+        "asura", "hive", "atsu", "atsuadult", "manhwadesu", "mangapoi", "komikdewasa" -> sourceOrigins.getValue(sourceKey(id)) + sourcePath(id)
         "demonic" -> "https://demonicscans.org" + sourcePath(id)
         "weeb" -> "https://weebcentral.com" + sourcePath(id)
         "zap" -> "https://hentaizap.com" + sourcePath(id)
@@ -392,7 +393,7 @@ class Sources(val client: OkHttpClient, apiClient: OkHttpClient = client) {
                         header("Referer", "https://mangadex.org/")
                         header("User-Agent", "Komori/${app.komori.BuildConfig.VERSION_NAME} (Android reader)")
                     }
-                    "asura", "hive", "atsu", "atsuadult", "manhwa18", "manhwa18cc", "manhwadesu", "mangapoi" -> header("Referer", "${sourceOrigins[sourceKey(id)]}/")
+                    "asura", "hive", "atsu", "atsuadult", "manhwa18", "manhwa18cc", "manhwadesu", "mangapoi", "komikdewasa" -> header("Referer", "${sourceOrigins[sourceKey(id)]}/")
                     "demonic" -> header("Referer", "https://demonicscans.org/")
                     "weeb" -> header("Referer", "https://weebcentral.com/")
                     "zap" -> header("Referer", "https://hentaizap.com/")
