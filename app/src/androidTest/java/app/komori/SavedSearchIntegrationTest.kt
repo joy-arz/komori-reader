@@ -119,8 +119,8 @@ class SavedSearchIntegrationTest {
         lateinit var vm: ReaderViewModel
         compose.runOnUiThread {
             vm = ReaderViewModel(app, null, SavedStateHandle(), source,
-                MutableStateFlow(Settings(enabledSources = "mangadex")), online = { true })
-            vm.chooseSource("mangadex")
+                MutableStateFlow(Settings(enabledSources = "weeb")), online = { true })
+            vm.chooseSource("weeb")
             vm.search("q".repeat(513))
             val snapshot = vm.currentSearchSnapshot()
             compose.activity.setContent {
@@ -168,13 +168,13 @@ class SavedSearchIntegrationTest {
     @Test fun revokedSourceCannotSilentlySaveTheReplacementSearchFromAnOpenDialog() = runBlocking<Unit> {
         val app = compose.activity.application as KomoriApp
         val before = app.settings.flow.first().savedSearches
-        val permissions = MutableStateFlow(Settings(enabledSources = "mangadex,asura"))
+        val permissions = MutableStateFlow(Settings(enabledSources = "weeb,asura"))
         val source = Sources(OkHttpClient.Builder().addInterceptor { it.fixture("""{"data":[]}""") }.build())
         val dismissed = AtomicBoolean()
         lateinit var vm: ReaderViewModel
         compose.runOnUiThread {
             vm = ReaderViewModel(app, null, SavedStateHandle(), source, permissions, online = { true })
-            vm.chooseSource("mangadex")
+            vm.chooseSource("weeb")
             vm.search("Original fixture")
             val snapshot = vm.currentSearchSnapshot()
             compose.activity.setContent { MaterialTheme { SaveSearchDialog(vm, snapshot) { dismissed.set(true) } } }

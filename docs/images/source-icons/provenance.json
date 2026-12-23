@@ -87,5 +87,21 @@
     "asset": "app/src/main/res/drawable-nodpi/source_atsu.png",
     "assetSha256": "eb0b7b54812be53d9ab8554182c5bb6e5467b19033964f87dfb6a395d17a89b4",
     "note": "Shares the Atsumaru website icon; adult catalog remains opt-in."
+  },
+  "manhwadesu": {
+    "url": "https://manhwadesu.email/wp-content/uploads/2024/10/manhwadesu_1659140625_281-300x298.png",
+    "bytes": 61200,
+    "sha256": "db0ed2ebc974578b43b02506adff3cebaae9e16a13923cae351699c89a530052",
+    "originalSha256": "db0ed2ebc974578b43b02506adff3cebaae9e16a13923cae351699c89a530052",
+    "asset": "app/src/main/res/drawable-nodpi/source_manhwadesu.png",
+    "assetSha256": "db0ed2ebc974578b43b02506adff3cebaae9e16a13923cae351699c89a530052"
+  },
+  "mangapoi": {
+    "url": "https://mangapoi.cloud/wp-content/uploads/2026/05/cropped-logoku-192x192.png",
+    "bytes": 20370,
+    "sha256": "bcf5d4ab98e170001bb6bdf73d7694463b4c9bea1dc5d6c760ee8ed52ade5d4c",
+    "originalSha256": "bcf5d4ab98e170001bb6bdf73d7694463b4c9bea1dc5d6c760ee8ed52ade5d4c",
+    "asset": "app/src/main/res/drawable-nodpi/source_mangapoi.png",
+    "assetSha256": "bcf5d4ab98e170001bb6bdf73d7694463b4c9bea1dc5d6c760ee8ed52ade5d4c"
   }
 }
