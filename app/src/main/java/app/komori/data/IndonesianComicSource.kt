@@ -21,7 +21,10 @@ internal class IndonesianComicSource(
     private val dewasa = key == "komikdewasa"
     private val name = sourceNames.getValue(key)
     private val titleRoute = Regex("/${if (poi) "series" else "komik"}/[a-z0-9-]+/?")
-    private val chapterRoute = Regex("/[a-z0-9][a-z0-9._-]*-chapter-[a-z0-9._-]+/?")
+    // KomikDewasa also publishes one-shot/older chapters under a plain single-segment reader route
+    // (for example /15532-2/ or /komik-madloki-jam-pelajaran/) instead of /slug-chapter-N/.
+    private val chapterRoute = if (dewasa) Regex("/[a-z0-9][a-z0-9._-]*/?")
+        else Regex("/[a-z0-9][a-z0-9._-]*-chapter-[a-z0-9._-]+/?")
     private val genreRoute = Regex(if (poi) "/genre/[a-z0-9-]+/?" else "/genres/[a-z0-9-]+/?")
     private val chapterNumber = Regex("""\b(?:chapter|chap\.?|ch\.?)\s*(\d+(?:\.\d+)?)\b""", RegexOption.IGNORE_CASE)
     private val bareNumber = Regex("""^\d+(?:\.\d+)?$""")
@@ -252,9 +255,15 @@ internal class IndonesianComicSource(
             }
         }
         if (dewasa) {
-            val pages = doc.select("#readerarea img").mapNotNull { page ->
+            // Some older pages nest another #readerarea; its images are the chapter, while a sibling
+            // loading graphic and the surrounding page chrome must not become reader pages.
+            val readerArea = doc.select("#readerarea").lastOrNull { it.select("#readerarea").size == 1 }
+            val pages = readerArea?.select("img").orEmpty().mapNotNull { page ->
                 val url = lazyImage(page) ?: return@mapNotNull null
-                url.takeUnless { it.substringBefore('?').endsWith(".svg", true) }
+                if (url.substringBefore('?').endsWith(".svg", true)) return@mapNotNull null
+                // Images served directly by the source itself are donation/banner/placeholder chrome.
+                if (url.toHttpUrlOrNull()?.let(::sameOrigin) == true) return@mapNotNull null
+                url
             }
             if (pages.isEmpty() || pages.size > MAX_CHAPTER_PAGES)
                 throw ContentFailure("No complete $name page list was found.")

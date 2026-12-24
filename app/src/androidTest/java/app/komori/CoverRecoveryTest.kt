@@ -58,4 +58,47 @@ class CoverRecoveryTest {
             } finally { loader.shutdown() }
         }
     }
+
+    @Test fun komikDewasaRecoversEmptyAndFailedThumbnailsFromDetails() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val bitmap = Bitmap.createBitmap(24, 32, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(android.graphics.Color.GREEN)
+        val png = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        bitmap.recycle()
+        for (thumbCover in listOf("", "https://cdn.example/thumb.jpg")) {
+            val requests = Collections.synchronizedList(mutableListOf<Request>())
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                requests.add(request)
+                val path = request.url.encodedPath
+                val (status, body) = when {
+                    request.url.host == "komikdewasa.art" && path == "/komik/example/" ->
+                        200 to """<h1 class="entry-title">Example</h1><div class="seriestucont"><div class="thumb"><img src="https://cdn.example/cover.png"></div></div>"""
+                            .toResponseBody("text/html".toMediaType())
+                    path == "/thumb.jpg" -> 404 to ByteArray(0).toResponseBody("image/png".toMediaType())
+                    path == "/cover.png" -> 200 to png.toResponseBody("image/png".toMediaType())
+                    else -> 404 to ByteArray(0).toResponseBody("text/plain".toMediaType())
+                }
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(status)
+                    .message("Fixture").body(body).build()
+            }.build()
+            val sources = Sources(client)
+            val loader = ImageLoader.Builder(context).okHttpClient(client).diskCache(null)
+                .components { add(CoverFallbackInterceptor(sources.coverRecovery)) }.build()
+            try {
+                val book = Manga(
+                    sourceId("komikdewasa", "/komik/example/"), "KomikDewasa fixture", "", thumbCover)
+                val request = coverImageRequest(context, book).newBuilder().size(80, 100)
+                    .memoryCachePolicy(CachePolicy.DISABLED).diskCachePolicy(CachePolicy.DISABLED).build()
+                val result = loader.execute(request)
+                assertTrue("Expected decoded cover for '$thumbCover': $result", result is SuccessResult)
+                assertEquals(1, requests.count {
+                    it.url.host == "komikdewasa.art" && it.url.encodedPath == "/komik/example/"
+                })
+                assertEquals(if (thumbCover.isEmpty()) 0 else 1, requests.count { it.url.encodedPath == "/thumb.jpg" })
+                assertEquals(1, requests.count { it.url.encodedPath == "/cover.png" })
+                assertTrue(requests.all { it.header("Referer") == "https://komikdewasa.art/" })
+            } finally { loader.shutdown() }
+        }
+    }
 }

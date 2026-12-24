@@ -42,6 +42,19 @@ class CoverRecoveryTest {
         }
     }
 
+    @Test fun komikDewasaCoverlessSearchResultResolvesTitleCoverOnce() = runBlocking {
+        val book = Manga(sourceId("komikdewasa", "/komik/madloki-jam-pelajaran/"), "Madloki", "", "")
+        var lookups = 0
+        val cover = "https://i1.wp.com/komikdewasa.art/wp-content/uploads/cover.jpg"
+        val recovery = CoverRecovery({
+            lookups++
+            it.copy(cover = cover)
+        })
+        assertEquals(cover, recovery.resolve(book))
+        assertEquals(cover, recovery.resolve(book))
+        assertEquals(1, lookups)
+    }
+
     @Test fun cancellingLookupDoesNotPoisonRecoveryCache() = runBlocking {
         var calls = 0
         val started = CompletableDeferred<Unit>()

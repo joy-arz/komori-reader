@@ -1,7 +1,11 @@
 package app.komori.data
 
 import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
@@ -470,6 +474,108 @@ class ManhwaDesuSourceTest {
             respond("""<div id="readerarea"></div><div id="readerarea-loading"><img src="https://warungkomikcdn.icu/area.png"></div>""")
             assertTrue(runCatching { source.pages(end.id) }.exceptionOrNull() is ContentFailure)
         }
+    }
+
+    @Test fun komikDewasaAcceptsAlternateSameOriginReaderRoutes() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val source = IndonesianComicSource(OkHttpClient(), "komikdewasa", server.url("/"))
+            fun respond(html: String) = server.enqueue(MockResponse().setBody(html))
+            val title = sourceId("komikdewasa", "/komik/madloki-jam-pelajaran/")
+            respond("""
+                <div id="chapterlist"><ul>
+                  <li data-num="01"><div class="eph-num"><a href="/komik-madloki-jam-pelajaran/">
+                    <span class="chapternum">Chapter 01 - End</span></a></div></li>
+                  <li data-num="01"><div class="eph-num"><a href="/15532-2/">
+                    <span class="chapternum">Chapter 01 - End</span></a></div></li>
+                  <li><div class="eph-num"><a href="/guru-bk-di-ewe-siswa-nakal-01-end/">
+                    <span class="chapternum">Chapter 01 END</span></a></div></li>
+                  <li><div class="eph-num"><a href="/example-chapter-02/">
+                    <span class="chapternum">Chapter 02</span></a></div></li>
+                  <li><div class="eph-num"><a href="/sandiwara-madloki-lewd-audio-cerita-1/">
+                    <span class="chapternum">Chapter 01 - Hanya bisa didownload</span></a></div></li>
+                  <li><div class="eph-num"><a href="https://foreign.example/foreign-chapter-03/">
+                    <span class="chapternum">Chapter 03</span></a></div></li>
+                  <li><div class="eph-num"><a href="/komik/not-a-chapter/">
+                    <span class="chapternum">Not a chapter</span></a></div></li>
+                  <li><div class="eph-num"><a href="/genres/drama/">
+                    <span class="chapternum">Not a chapter</span></a></div></li>
+                  <li data-num="01"><div class="eph-num"><a href="/15532-2/">
+                    <span class="chapternum">Chapter 01 - End</span></a></div></li>
+                </ul></div>
+            """.trimIndent())
+            val chapters = source.chapters(title)
+            assertEquals(listOf(
+                "/komik-madloki-jam-pelajaran/",
+                "/15532-2/",
+                "/guru-bk-di-ewe-siswa-nakal-01-end/",
+                "/example-chapter-02/",
+                "/sandiwara-madloki-lewd-audio-cerita-1/",
+            ), chapters.map { sourcePath(it.id) })
+            assertEquals(listOf("01", "01", "01", "02", "01"), chapters.map { it.release().number })
+            assertEquals("Chapter 01 - End", chapters[0].release().title)
+            assertEquals("/komik/madloki-jam-pelajaran/", server.takeRequest().requestUrl!!.encodedPath)
+
+            respond("""
+                <div id="readerarea" class="rdminimal">
+                  <div id="readerarea">
+                    <p><img src="https://warungkomikcdn.icu/kakarotto/1.jpg"></p>
+                    <p><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="https://i2.wp.com/komikdewasa.art/wp-content/uploads/2.jpg"></p>
+                    <p><img src="https://komikdewasa.art/readerarea.svg"></p>
+                  </div>
+                  <div id="readerarea-loading"><img src="https://komikdewasa.art/readerarea.svg"></div>
+                  <div class="kln"><img src="https://warungkomikcdn.icu/kakarotto/AREA-IKLAN-400.png"></div>
+                </div>
+            """.trimIndent())
+            assertEquals(listOf(
+                "https://warungkomikcdn.icu/kakarotto/1.jpg",
+                "https://i2.wp.com/komikdewasa.art/wp-content/uploads/2.jpg",
+            ), source.pages(chapters[1].id))
+            assertEquals("/15532-2/", server.takeRequest().requestUrl!!.encodedPath)
+
+            respond("""<div id="readerarea" class="rdminimal"></div>""")
+            assertTrue(runCatching { source.pages(chapters[4].id) }.exceptionOrNull() is ContentFailure)
+            assertEquals("/sandiwara-madloki-lewd-audio-cerita-1/", server.takeRequest().requestUrl!!.encodedPath)
+
+            val before = server.requestCount
+            assertTrue(runCatching { source.pages(title) }.exceptionOrNull() is ContentFailure)
+            assertEquals(before, server.requestCount)
+        }
+    }
+
+    @Test fun komikDewasaRejectsReaderChromeAndUsesInnermostReaderArea() = runBlocking<Unit> {
+        fun sourceReturning(body: String) = IndonesianComicSource(
+            OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(body.toResponseBody("text/html".toMediaType())).build()
+            }.build(),
+            "komikdewasa",
+        )
+        val chapter = sourceId("komikdewasa", "/15532-2/")
+        val chromeOnly = sourceReturning("""
+            <div id="readerarea">
+              <p><img src="https://komikdewasa.art/wp-content/uploads/2022/03/donasi-saweria-copy.png"></p>
+            </div>
+        """.trimIndent())
+        assertTrue(runCatching { chromeOnly.pages(chapter) }.exceptionOrNull() is ContentFailure)
+
+        val nested = sourceReturning("""
+            <div id="readerarea" class="rdminimal">
+              <div id="readerarea">
+                <img src="https://v1.rdkomik.xyz/page-1.jpg">
+                <img data-src="https://i3.wp.com/komikdewasa.art/wp-content/uploads/page-2.jpg">
+              </div>
+              <div id="readerarea-loading"><img src="https://komikdewasa.art/readerarea.svg"></div>
+              <div class="kln">
+                <img src="https://warungkomikcdn.icu/AREA-IKLAN-400.png">
+                <img src="https://komikdewasa.art/wp-content/uploads/banner.png">
+              </div>
+            </div>
+        """.trimIndent())
+        assertEquals(listOf(
+            "https://v1.rdkomik.xyz/page-1.jpg",
+            "https://i3.wp.com/komikdewasa.art/wp-content/uploads/page-2.jpg",
+        ), nested.pages(chapter))
     }
 
     @Test fun liveNativeKomikDewasaSmoke() = runBlocking<Unit> {

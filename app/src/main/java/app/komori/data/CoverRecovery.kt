@@ -5,7 +5,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-/** Only failed HentaiZap thumbnails need a gallery lookup; bound and coalesce those lookups. */
+/** Failed HentaiZap and KomikDewasa thumbnails resolve their cover from the title/gallery page; bound and coalesce those lookups. */
 class CoverRecovery(
     private val details: suspend (Manga) -> Manga,
     private val clock: () -> Long = System::nanoTime,
@@ -17,7 +17,7 @@ class CoverRecovery(
     }
 
     suspend fun resolve(manga: Manga): String? {
-        if (sourceKey(manga.id) != "zap") return null
+        if (sourceKey(manga.id) !in setOf("zap", "komikdewasa")) return null
         return lock.withLock {
             val key = manga.id to manga.cover
             val cached = entries[key]
