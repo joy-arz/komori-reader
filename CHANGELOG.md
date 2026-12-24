@@ -1,5 +1,11 @@
 # Komori changelog
 
+## 0.8.42
+
+- Open older KomikDewasa and Madloki chapters that use plain single-segment reader links instead of `/slug-chapter-N/` addresses, while still rejecting foreign or non-chapter links.
+- Read KomikDewasa pages from the innermost reader area and skip loading, donation, and other source-hosted graphics; chapters without public image pages now fail cleanly.
+- Restore missing KomikDewasa thumbnails, including search results with no cover and thumbnails that fail to load, from the title page.
+
 ## 0.8.41
 
 - Keep nonnumeric ManhwaDesu and MangaPoi chapter labels, including `END` chapters and whitespace-padded titles, as readable unnumbered releases instead of dropping them, and select any complete ManhwaDesu reader source while preferring the manifest default.
