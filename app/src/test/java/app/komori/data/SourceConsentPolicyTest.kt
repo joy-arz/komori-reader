@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SourceConsentPolicyTest {
+    @Test fun optedInLegacyChecksNeverReactivateDiscoveryAndRespectLiveToggles() = kotlinx.coroutines.runBlocking {
+        val live = kotlinx.coroutines.flow.MutableStateFlow(Settings(enabledSources = "zap,weeb", legacyMangaDexChecks = true))
+        val manual = libraryCheckAccess(live, manual = true)
+        val scheduled = libraryCheckAccess(live, manual = false)
+        val authors = libraryCheckAccess(live, manual = true, authors = true)
+        assertTrue(manual.allows("mangadex"))
+        assertFalse(SourceConsentPolicy.canDiscover("mangadex", live.value))
+        assertFalse(scheduled.allows("mangadex"))
+        assertFalse(manual.allows("zap"))
+        assertFalse(authors.allows("weeb"))
+        live.value = live.value.copy(checkAuthors = true, libraryCheckHours = 12, adultSourcesConfirmed = true)
+        assertTrue(scheduled.allows("mangadex"))
+        assertFalse(authors.allows("mangadex"))
+        assertTrue(authors.allows("weeb"))
+        assertTrue(scheduled.allows("zap"))
+        live.value = live.value.copy(preferencesUnavailable = true)
+        assertFalse(manual.allows("mangadex"))
+    }
+
     @Test fun roomCreationBeforeConsentCannotPromoteAFreshInstallToLegacyDefaults() {
         val directory = java.nio.file.Files.createTempDirectory("source-install").toFile()
         try {

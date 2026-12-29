@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -21,7 +22,9 @@ import java.util.concurrent.TimeUnit
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -50,8 +53,51 @@ object LibraryCheckScheduler {
         .setRequiresBatteryNotLow(true).build()
 }
 
+/** The legacy MangaDex opt-in is for chapter checks only, never new discovery. */
+internal fun libraryCheckAccess(settings: Flow<Settings>, manual: Boolean, authors: Boolean = false) =
+    DiscoveryAccess(settings.map { current ->
+        when {
+            !manual && current.libraryCheckHours == 0 || authors && !current.checkAuthors ->
+                current.copy(enabledSources = "")
+            !authors && current.legacyMangaDexChecks ->
+                current.copy(enabledSources = current.enabledSources + ",mangadex")
+            else -> current
+        }
+    })
+
+internal suspend fun refreshSavedChapters(
+    database: LibraryDatabase, access: DiscoveryAccess, bookId: String, settings: Settings,
+    fetch: suspend (String) -> List<Chapter>,
+) {
+    val dao = database.dao()
+    val key = sourceKey(bookId)
+    val pref = dao.titlePreferences(bookId)
+    val language = sourceReadingLanguage(bookId, settings.language, pref?.language.orEmpty())
+    val oldFeed = dao.feed(bookId, language)
+    val oldIds = oldFeed?.let { JSONArray(it.releaseIds).let { rows -> (0 until rows.length()).map { rows.getString(it) }.toSet() } }
+    val old = oldIds?.let { ids -> dao.chapters(bookId).filter { it.id in ids }.map { it.release() } }
+    if (dao.shelf(bookId)?.saved != true) return
+    access.request(key) {
+        val fresh = fetch(language)
+        val selected = ChapterPolicy.select(fresh.map { it.release() }, ChapterPreferences(language, settings.smart, pref?.groupId.orEmpty(), pref?.strict ?: false))
+        val completed = dao.observeProgressForManga(bookId).first().filter { it.completed }.map { it.chapterKey }.toSet()
+        val added = LibraryUpdateDiff.chapters(old, selected, completed)
+        database.withTransaction {
+            access.check(key)
+            // Another check or a foreground refresh may have committed in flight.
+            if (dao.shelf(bookId)?.saved != true || dao.feed(bookId, language) != oldFeed) return@withTransaction
+            dao.saveFeed(bookId, language, fresh)
+            dao.putLibraryUpdates(added.map { LibraryUpdate(bookId, it.id, it.label, System.currentTimeMillis()) })
+            access.check(key)
+        }
+    }
+}
+
 /** At most fifty titles per work request; continuations retain their cursor in WorkManager. */
 class LibraryCheckWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    private fun shouldDefer(settings: Settings) = settings.preferencesUnavailable ||
+        settings.checkWifi && applicationContext.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
+
     override suspend fun doWork(): Result {
         val app = applicationContext as KomoriApp
         val settings = app.settings.flow.first()
@@ -61,9 +107,8 @@ class LibraryCheckWorker(context: Context, params: WorkerParameters) : Coroutine
         val after = inputData.getString("after").orEmpty()
         val cycle = inputData.getString("cycle") ?: "$id-${System.currentTimeMillis() / TimeUnit.HOURS.toMillis(12)}"
         val failuresBefore = inputData.getInt("failuresBefore", 0)
-        val refreshSources = enabledSourceOrder(settings).toSet().let {
-            if (settings.legacyMangaDexChecks) it + "mangadex" else it
-        }
+        val access = libraryCheckAccess(app.settings.flow, manual)
+        val refreshSources = access.sources.first().toSet()
         val books = app.dao.observeShelf().first().filter { it.saved && sourceKey(it.mangaId) in refreshSources }
             .map { it.mangaId }.sorted().filter { it > after }
         var checked = 0
@@ -73,52 +118,48 @@ class LibraryCheckWorker(context: Context, params: WorkerParameters) : Coroutine
         for (bookId in books.take(50)) {
             if (checked > 0 && System.nanoTime() - start > TimeUnit.MINUTES.toNanos(6)) break
             try {
-                val pref = app.dao.titlePreferences(bookId)
-                val language = sourceReadingLanguage(bookId, settings.language, pref?.language.orEmpty())
-                val oldFeed = app.dao.feed(bookId, language)
-                val oldIds = oldFeed?.let { JSONArray(it.releaseIds).let { rows -> (0 until rows.length()).map { rows.getString(it) }.toSet() } }
-                val old = oldIds?.let { ids -> app.dao.chapters(bookId).filter { it.id in ids }.map { it.release() } }
-                val fresh = app.source.chapters(bookId, language)
-                val selected = ChapterPolicy.select(fresh.map { it.release() }, ChapterPreferences(language, settings.smart, pref?.groupId.orEmpty(), pref?.strict ?: false))
-                val completed = app.dao.observeProgressForManga(bookId).first().filter { it.completed }.map { it.chapterKey }.toSet()
-                val added = LibraryUpdateDiff.chapters(old, selected, completed)
-                app.database.withTransaction {
-                    // Another check or a foreground refresh may have committed while this request was in flight.
-                    if (app.dao.feed(bookId, language) != oldFeed) return@withTransaction
-                    app.dao.saveFeed(bookId, language, fresh)
-                    app.dao.putLibraryUpdates(added.map { LibraryUpdate(bookId, it.id, it.label, System.currentTimeMillis()) })
+                val current = app.settings.flow.first()
+                if (shouldDefer(current)) return Result.retry()
+                refreshSavedChapters(app.database, access, bookId, current) { language ->
+                    app.source.chapters(bookId, language)
                 }
+            } catch (_: DiscoveryDenied) {
+                // Revocation is not a refresh error.
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { failed++; app.settings.checkStatus("Some titles could not refresh: ${connectionMessage(e)}") }
             cursor = bookId
             checked++
         }
+        val current = app.settings.flow.first()
+        if (!manual && !current.preferencesUnavailable && current.libraryCheckHours == 0) return Result.success()
+        if (shouldDefer(current)) return Result.retry()
         if (books.size > checked) {
             val continuation = OneTimeWorkRequestBuilder<LibraryCheckWorker>()
                 .setInputData(workDataOf("after" to cursor, "cycle" to cycle, "manual" to manual, "failuresBefore" to (failed + failuresBefore)))
-                .setConstraints(LibraryCheckScheduler.constraints(settings))
+                .setConstraints(LibraryCheckScheduler.constraints(current))
                 .addTag(if (manual) "library-manual-continuation" else "library-check-continuation")
                 .addTag(if (manual) "library-manual-refresh" else "library-scheduled-refresh").build()
             WorkManager.getInstance(app).enqueueUniqueWork("library-check-$cycle-$cursor", ExistingWorkPolicy.KEEP, continuation).result.get()
             app.settings.checkStatus("Chapter checks continuing · ${if (failed > 0) "$failed refresh errors in this batch" else "next batch queued"}")
         } else {
-            if (settings.checkAuthors) failed += checkAuthors(app)
+            if (current.checkAuthors) failed += checkAuthors(app, manual) ?: return Result.retry()
             val failures = failed + failuresBefore
             app.settings.checkStatus(if (failures == 0) "Checks completed · ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())}"
                 else "Checks completed with $failures refresh errors. Open affected sources to retry.")
         }
         app.dao.trimUpdates(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(90))
-        publishNotification(app, settings)
+        publishNotification(app, app.settings.flow.first())
         return Result.success()
     }
 
-    private suspend fun checkAuthors(app: KomoriApp): Int {
-        val access = DiscoveryAccess(app.settings.flow)
+    private suspend fun checkAuthors(app: KomoriApp, manual: Boolean): Int? {
+        val access = libraryCheckAccess(app.settings.flow, manual, authors = true)
         val enabled = access.sources.first()
         val rotation = AuthorCheckRotation(app)
         val creators = rotation.candidates(app.dao.observeCreators().first().filter { sourceKey(it.id) in enabled })
         var errors = 0
         for (creator in creators) {
+            if (shouldDefer(app.settings.flow.first())) return null
             var attempt: AuthorRequestOrder? = null
             try {
                 val key = sourceKey(creator.id)
