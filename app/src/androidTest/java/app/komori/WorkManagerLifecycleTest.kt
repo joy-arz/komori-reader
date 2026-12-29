@@ -467,6 +467,40 @@ class WorkManagerLifecycleTest {
         }
     }
 
+    @Test fun oversizedRouteResolvesItsOwnCheckpointWithoutBlockingOrdinaryWork() = runBlocking<Unit> {
+        app.startupRecovery?.join()
+        val long = sourceId("hive", "/series/${id()}/chapter-${"x".repeat(9000)}")
+        val ordinary = id()
+        val client = OkHttpClient.Builder().addInterceptor { error("Recovery must not call the source") }.build()
+        val rows = listOf(long, "$long-other", ordinary)
+        Fixture().use { fixture ->
+            try {
+                for (key in rows) {
+                    val publication = PublishedChapter(chapterStorageRoot(app, key))
+                    val stage = publication.replacement("fixture")
+                    check(stage.mkdirs())
+                    java.io.File(stage, "manifest").writeText("fixture")
+                    writePageDigest(java.io.File(stage, "0.img").apply { writeBytes(fixture.bytes) })
+                    publication.publish(stage, 1)
+                    app.dao.putDownload(Download(key, key, "Same name", 0))
+                }
+                for (key in listOf(long, ordinary)) {
+                    downloadRequest(key, Settings(), attemptBase = 3)
+                    val input = chapterWorkInput(key, 3)
+                    assertEquals(3, input.getInt("attemptBase", 0))
+                    assertEquals(key.takeIf { it == ordinary }, input.getString("chapter"))
+                    val worker = TestListenableWorkerBuilder<ChapterDownloadWorker>(app).setInputData(input).build()
+                    assertEquals(ListenableWorker.Result.success(), worker.download(Sources(client, client)))
+                    assertEquals("Complete", app.dao.download(key)?.state)
+                    assertEquals("Queued", app.dao.download("$long-other")?.state)
+                }
+            } finally {
+                rows.forEach { app.dao.removeDownload(it); chapterStorageRoot(app, it).deleteRecursively() }
+                client.dispatcher.executorService.shutdown()
+            }
+        }
+    }
+
     @Test fun interruptedRoomCheckpointRecoversPublishedReplacementWithoutSourceIo() = runBlocking<Unit> {
         Fixture().use { fixture ->
             val id = id()

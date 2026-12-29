@@ -13,7 +13,7 @@ private val transferTemporary = Regex("((page-[0-9]+-|chapter-control-)[0-9]+|[0
 private const val MAX_STAGED_MANIFEST_BYTES = 16L * 1024 * 1024
 internal const val MAX_CHAPTER_PAGES = 10_000
 
-private fun storageDigest(value: String) =
+internal fun storageDigest(value: String) =
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
 /** Keep existing legal path components in place; encoded routes over NAME_MAX never had a legacy file. */

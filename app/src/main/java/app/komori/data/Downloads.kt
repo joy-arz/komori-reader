@@ -86,6 +86,23 @@ suspend fun enqueueDownload(
     }
 }
 
+// WorkManager input is limited to 10 KiB, including serialization overhead.
+// Keep the original format for ordinary routes and already enqueued workers.
+private const val INLINE_CHAPTER_LIMIT = 3000
+
+internal fun chapterWorkInput(id: String, attemptBase: Int): Data =
+    if (id.length <= INLINE_CHAPTER_LIMIT) workDataOf("chapter" to id, "attemptBase" to attemptBase)
+    else workDataOf("chapterDigest" to storageDigest(id), "attemptBase" to attemptBase)
+
+private suspend fun Data.resolveChapter(dao: LibraryDao): String? {
+    getString("chapter")?.let { return it }
+    val digest = getString("chapterDigest") ?: return null
+    // Resolve against durable active rows, never against a title label or queue rank.
+    return dao.dispatchOrder().singleOrNull {
+        it.releaseId.length > INLINE_CHAPTER_LIMIT && storageDigest(it.releaseId) == digest
+    }?.releaseId
+}
+
 /** A delayed continuation shares the original unique chain so pause/delete cancels both. */
 internal fun downloadRequest(
     id: String,
@@ -100,7 +117,7 @@ internal fun downloadRequest(
     val now = System.currentTimeMillis()
     val delay = delayMillis.coerceIn(0, Long.MAX_VALUE - now - TimeUnit.DAYS.toMillis(1))
     return OneTimeWorkRequestBuilder<ChapterDownloadWorker>()
-        .setInputData(workDataOf("chapter" to id, "attemptBase" to attemptBase))
+        .setInputData(chapterWorkInput(id, attemptBase))
         .addTag(DOWNLOAD_QUEUE_TAG)
         .addTag("$ATTEMPT_BASE_TAG$attemptBase")
         .apply {
@@ -137,7 +154,8 @@ class ChapterDownloadWorker(context: Context, params: WorkerParameters) :
     private val priorAttempts get() = inputData.getInt("attemptBase", 0).coerceAtLeast(0).toLong() + runAttemptCount
 
     override suspend fun getForegroundInfo(): ForegroundInfo {
-        val record = inputData.getString("chapter")?.let { (applicationContext as KomoriApp).dao.download(it) }
+        val dao = (applicationContext as KomoriApp).dao
+        val record = inputData.resolveChapter(dao)?.let { dao.download(it) }
         return downloadForegroundInfo(applicationContext, record?.label ?: "Komori download")
     }
     override suspend fun doWork(): Result {
@@ -148,7 +166,7 @@ class ChapterDownloadWorker(context: Context, params: WorkerParameters) :
         try {
             setForeground(getForegroundInfo())
             wakeLock.acquire(TimeUnit.MINUTES.toMillis(9))
-            val id = inputData.getString("chapter").orEmpty()
+            val id = inputData.resolveChapter(app.dao) ?: return Result.failure()
             val result = download(app.downloadRuntime?.source(id) ?: app.source, enforceQueue = true)
             app.downloadRuntime?.beforeFinish(id)
             finished = result == Result.success()
@@ -165,7 +183,7 @@ class ChapterDownloadWorker(context: Context, params: WorkerParameters) :
         gate.withLock {
             withContext(if (enforceQueue) Dispatchers.IO + AtsumaruBulkDownload else Dispatchers.IO) {
                 val app = applicationContext as KomoriApp
-                val id = inputData.getString("chapter") ?: return@withContext Result.failure()
+                val id = inputData.resolveChapter(app.dao) ?: return@withContext Result.failure()
                 val attempt = priorAttempts
                 if (enforceQueue) {
                     if (sourceKey(id) in atsumaruSources && app.dao.hasAtsumaruDownloadWaitingForVerification())
