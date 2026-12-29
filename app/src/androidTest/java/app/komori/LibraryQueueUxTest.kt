@@ -27,6 +27,27 @@ import java.util.UUID
 class LibraryQueueUxTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @Test fun renameKeepsOrderButStaleEditorCannotRecreateADeletedLibrary() = runBlocking<Unit> {
+        val app = compose.activity.application as KomoriApp
+        val vm = withContext(Dispatchers.Main) { ReaderViewModel(app) }
+        val category = LibraryCategory(UUID.randomUUID().toString(), "Rename fixture", 123)
+        try {
+            app.dao.putCategory(category)
+            vm.toggleLibraryShuffle(category.id, listOf("one", "two"))
+            val newName = "Renamed ${category.id}"
+            withContext(Dispatchers.Main) { vm.saveCategory(newName, category.id) }.join()
+            assertEquals(category.copy(name = newName), app.dao.backupCategories().single { it.id == category.id })
+            assertTrue(category.id in vm.libraryShuffle.value)
+            withContext(Dispatchers.Main) { vm.deleteCategory(category.id) }.join()
+            withContext(Dispatchers.Main) { vm.saveCategory(newName, category.id) }.join()
+            assertFalse(app.dao.backupCategories().any { it.id == category.id })
+            assertFalse(category.id in vm.libraryShuffle.value)
+        } finally {
+            vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+            app.dao.deleteCategory(category.id)
+        }
+    }
+
     @Test fun customLibraryShuffleIsScopedAndResetsOnFreshLaunch() = runBlocking<Unit> {
         val app = compose.activity.application as KomoriApp
         val previous = app.settings.flow.first()
@@ -144,6 +165,12 @@ class LibraryQueueUxTest {
             compose.onNode(hasText(second.name) and isSelected()).assertIsSelected()
             assertTrue(app.dao.backupMemberships().any { it.mangaId == book.id && it.categoryId == second.id })
             assertEquals(false, app.dao.shelf(book.id)?.saved)
+            waitView("library:${second.id}")
+
+            compose.onNodeWithText("Images").performClick()
+            compose.onNode(hasText("Images") and isSelected()).assertIsSelected()
+            compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+            compose.onNode(hasText(second.name) and isSelected()).assertIsSelected()
             waitView("library:${second.id}")
 
             compose.onNodeWithText("Collection").performClick()

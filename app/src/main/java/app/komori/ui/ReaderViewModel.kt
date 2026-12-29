@@ -1417,13 +1417,14 @@ class ReaderViewModel(
     fun saveCategory(name: String, id: String? = null) = task {
         val clean = name.trim()
         require(clean.isNotEmpty() && clean.length <= 100) { "Category names must contain 1–100 characters." }
-        mutation.withLock {
+        mutation.withLock { database.withTransaction {
             val existing = dao.backupCategories()
+            require(id == null || existing.any { it.id == id }) { "This library no longer exists." }
             require(existing.none { it.id != id && it.name.equals(clean, true) }) { "A category with this name already exists." }
             require(id != null || existing.size < 1000) { "The category limit is 1,000." }
             dao.putCategory(LibraryCategory(id ?: java.util.UUID.randomUUID().toString(), clean,
                 existing.find { it.id == id }?.position ?: ((existing.maxOfOrNull { it.position } ?: -1) + 1)))
-        }
+        } }
     }
 
     fun libraryView(value: String, default: Boolean = false) = task { app.settings.libraryView(value, default) }
@@ -1442,7 +1443,10 @@ class ReaderViewModel(
     }
 
     fun deleteCategory(id: String) = task {
-        dao.deleteCategory(id)
+        mutation.withLock {
+            dao.deleteCategory(id)
+            shuffledLibraries.update { it - id }
+        }
         val current = app.settings.flow.first()
         if (current.libraryStart == "library:$id") app.settings.libraryView("library:", true)
         if (current.lastLibraryView == "library:$id") app.settings.libraryView("library:")
