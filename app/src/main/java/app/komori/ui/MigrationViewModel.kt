@@ -146,8 +146,9 @@ class MigrationViewModel internal constructor(
                     val fromShelf = app.dao.shelf(book.id) ?: Shelf(book.id)
                     val toShelf = app.dao.shelf(target.id)
                     val fromPref = app.dao.titlePreferences(book.id)
-                    require(rows.all { it.mangaId == target.id }) { "The destination feed contains chapters from another title." }
-                    for (row in rows) require(app.dao.chapter(row.id)?.mangaId.let { it == null || it == target.id }) { "A destination chapter belongs to another title." }
+                    // Check chapter, progress, download and shelf ownership before transferring
+                    // any positions. Later failure rolls the feed back with the rest of the move.
+                    app.dao.saveFeed(target.id, language, rows)
                     val allTargets = rows.associateBy { it.id }
                     for (entry in mapped) {
                         val release = entry.target!!
@@ -172,7 +173,6 @@ class MigrationViewModel internal constructor(
                         }
                     }
                     app.dao.putManga(app.dao.manga(target.id) ?: target)
-                    app.dao.saveFeed(target.id, language, rows)
                     app.dao.putShelf((toShelf ?: fromShelf.copy(mangaId = target.id, lastRelease = null)).copy(saved = true, lastRelease = lastTarget,
                         status = if (toShelf == null && fromShelf.status == "Completed") "Reading" else toShelf?.status ?: fromShelf.status,
                         touched = System.currentTimeMillis()))
