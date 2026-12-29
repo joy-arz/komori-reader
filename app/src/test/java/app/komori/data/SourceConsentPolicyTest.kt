@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SourceConsentPolicyTest {
+    @Test fun roomCreationBeforeConsentCannotPromoteAFreshInstallToLegacyDefaults() {
+        val directory = java.nio.file.Files.createTempDirectory("source-install").toFile()
+        try {
+            assertTrue(SourceConsentPolicy.inheritLegacyDefaults(true, directory))
+            assertFalse(SourceConsentPolicy.inheritLegacyDefaults(false, directory))
+            // Relaunch after Room has created its file but before the first settings write.
+            val inherit = SourceConsentPolicy.inheritLegacyDefaults(true, directory)
+            val first = SourceConsentPolicy.initial(null, inherit, null)
+            assertEquals(SourceConsentPolicy.defaultEnabled, first.enabled)
+            assertFalse(first.confirmed)
+            assertEquals(SourceConsentPolicy.Initial("zap", true), SourceConsentPolicy.initial("zap", inherit, true))
+        } finally { directory.deleteRecursively() }
+    }
+
     @Test fun discoveryRequiresReadableSettingsEnablementAndAdultConsent() {
         val fresh = Settings()
         assertTrue(SourceConsentPolicy.canDiscover("weeb", fresh))
