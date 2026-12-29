@@ -1376,17 +1376,25 @@ class ReaderViewModel(
         }
     }
 
-    fun toggle(manga: Manga, liked: Boolean = false) = task {
+    // Details can be interactive before the first feed succeeds. Store the exact title
+    // alongside the user's change, without replacing richer metadata from a refresh.
+    private suspend fun editTitle(manga: Manga, edit: suspend (String) -> Unit) {
         mutation.withLock { database.withTransaction {
             if (dao.manga(manga.id) == null) dao.putManga(manga)
-            val old = dao.shelf(manga.id) ?: Shelf(manga.id)
-            dao.putShelf(if (liked) old.copy(liked = !old.liked) else old.copy(saved = !old.saved))
+            edit(manga.id)
         } }
     }
 
+    fun toggle(manga: Manga, liked: Boolean = false) = task {
+        editTitle(manga) { id ->
+            val old = dao.shelf(id) ?: Shelf(id)
+            dao.putShelf(if (liked) old.copy(liked = !old.liked) else old.copy(saved = !old.saved))
+        }
+    }
+
     fun status(manga: Manga, value: String) = task {
-        mutation.withLock {
-            val old = dao.shelf(manga.id) ?: Shelf(manga.id)
+        editTitle(manga) { id ->
+            val old = dao.shelf(id) ?: Shelf(id)
             dao.putShelf(old.copy(saved = true, status = value))
         }
     }
@@ -1452,18 +1460,18 @@ class ReaderViewModel(
     }
 
     fun titleLanguage(value: String) = task {
-        val id = selected.value?.id ?: return@task
+        val title = selected.value ?: return@task
         require(value.isEmpty() || value == "*" || value.matches(Regex("[a-z]{2,3}(?:-[A-Za-z]{2,8})*"))) { "Invalid language." }
-        mutation.withLock {
+        editTitle(title) { id ->
             dao.putTitlePreferences((dao.titlePreferences(id) ?: TitlePreferences(id)).copy(language = value))
         }
-        selected.value?.let { open(it) }
+        selected.value?.takeIf { it.id == title.id }?.let { open(it) }
     }
 
     fun group(id: String, strict: Boolean = false) {
-        val mangaId = selected.value?.id ?: return
+        val title = selected.value ?: return
         task {
-            mutation.withLock {
+            editTitle(title) { mangaId ->
                 val old = dao.titlePreferences(mangaId) ?: TitlePreferences(mangaId)
                 dao.putTitlePreferences(old.copy(groupId = id, strict = strict))
             }

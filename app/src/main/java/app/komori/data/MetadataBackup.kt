@@ -29,6 +29,19 @@ data class MetadataBackup(
     val links: List<MigrationLink> = emptyList(),
 )
 
+/** Validate even references with no accompanying chapter, e.g. a retired last read. */
+internal fun MetadataBackup.releaseOwners(): Map<String, String> {
+    val owners = mutableMapOf<String, String>()
+    fun claim(id: String, title: String) {
+        if (owners.put(id, title)?.let { it != title } == true)
+            throw InvalidBackup("A chapter identifier belongs to multiple titles in this backup.")
+    }
+    chapters.forEach { claim(it.id, it.mangaId) }
+    progress.forEach { claim(it.releaseId, it.mangaId) }
+    shelf.forEach { row -> row.lastRelease?.let { claim(it, row.mangaId) } }
+    return owners
+}
+
 object BackupCodec {
     private const val FORMAT = "komori.metadata.backup"
     private const val VERSION = 2
@@ -371,8 +384,7 @@ object BackupCodec {
         if (backup.memberships.any { it.mangaId !in titles || it.categoryId !in categoryIds } ||
             backup.links.any { it.fromId !in titles || it.toId !in titles || it.fromId == it.toId })
             invalid("Category or migration link refers to missing metadata.")
-        val chapters = backup.chapters.associateBy { it.id }
-        val positions = backup.progress.associateBy { it.releaseId }
+        backup.releaseOwners()
         for (id in
             backup.shelf.map { it.mangaId } +
                 backup.chapters.map { it.mangaId } +
@@ -384,18 +396,6 @@ object BackupCodec {
         for (row in backup.progress) {
             if (!row.chapterKey.startsWith("${row.mangaId}|"))
                 invalid("Reading position belongs to a different title.")
-            chapters[row.releaseId]?.let {
-                // Source edits may change chapter labels after a position was saved.
-                if (it.mangaId != row.mangaId)
-                    invalid("Reading position does not match its chapter.")
-            }
-        }
-        for (row in backup.shelf) row.lastRelease?.let { id ->
-            if (
-                chapters[id]?.mangaId?.let { it != row.mangaId } == true ||
-                    positions[id]?.mangaId?.let { it != row.mangaId } == true
-            )
-                invalid("Last-read chapter belongs to a different title.")
         }
     }
 

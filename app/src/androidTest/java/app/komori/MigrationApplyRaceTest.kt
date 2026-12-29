@@ -12,6 +12,43 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MigrationApplyRaceTest {
+    @Test fun transferFromUncachedDetailsKeepsBothTitlesWithoutSavingTheOriginal() = runBlocking<Unit> {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as KomoriApp
+        val id = java.util.UUID.randomUUID().toString()
+        val original = Manga(id, "Uncached edition", "", "")
+        val target = original.copy(id = sourceId("zap", "/gallery/$id/"))
+        val requests = object : MigrationRequests {
+            override suspend fun browse(source: String, query: String, page: Int) = BrowsePage(listOf(target), false)
+            override suspend fun details(candidate: Manga) = candidate
+            override suspend fun chapters(id: String, language: String) = emptyList<Chapter>()
+        }
+        val vm = withContext(Dispatchers.Main) { MigrationViewModel(app, requests) }
+        try {
+            withContext(Dispatchers.Main) { vm.begin(original); vm.edit("Uncached", "zap"); vm.search() }
+            withTimeout(5000) { while (vm.state.value.loading) delay(10) }
+            withContext(Dispatchers.Main) { vm.select(target) }
+            withTimeout(5000) { while (vm.state.value.loading) delay(10) }
+            val applied = CompletableDeferred<Manga>()
+            withContext(Dispatchers.Main) { vm.apply(false, false) { applied.complete(it) } }
+            assertEquals(target, withTimeout(5000) { applied.await() })
+            assertEquals(original, app.dao.manga(original.id))
+            assertFalse(app.dao.shelf(original.id)!!.saved)
+            assertTrue(app.dao.shelf(target.id)!!.saved)
+            assertTrue(app.dao.backupLinks().any { it.fromId == original.id && it.toId == target.id })
+        } finally {
+            vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+            app.database.withTransaction {
+                val sql = app.database.openHelper.writableDatabase
+                sql.execSQL("DELETE FROM migration_links WHERE fromId = ?", arrayOf(original.id))
+                for (book in listOf(original, target)) {
+                    for (table in listOf("shelf", "chapter_feeds"))
+                        sql.execSQL("DELETE FROM $table WHERE mangaId = ?", arrayOf(book.id))
+                    sql.execSQL("DELETE FROM manga WHERE id = ?", arrayOf(book.id))
+                }
+            }
+        }
+    }
+
     @Test fun obsoleteChapterLoadCannotSupplyRowsToLatestTransactionalApply() = runBlocking<Unit> {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as KomoriApp
         val prefix = "migration-fixture-${java.util.UUID.randomUUID()}"

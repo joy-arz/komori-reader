@@ -172,7 +172,8 @@ class MigrationViewModel internal constructor(
                             lastTarget = release.id
                         }
                     }
-                    app.dao.putManga(app.dao.manga(target.id) ?: target)
+                    if (app.dao.manga(book.id) == null) app.dao.putManga(book)
+                    if (app.dao.manga(target.id) == null) app.dao.putManga(target)
                     app.dao.putShelf((toShelf ?: fromShelf.copy(mangaId = target.id, lastRelease = null)).copy(saved = true, lastRelease = lastTarget,
                         status = if (toShelf == null && fromShelf.status == "Completed") "Reading" else toShelf?.status ?: fromShelf.status,
                         touched = System.currentTimeMillis()))

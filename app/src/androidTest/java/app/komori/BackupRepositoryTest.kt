@@ -1,9 +1,13 @@
 package app.komori
 
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import app.komori.data.*
-import kotlinx.coroutines.runBlocking
+import app.komori.ui.ReaderViewModel
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
@@ -65,6 +69,65 @@ class BackupRepositoryTest {
             putTitlePreferences(TitlePreferences("backup-title", "group-1", true, "webtoon"))
             putDownload(Download(chapter.id, "backup-title", "Ch. 1", 8, 8, "Complete"))
         }
+    }
+
+    @Test
+    fun firstFeedFailureStillAllowsIndependentStatusAndLanguageEdits() = runBlocking<Unit> {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as KomoriApp
+        val db = database()
+        val target = database()
+        val title = Manga("first-open", "Shared name", "", "")
+        val second = title.copy(id = "second-open")
+        val client = OkHttpClient.Builder().addInterceptor { throw java.io.IOException("Offline fixture") }.build()
+        val vm = withContext(Dispatchers.Main) {
+            ReaderViewModel(app, null, SavedStateHandle(), Sources(client, client),
+                discoverySettings = MutableStateFlow(Settings(enabledSources = "mangadex")), database = db, online = { true })
+        }
+        try {
+            withContext(Dispatchers.Main) { vm.open(title) }.join()
+            assertNotNull(vm.error.value)
+            assertNull(db.dao().manga(title.id))
+            withContext(Dispatchers.Main) { vm.status(title, "On hold") }.join()
+            assertEquals(title, db.dao().manga(title.id))
+            val richer = title.copy(description = "Refreshed metadata")
+            db.dao().putManga(richer)
+            withContext(Dispatchers.Main) { vm.status(title, "Reading") }.join()
+            withContext(Dispatchers.Main) { vm.open(second) }.join()
+            withContext(Dispatchers.Main) { vm.titleLanguage("fr") }.join()
+            val snapshot = BackupCodec.decode(BackupRepository(db).export("test"))
+            BackupRepository(target).restore(snapshot, false)
+            assertEquals(richer, target.dao().manga(title.id))
+            assertTrue(target.dao().shelf(title.id)!!.saved)
+            assertEquals(second, target.dao().manga(second.id))
+            assertNull(target.dao().shelf(second.id))
+            assertEquals("fr", target.dao().titlePreferences(second.id)?.language)
+        } finally {
+            vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+            db.close()
+            target.close()
+            client.dispatcher.executorService.shutdown()
+        }
+    }
+
+    @Test
+    fun linkOnlyTitlesSurviveRestoreAndRepeatedExportWithoutIncludingUnrelatedCache() = runBlocking {
+        val original = Manga("original", "Same title", "Original", "")
+        val other = Manga("edition", original.title, "Other edition", "")
+        val link = MigrationLink(original.id, other.id, 123)
+        val snapshot = MetadataBackup(1, "test", listOf(original, other), emptyList(), emptyList(),
+            emptyList(), emptyList(), emptyList(), links = listOf(link))
+        val db = database()
+        try {
+            val backups = BackupRepository(db)
+            db.dao().putManga(original.copy(id = "cached"))
+            backups.restore(snapshot, false)
+            val exported = BackupCodec.decode(backups.export("test"))
+            assertEquals(setOf(original, other), exported.manga.toSet())
+            assertEquals(snapshot.links, exported.links)
+            assertTrue(exported.shelf.isEmpty())
+            backups.restore(exported, true)
+            assertEquals(exported.manga, BackupCodec.decode(backups.export("test")).manga)
+        } finally { db.close() }
     }
 
     @Test
