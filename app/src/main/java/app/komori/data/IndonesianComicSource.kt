@@ -98,8 +98,12 @@ internal class IndonesianComicSource(
                 Manga(sourceId(key, path), title, "", "")
             }.distinctBy { it.id }
             val totalPages = response.header("X-WP-TotalPages")?.toIntOrNull()
-            val linkNext = response.header("Link")?.split(',')?.any {
-                it.contains("rel=\"next\"") || it.contains("rel=next")
+            val linkNext = response.headers("Link").flatMap { it.split(',') }.any { link ->
+                val next = link.substringAfter('<', "").substringBefore('>').toHttpUrlOrNull()
+                val rel = link.substringAfter('>', "").trim()
+                next != null && (rel == "; rel=\"next\"" || rel == "; rel=next") &&
+                    sameOrigin(next) && next.encodedPath == url.encodedPath &&
+                    next.queryParameter("page")?.toLongOrNull() == page.toLong() + 1
             } == true
             BrowsePage(titles, totalPages?.let { page < it } ?: linkNext)
         }
@@ -126,17 +130,20 @@ internal class IndonesianComicSource(
                 .apply { if (query.isNotBlank()) addQueryParameter("s", query) }.build()
         }
         val doc = document(url)
+        if (page > 1 && doc.location().toHttpUrlOrNull()?.encodedPath?.trimEnd('/') != url.encodedPath.trimEnd('/'))
+            throw ContentFailure("$name returned a different catalog page.")
         val titles = (if (dewasa) {
-            val cards = doc.select("div.listupd").firstOrNull { list ->
+            val lists = doc.select("div.listupd").filter { list ->
                 !list.hasClass("popularslider") && list.parents().none { it.hasClass("series-gen") }
-            }?.select(".bsx").orEmpty()
-            cards.mapNotNull { card ->
-                val link = card.selectFirst("a[href]") ?: return@mapNotNull null
-                val path = route(link.absUrl("href"), titleRoute) ?: return@mapNotNull null
+            }
+            lists.firstNotNullOfOrNull { list -> list.select(".bsx").mapNotNull { card ->
+                val (link, path) = card.select("a[href]").firstNotNullOfOrNull { link ->
+                    route(link.absUrl("href"), titleRoute)?.let { link to it }
+                } ?: return@mapNotNull null
                 val label = card.selectFirst(".tt")?.text()?.trim()?.takeIf { it.isNotEmpty() }
                     ?: link.attr("title").trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
                 Manga(sourceId(key, path), label, "", lazyImage(card.selectFirst("img")).orEmpty())
-            }
+            }.takeIf { it.isNotEmpty() } }.orEmpty()
         } else {
             doc.select(if (poi) ".flexbox3-item, .flexbox2-item" else "article.md-card").mapNotNull { card ->
                 val title = card.selectFirst(if (poi) ".flexbox3-side .title a[href], .flexbox2-content > a[title][href]"
@@ -155,8 +162,11 @@ internal class IndonesianComicSource(
             sameOrigin(nextUrl) && nextUrl.encodedPath.trimEnd('/') == expectedNext.encodedPath.trimEnd('/') &&
                 nextUrl.queryParameter("s").orEmpty() == expectedNext.queryParameter("s").orEmpty()
         }
-        if (titles.isEmpty() && !(query.isNotBlank() && (doc.selectFirst(".listupd h3")?.text() == "Tidak Ditemukan" ||
-                poi && doc.selectFirst(".flexbox2") != null && doc.selectFirst(".flexbox2-item") == null)))
+        val noMatches = if (poi) {
+            doc.selectFirst("main .pagenon h2")?.text()?.equals("No Post Found", ignoreCase = true) == true ||
+                doc.selectFirst(".flexbox2") != null && doc.selectFirst(".flexbox2-item") == null
+        } else doc.selectFirst(".listupd h3")?.text()?.equals("Tidak Ditemukan", ignoreCase = true) == true
+        if (titles.isEmpty() && !(query.isNotBlank() && noMatches))
             throw ContentFailure("No $name titles could be read from the catalog.")
         return BrowsePage(titles, next)
     }
@@ -259,11 +269,14 @@ internal class IndonesianComicSource(
             // loading graphic and the surrounding page chrome must not become reader pages.
             val readerArea = doc.select("#readerarea").lastOrNull { it.select("#readerarea").size == 1 }
             val pages = readerArea?.select("img").orEmpty().mapNotNull { page ->
-                val url = lazyImage(page) ?: return@mapNotNull null
-                if (url.substringBefore('?').endsWith(".svg", true)) return@mapNotNull null
-                // Images served directly by the source itself are donation/banner/placeholder chrome.
-                if (url.toHttpUrlOrNull()?.let(::sameOrigin) == true) return@mapNotNull null
-                url
+                if (page.closest(".kln, .ads, #readerarea-loading") != null) return@mapNotNull null
+                listOf("data-lazy-src", "data-src", "src").firstNotNullOfOrNull { attr ->
+                    val url = image(page.absUrl(attr))?.toHttpUrlOrNull() ?: return@firstNotNullOfOrNull null
+                    val filename = url.pathSegments.last().lowercase()
+                    url.toString().takeUnless {
+                        filename.endsWith(".svg") || readerChrome.containsMatchIn(filename)
+                    }
+                }
             }
             if (pages.isEmpty() || pages.size > MAX_CHAPTER_PAGES)
                 throw ContentFailure("No complete $name page list was found.")
@@ -275,12 +288,17 @@ internal class IndonesianComicSource(
         if (reader.optBoolean("protected") || reader.optBoolean("is_novel"))
             throw ContentFailure("This ManhwaDesu chapter is not available as public image pages.")
         val defaultSource = reader.optString("defaultSource")
-        val images = reader.optJSONArray("sources")?.objects().orEmpty()
+        return reader.optJSONArray("sources")?.objects().orEmpty()
             .sortedBy { if (it.optString("source") == defaultSource) 0 else 1 }
-            .firstNotNullOfOrNull { it.optJSONArray("images")?.takeIf { images -> images.length() in 1..MAX_CHAPTER_PAGES } }
+            .firstNotNullOfOrNull { source ->
+                val images = source.optJSONArray("images")?.takeIf { it.length() in 1..MAX_CHAPTER_PAGES }
+                    ?: return@firstNotNullOfOrNull null
+                val urls = (0 until images.length()).mapNotNull { image(images.optString(it)) }
+                // Pick one complete server in its published order; never splice pages across servers.
+                urls.takeIf { it.size == images.length() }
+            }
             ?: throw ContentFailure("No complete ManhwaDesu page list was found.")
-        return (0 until images.length()).map { i ->
-            image(images.optString(i)) ?: throw ContentFailure("The ManhwaDesu reader contains an invalid page address.")
-        }
     }
+
+    private val readerChrome = Regex("""(?:^|[-_.])(?:donasi|donation|saweria|banner|iklan|loading|placeholder|readerarea)(?=[-_.]|$)""")
 }
