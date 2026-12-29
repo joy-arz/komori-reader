@@ -139,6 +139,34 @@ class BackupRepositoryTest {
     }
 
     @Test
+    fun feedCannotReassignAnExistingReleaseOrRetireTheLastGoodSnapshot() = runBlocking<Unit> {
+        val db = database()
+        try {
+            seed(db)
+            val dao = db.dao()
+            val original = requireNotNull(dao.chapter("backup-chapter"))
+            val target = "other-title"
+            dao.putManga(Manga(target, "Other title", "", ""))
+            val good = original.copy(id = "other-release", mangaId = target,
+                json = original.json.replace("backup-title", target).replace("backup-chapter", "other-release"))
+            dao.saveFeed(target, "en", listOf(good))
+            val snapshot = dao.feed(target, "en")
+            val active = dao.observeActiveChapterKeys().first()
+            val conflicting = original.copy(mangaId = target, json = original.json.replace("backup-title", target))
+            val wrongPayload = good.copy(json = good.json.replace("other-release", "wrong-release"))
+            for (row in listOf(conflicting, wrongPayload)) {
+                assertTrue(runCatching { dao.saveFeed(target, "en", listOf(row)) }.exceptionOrNull() is ContentFailure)
+                assertEquals(snapshot, dao.feed(target, "en"))
+                assertEquals(active, dao.observeActiveChapterKeys().first())
+                assertEquals(original, dao.chapter(original.id))
+                assertEquals("backup-title", dao.progress(original.id)?.mangaId)
+                assertEquals("backup-title", dao.download(original.id)?.mangaId)
+            }
+            BackupCodec.decode(BackupRepository(db).export("test"))
+        } finally { db.close() }
+    }
+
+    @Test
     fun restoringRetiredMetadataDoesNotReactivateItInUnreadCounts() = runBlocking {
         val db = database()
         try {

@@ -292,9 +292,19 @@ interface LibraryDao {
 
     @Transaction
     suspend fun saveFeed(id: String, language: String, chapters: List<Chapter>) {
+        val index = chapters.map { row ->
+            val release = row.release()
+            if (row.mangaId != id || release.mangaId != id || release.id != row.id)
+                throw ContentFailure("A chapter does not belong to this title. The saved chapter list was kept.")
+            ChapterIndex(row.id, id, release.key, release.language, release.readable)
+        }
+        for (ids in chapters.map { it.id }.distinct().chunked(200)) {
+            if (backupReleaseOwners(ids).any { it.mangaId != id })
+                throw ContentFailure("A chapter belongs to another saved title. The saved chapter list was kept.")
+        }
         retireChapterIndex(id, language)
         putChapterRows(chapters)
-        putChapterIndex(chapters.map { row -> row.release().let { ChapterIndex(row.id, row.mangaId, it.key, it.language, it.readable) } })
+        putChapterIndex(index)
         putFeed(
             ChapterFeed(
                 id,
