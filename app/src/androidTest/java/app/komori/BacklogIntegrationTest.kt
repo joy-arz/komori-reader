@@ -286,16 +286,35 @@ class BacklogIntegrationTest {
         }
     }
 
+    @Test fun resettingSharedOriginDiscardsPendingVerificationButAllowsNewTest() = runBlocking<Unit> {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var accepted = 0
+        val pending = launch {
+            app.sessions.verifyNative("atsu", test = { started.complete(Unit); release.await() }) { accepted++ }
+        }
+        try {
+            withTimeout(5000) { started.await() }
+            app.sessions.resetSource("atsuadult")
+        } finally { release.complete(Unit) }
+        pending.join()
+        assertEquals(0, accepted)
+        app.sessions.verifyNative("atsu", test = {}) { accepted++ }
+        assertEquals(1, accepted)
+    }
+
     @Test fun targetedResetExpiresSourcePathCookiesAndKeepsOtherSource() = runBlocking {
         val manager = CookieManager.getInstance()
         withContext(Dispatchers.Main) {
             manager.setCookie("https://nhentai.net/g/1/", "komori_root_test=one; Path=/; Secure")
             manager.setCookie("https://nhentai.net/g/1/", "komori_path_test=two; Path=/g/; Secure")
+            manager.setCookie("https://nhentai.net/g/1/", "komori_exact_test=three; Path=/g; Secure")
             manager.setCookie("https://hentaizap.com/", "komori_other_test=keep; Path=/; Secure")
             manager.flush()
         }
         try {
             assertTrue(manager.getCookie("https://nhentai.net/g/1/").contains("komori_path_test"))
+            assertTrue(manager.getCookie("https://nhentai.net/g/1/").contains("komori_exact_test"))
             app.sessions.resetSource("nhentai")
             assertFalse(manager.getCookie("https://nhentai.net/g/1/").orEmpty().contains("komori_"))
             assertTrue(manager.getCookie("https://hentaizap.com/").contains("komori_other_test=keep"))
