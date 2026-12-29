@@ -150,11 +150,16 @@ internal class PublishedChapter(private val root: File) {
             throw ContentFailure("The chapter page list could not be saved safely.")
     }
 
-    /** Only an empty or positively owned replacement can be adopted for the new manifest. */
+    /** The worker passes the unpublished generation derived from the incoming manifest. */
     fun requireUsableReplacement(directory: File, pages: Int) {
         if (!existsOrLinked(directory)) return
         val files = stageFiles(directory)
-        if (files?.isEmpty() != true && !ownedStage(directory))
+        // A crash before the first manifest rename leaves only regular control temporaries.
+        // The caller removes them after validation. Never adopt pages without a manifest.
+        val uninitialized = files != null && files.all {
+            it.name.startsWith("chapter-control-") && transferTemporary.matches(it.name)
+        }
+        if (current() == directory || !uninitialized && !ownedStage(directory))
             throw StorageFailure("Could not verify replacement staging. Existing files were kept.")
         if (hasPendingCheckpointIn(directory) && pendingCheckpoint(directory) != pages)
             throw StorageFailure("The replacement checkpoint does not match the page list. Existing files were kept.")
