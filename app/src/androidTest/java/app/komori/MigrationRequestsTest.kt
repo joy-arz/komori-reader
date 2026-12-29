@@ -30,6 +30,30 @@ class MigrationRequestsTest {
     private val second = Manga(sourceId("zap", "/gallery/12/"), "Second", "", "")
     private suspend fun until(block: () -> Boolean) = withTimeout(5000) { while (!block()) delay(10) }
 
+    @Test fun filteredFirstPageCanReachAnEditionButRepeatedHitsStopPagination() = runBlocking<Unit> {
+        val fake = Requests()
+        val vm = withContext(Dispatchers.Main) { MigrationViewModel(app, fake) }
+        val edition = Manga(sourceId("komikdewasa", "/komik/test/"), "Test", "", "")
+        try {
+            withContext(Dispatchers.Main) { vm.begin(original); vm.edit("test", "komikdewasa"); vm.search() }
+            until { fake.searches.size == 1 }
+            fake.searches[0].complete(BrowsePage(emptyList(), true, paginationIds = listOf("wp:post:17")))
+            until { !vm.state.value.loading }
+            assertTrue(vm.state.value.hasMore)
+            repeat(2) { index ->
+                withContext(Dispatchers.Main) { vm.search(true) }
+                until { fake.searches.size == index + 2 }
+                fake.searches.last().complete(BrowsePage(listOf(edition), true, paginationIds = listOf("wp:post:18")))
+                until { !vm.state.value.loading }
+                assertEquals(listOf(edition), vm.state.value.results)
+                assertEquals(index == 0, vm.state.value.hasMore)
+            }
+        } finally {
+            fake.searches.forEach { it.complete(BrowsePage(emptyList(), false)) }
+            vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+        }
+    }
+
     @Test fun editsSourceChangesObsoleteErrorsAndReopeningCannotPublishOldSearch() = runBlocking<Unit> {
         val fake = Requests(); val vm = withContext(Dispatchers.Main) { MigrationViewModel(app, fake) }
         suspend fun search(query: String, source: String = "zap") = withContext(Dispatchers.Main) { vm.edit(query, source); vm.search() }
