@@ -6,11 +6,17 @@ import app.komori.data.*
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -53,6 +59,33 @@ class DownloadMaintenanceTest {
             assertEquals("Complete", app.dao.download(id)!!.state)
         } finally {
             listOf(id, active).forEach { chapterDirectory(app, it).deleteRecursively(); app.dao.removeDownload(it) }
+        }
+    }
+
+    @Test fun verifiedResumeWinsAgainstDeleteReadWaitingForTheQueue() = runBlocking<Unit> {
+        app.startupRecovery?.join()
+        val id = sourceId("atsu", "/chapter/${UUID.randomUUID()}/")
+        val row = Download(id, id, "Blocked", 2, 1, "Verification required")
+        try {
+            image(id, 0)
+            app.dao.putDownload(row)
+            app.dao.putProgress(Progress(id, id, "$id|en|?|1", completed = true))
+            val preview = ReadDownloadPreview(listOf(row), 0, emptyMap())
+            withContext(Dispatchers.IO) {
+                val waiting = withDownloadQueueMutation {
+                    val deletion = async(start = CoroutineStart.UNDISPATCHED) { DownloadMaintenance(app).deleteRead(preview) }
+                    assertNull(withTimeoutOrNull(500) { deletion.await() })
+                    app.dao.putDownload(row.copy(state = "Queued"))
+                    deletion
+                }
+                assertEquals(0, withTimeout(5000) { waiting.await() })
+            }
+            assertEquals("Queued", app.dao.download(id)?.state)
+            assertTrue(pageFile(app, id, 0).isFile)
+        } finally {
+            chapterStorageRoot(app, id).deleteRecursively()
+            app.dao.removeDownload(id)
+            app.dao.resetProgress(id)
         }
     }
 

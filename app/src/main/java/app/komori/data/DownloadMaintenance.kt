@@ -122,20 +122,24 @@ class DownloadMaintenance(private val app: KomoriApp) {
         var deleted = 0
         for (row in preview.chapters) {
             currentCoroutineContext().ensureActive()
-            ChapterFiles.locked(row.releaseId) {
-                val latest = app.dao.download(row.releaseId) ?: return@locked
-                if (latest != row || latest.state in DownloadPolicy.activeStates || app.dao.progress(row.releaseId)?.completed != true) return@locked
-                currentCoroutineContext().ensureActive()
-                withContext(NonCancellable) {
-                    try {
-                        ChapterFiles.deleteDownloadFiles(row.releaseId, chapterStorageRoot(app, row.releaseId))
-                    } catch (_: ContentFailure) {
-                        // Reader pins and pending publications are skips, not a reason to stop the batch.
-                        return@withContext
+            // Verification can requeue without the chapter lock. Match the coordinator's
+            // queue → chapter lock order from the live eligibility check through removal.
+            withDownloadQueueMutation {
+                ChapterFiles.locked(row.releaseId) {
+                    val latest = app.dao.download(row.releaseId) ?: return@locked
+                    if (latest != row || latest.state in DownloadPolicy.activeStates || app.dao.progress(row.releaseId)?.completed != true) return@locked
+                    currentCoroutineContext().ensureActive()
+                    withContext(NonCancellable) removal@{
+                        try {
+                            ChapterFiles.deleteDownloadFiles(row.releaseId, chapterStorageRoot(app, row.releaseId))
+                        } catch (_: ContentFailure) {
+                            // Reader pins and pending publications are skips, not a reason to stop the batch.
+                            return@removal
+                        }
+                        app.dao.removeDownload(row.releaseId)
+                        OfflineTitleAssets.removeIfUnused(app, latest.mangaId)
+                        deleted++
                     }
-                    app.dao.removeDownload(row.releaseId)
-                    OfflineTitleAssets.removeIfUnused(app, latest.mangaId)
-                    deleted++
                 }
             }
         }

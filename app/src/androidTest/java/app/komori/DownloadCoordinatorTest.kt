@@ -249,6 +249,33 @@ class DownloadCoordinatorTest {
         }
     }
 
+    @Test fun cancellationAfterFirstCommittedChunkCleansOnlyUnusedCovers() = runBlocking {
+        withFixtures { fixture ->
+            val first = fixture.seed("Paused")
+            val next = fixture.seed("Paused")
+            val firstCover = OfflineTitleAssets.cover(app, first.mangaId)
+            val nextCover = OfflineTitleAssets.cover(app, next.mangaId)
+            try {
+                firstCover.parentFile!!.mkdirs()
+                firstCover.writeBytes(bytes)
+                nextCover.writeBytes(bytes)
+                val ids = listOf(first.releaseId) + List(99) { "${first.releaseId}-missing-$it" } + next.releaseId
+                val deleting = async {
+                    coordinator.deleteMany(ids, DownloadDeleteIntent.ExplicitSelection) { cancel() }
+                }
+                withTimeout(10_000) { deleting.join() }
+                assertTrue(deleting.isCancelled)
+                assertNull(app.dao.download(first.releaseId))
+                assertFalse(firstCover.exists())
+                assertPreserved(next)
+                assertArrayEquals(bytes, nextCover.readBytes())
+            } finally {
+                firstCover.delete()
+                nextCover.delete()
+            }
+        }
+    }
+
     @Test fun stopExplicitBulkDeletePreservesTheNextChunk() = runBlocking {
         withFixtures { fixture ->
             val first = fixture.seed("Paused")

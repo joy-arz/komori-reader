@@ -120,7 +120,6 @@ internal class DownloadCoordinator(
         var skipped = 0
         var failed = 0
         var settle = false
-        val touchedTitles = mutableSetOf<String>()
         return try {
             withDownloadQueueMutation {
                 withContext(Dispatchers.IO) {
@@ -147,6 +146,7 @@ internal class DownloadCoordinator(
                         if (candidates.isNotEmpty()) {
                             currentCoroutineContext().ensureActive()
                             withContext(NonCancellable) {
+                                val touchedTitles = mutableSetOf<String>()
                                 withChapterLocks(candidates.sorted()) {
                                     val rows = mutableListOf<Download>()
                                     for (id in candidates) {
@@ -173,14 +173,12 @@ internal class DownloadCoordinator(
                                         touchedTitles += rows.map { it.mangaId }
                                     }
                                 }
+                                // A cancelled batch may never reach the next chunk.
+                                touchedTitles.forEach { OfflineTitleAssets.removeIfUnused(app, it) }
                             }
                         }
                         processed += chunk.size
                         status("Removing downloads… $processed of ${targets.size}")
-                    }
-                    if (touchedTitles.isNotEmpty()) {
-                        status("Removing unused title art…")
-                        touchedTitles.forEach { OfflineTitleAssets.removeIfUnused(app, it) }
                     }
                 }
             }
