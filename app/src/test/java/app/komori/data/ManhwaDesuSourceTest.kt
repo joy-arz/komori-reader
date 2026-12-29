@@ -57,9 +57,30 @@ class ManhwaDesuSourceTest {
             respond(manifest(protected = true))
             assertTrue(runCatching { source.pages(chapter.id) }.exceptionOrNull() is ContentFailure)
             respond(manifest().replace("https://images.example/1.jpg", "http://images.example/1.jpg"))
-            assertEquals(listOf("https://images.example/backup.jpg"), source.pages(chapter.id))
+            assertTrue("A short backup must not replace a two-page chapter",
+                runCatching { source.pages(chapter.id) }.exceptionOrNull() is ContentFailure)
+            respond(manifest().replace("https://images.example/1.jpg", "http://images.example/1.jpg")
+                .replace("\"https://images.example/backup.jpg\"", "\"https://images.example/b2.jpg\",\"https://images.example/b1.jpg\""))
+            assertEquals(listOf("https://images.example/b2.jpg", "https://images.example/b1.jpg"), source.pages(chapter.id))
             respond(manifest().replace("https://images.example/", "http://images.example/"))
             assertTrue(runCatching { source.pages(chapter.id) }.exceptionOrNull() is ContentFailure)
+        }
+    }
+
+    @Test fun manhwaDesuDoesNotCountDuplicateOrForeignChapterLinksTowardDeclaredTotal() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val source = IndonesianComicSource(OkHttpClient(), "manhwadesu", server.url("/"))
+            server.enqueue(MockResponse().setBody("""
+                <button id="mdTabChapter">Chapters <small>2</small></button>
+                <div id="chapterlist"><ul>
+                  <li><a href="/sample-chapter-1/">Chapter 1</a></li>
+                  <li><a href="/sample-chapter-1">Duplicate</a></li>
+                  <li><a href="https://foreign.example/sample-chapter-2/">Foreign</a></li>
+                </ul></div>
+            """))
+            assertTrue(runCatching {
+                source.chapters(sourceId("manhwadesu", "/komik/sample/"))
+            }.exceptionOrNull() is ContentFailure)
         }
     }
 
@@ -601,6 +622,14 @@ class ManhwaDesuSourceTest {
             "https://i3.wp.com/komikdewasa.art/wp-content/uploads/page-2.jpg",
             "https://komikdewasa.art/wp-content/uploads/chapter/page-3.webp",
         ), nested.pages(chapter))
+        val malformed = sourceReturning("""
+            <div id="readerarea">
+                <img src="https://v1.rdkomik.xyz/page-1.jpg">
+                <img data-src="http://v1.rdkomik.xyz/page-2.jpg">
+                <img src="https://v1.rdkomik.xyz/page-3.jpg">
+            </div>
+        """)
+        assertTrue(runCatching { malformed.pages(chapter) }.exceptionOrNull() is ContentFailure)
     }
 
     @Test fun liveNativeKomikDewasaSmoke() = runBlocking<Unit> {
