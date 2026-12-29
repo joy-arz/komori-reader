@@ -42,7 +42,7 @@ Then run `./gradlew testDebugUnitTest lintRelease assembleRelease`.
 
 ## Attribution
 
-Commits use the repository owner's configured Git identity. No generated co-author trailers are added. The app credits MangaDex and scanlation groups as required by its source integration.
+Commits use the repository owner's configured Git identity. The app credits MangaDex and scanlation groups as required by its source integration.
 
 ## JVM keytool automation
 
