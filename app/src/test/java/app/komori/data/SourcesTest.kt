@@ -587,6 +587,29 @@ class SourcesTest {
         }
     }
 
+    @Test fun nhentaiFacetsRequireTheSameNextPageAndDetailsKeepUsableCovers() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val source = WebSource("nhentai", server.url("/").toString().trimEnd('/'), MangaDex.client())
+            val filter = BrowseFilter(facetPath = "/artist/example/")
+            val gallery = """<div class="gallery"><a class="cover" href="/g/9/"><img src="https://images.example/thumb.jpg"><div class="caption">Sample</div></a></div>"""
+            server.enqueue(MockResponse().setBody(gallery + """
+                <a rel="next" href="https://foreign.example/artist/example/?page=2">Foreign</a>
+                <a rel="next" href="/artist/example/?page=3">Wrong number</a>
+                <a rel="next" href="/artist/other/?page=2">Wrong listing</a>
+                <a rel="next" aria-disabled="true" href="/artist/example/?page=2">Disabled</a>
+            """))
+            val page = source.browse("", 1, filter)
+            assertFalse(page.hasMore)
+            server.enqueue(MockResponse().setBody(gallery + """<a rel="next" href="/artist/example/?page=2">Next</a>"""))
+            assertTrue(source.browse("", 1, filter).hasMore)
+            val book = page.titles.single()
+            fun details(extra: String) = source.parseDetails(book, Jsoup.parse(
+                """<div id="cover"><img src="data:image/png;base64,AA==" $extra></div>""", "https://nhentai.net/g/9/"))
+            assertEquals(book.cover, details("").cover)
+            assertEquals("https://images.example/full.jpg", details("""data-lazy-src="https://images.example/full.jpg"""").cover)
+        }
+    }
+
     @Test
     fun nhentaiRejectsIncompleteAndMismatchedManifests() {
         val source = WebSource("nhentai", "https://example.com", MangaDex.client())
