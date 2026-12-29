@@ -1,5 +1,12 @@
 # Komori changelog
 
+## 0.8.43
+
+- Show an empty result for MangaPoi searches with no matches. Keep valid KomikDewasa pages hosted on the source itself and reject malformed page lists or catalog redirects that return the wrong page.
+- Use a ManhwaDesu backup reader only when it has a complete page list with the expected count. Reject chapter lists that fall short after duplicate and foreign links are removed.
+- Keep the last good chapter list, downloads, and reading progress when a refresh or edition transfer encounters a chapter ID that belongs to another title.
+- Handle malformed Nhentai catalog links and lazy-loaded covers, and distinguish a verification challenge from a connection failure. Native Nhentai access may still be unavailable even when the website loads in the browser.
+
 ## 0.8.42
 
 - Open older KomikDewasa and Madloki chapters that use plain single-segment reader links instead of `/slug-chapter-N/` addresses, while still rejecting foreign or non-chapter links.
