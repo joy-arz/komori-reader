@@ -64,9 +64,19 @@ class LibraryQueueUxTest {
         }
         fun assertOrder(first: Manga, second: Manga) {
             compose.waitUntil(5000) { books.all { compose.onAllNodesWithText(it.title).fetchSemanticsNodes().isNotEmpty() } }
-            val left = compose.onNodeWithText(first.title).getUnclippedBoundsInRoot()
-            val right = compose.onNodeWithText(second.title).getUnclippedBoundsInRoot()
-            assertTrue("Expected ${first.title} before ${second.title}", left.top < right.top ||
+            // Adaptive columns can differ by one pixel, so aspect-ratio covers
+            // push their captions to slightly different heights within one row.
+            // Compare the card tops, and also verify each label is under its cover.
+            fun card(book: Manga): androidx.compose.ui.unit.DpRect {
+                val cover = compose.onNodeWithContentDescription(book.title).getUnclippedBoundsInRoot()
+                val label = compose.onNodeWithText(book.title).getUnclippedBoundsInRoot()
+                assertEquals(cover.left, label.left)
+                assertTrue(label.top >= cover.bottom)
+                return cover
+            }
+            val left = card(first)
+            val right = card(second)
+            assertTrue("Expected ${first.title} $left before ${second.title} $right", left.top < right.top ||
                 (left.top == right.top && left.left < right.left))
         }
         try {
