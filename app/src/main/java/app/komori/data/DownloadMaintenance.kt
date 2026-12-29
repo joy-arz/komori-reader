@@ -67,8 +67,13 @@ class DownloadMaintenance(private val app: KomoriApp) {
             if (row.state in DownloadPolicy.activeStates) { skipped++; continue }
             try { ChapterFiles.locked(row.releaseId) {
                 val latest = app.dao.download(row.releaseId)
-                if (latest == null || latest.state in DownloadPolicy.activeStates || latest.total <= 0) { skipped++; return@locked }
-                val publication = PublishedChapter(chapterStorageRoot(app, row.releaseId))
+                val root = chapterStorageRoot(app, row.releaseId)
+                if (latest == null || latest.state in DownloadPolicy.activeStates ||
+                    latest.total !in 1..MAX_CHAPTER_PAGES || ChapterCompression.hasJournal(root)) {
+                    skipped++
+                    return@locked
+                }
+                val publication = PublishedChapter(root)
                 val owner = currentCoroutineContext()
                 publication.finishCommittedCheckpoint(row.releaseId, latest) { owner.ensureActive() }
                 if (publication.hasPendingCheckpoint()) { skipped++; return@locked }

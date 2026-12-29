@@ -75,7 +75,9 @@ suspend fun enqueueDownload(
                     checkAccess?.invoke()
                     val position = app.dao.lastQueuePosition().let { if (it == Long.MAX_VALUE) throw IllegalStateException("Download queue position limit reached.") else it + 1 }
                     app.dao.putDownload(existing?.copy(state = "Queued", error = "", queuePosition = position)
-                        ?: Download(chapter.id, chapter.mangaId, chapter.label, chapter.pages.coerceAtLeast(0), dataSaver = settings.saver, queuePosition = position))
+                        ?: Download(chapter.id, chapter.mangaId, chapter.label,
+                            chapter.pages.takeIf { it in 1..MAX_CHAPTER_PAGES } ?: 0,
+                            dataSaver = settings.saver, queuePosition = position))
                     checkAccess?.invoke()
                 }
             }

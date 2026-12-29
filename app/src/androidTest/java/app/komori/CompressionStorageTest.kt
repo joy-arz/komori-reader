@@ -134,6 +134,29 @@ class CompressionStorageTest {
         }
     }
 
+    @Test fun inspectionCannotQuarantineOrReclassifyAnUnsettledGeneration() = runBlocking<Unit> {
+        withChapter(listOf(detailedJpeg(185))) { fixture ->
+            val id = fixture.id
+            val root = chapterStorageRoot(app, id)
+            val interrupted = java.io.IOException("Interrupted retirement")
+            assertSame(interrupted, runCatching {
+                ChapterCompression.compress(app, id, afterPublication = { throw interrupted })
+            }.exceptionOrNull())
+            pageFile(app, id, 0).writeText("damaged replacement")
+            assertEquals(IntegrityReport(0, 0, 0, 1), DownloadMaintenance(app).scan(setOf(id)) {})
+            ChapterFiles.locked(id) {
+                markPageForRepair(app, id, 0)
+                reconcileDownload(app, id)
+                assertFalse(repairMarker(app, id, 0).exists())
+                ChapterCompression.recover(root, id)
+            }
+            assertUnchanged(fixture)
+            assertTrue(ChapterCompression.compress(app, id).savedBytes > 0)
+            assertFalse(ChapterCompression.hasJournal(root))
+            assertRows(fixture)
+        }
+    }
+
     @Test fun invalidReplacementRestoresOnlyTheStillCompleteOriginal() = runBlocking<Unit> {
         for (missing in listOf(false, true)) {
             withChapter(listOf(detailedJpeg(183), detailedJpeg(184))) { fixture ->

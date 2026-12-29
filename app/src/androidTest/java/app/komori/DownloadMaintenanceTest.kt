@@ -143,6 +143,26 @@ class DownloadMaintenanceTest {
         }
     }
 
+    @Test fun inspectionSkipsOutOfRangePreManifestTotalsAndStillChecksHealthyCopies() = runBlocking {
+        val id = "estimate-${UUID.randomUUID()}"
+        val healthy = "healthy-$id"
+        val stopped = Download(id, id, "No manifest", MAX_CHAPTER_PAGES + 1, 0, "Paused")
+        try {
+            app.dao.putDownload(stopped)
+            image(healthy, 0)
+            app.dao.putDownload(Download(healthy, healthy, "Healthy", 1, 1, "Complete"))
+            assertEquals(IntegrityReport(1, 0, 1, 1), DownloadMaintenance(app).scan(setOf(id, healthy)) {})
+            ChapterFiles.locked(id) {
+                markPageForRepair(app, id, 0)
+                reconcileDownload(app, id)
+            }
+            assertEquals(stopped, app.dao.download(id))
+            assertFalse(chapterStorageRoot(app, id).exists())
+        } finally {
+            listOf(id, healthy).forEach { chapterStorageRoot(app, it).deleteRecursively(); app.dao.removeDownload(it) }
+        }
+    }
+
     @Test fun scanContinuesAfterAnEntireChapterDirectoryIsMissing() = runBlocking {
         val token = UUID.randomUUID()
         val missing = "scan-a-$token"
