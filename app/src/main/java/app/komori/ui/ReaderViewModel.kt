@@ -817,30 +817,29 @@ class ReaderViewModel(
             selected.value = book
             showReaderCatalog(ReaderCatalog(book.id, emptyList(), rows, offline = true), saved)
             offlineLanguage = if (chooseStart) "*" else chapters.value.find { it.id == download.releaseId }?.language ?: "*"
+            val candidates = if (chooseStart) completeChapters(saved) else emptyList()
             val release =
                 if (chooseStart) {
-                    val complete = saved.filter { it.completeReaderCopy }.mapTo(hashSetOf()) { it.releaseId }
-                    val ordered = selectReaderChapters(chapters.value.filter { it.id in complete })
                     ChapterPolicy.start(
-                        ordered,
+                        candidates,
                         dao.shelf(book.id)?.lastRelease,
                         dao.observeProgressForManga(book.id)
                             .first()
                             .filter { it.completed }
                             .map { it.chapterKey }
                             .toSet(),
-                        settings.value.reread,
-                    ) ?: ordered.firstOrNull()
+                        reread = !startReading || settings.value.reread,
+                    )
                 } else chapters.value.find { it.id == download.releaseId }
             currentCoroutineContext().ensureActive()
             if (generation != detailGeneration || entry != navigationEntry.value ||
                 readGeneration != readEntryGeneration || selected.value?.id != book.id) return@task
+            chapterStatus.value = "Saved chapter list · Offline"
             if (release == null) {
-                if (startReading) notice.value = "No complete offline chapter is available. Open a partial copy from Downloads."
+                if (startReading) reportNoContinue(candidates)
                 return@task
             }
             offlineLanguage = release.language
-            chapterStatus.value = "Saved chapter list · Offline"
             if (startReading) read(release, completeOnly = chooseStart)
         }.also { detailJob = it }
     }
@@ -889,7 +888,7 @@ class ReaderViewModel(
                 if (!ownsDetails()) throw CancellationException()
             }
             fun startIfRequested() {
-                if (immediately && readGeneration == readEntryGeneration) startReading()
+                if (immediately && readGeneration == readEntryGeneration) startReading(automatic = true)
             }
             fun ownsContinue() = immediately && readGeneration == readEntryGeneration && openingSession == readerSession.value
             suspend fun continueUnread(
@@ -1116,6 +1115,17 @@ class ReaderViewModel(
                 preferences.value.find { it.mangaId == selected.value?.id }?.language.orEmpty())
 
     fun selectedChapters(): List<Release> = selectReaderChapters(chapters.value)
+
+    private fun completeChapters(saved: List<Download>): List<Release> {
+        val title = selected.value?.id
+        val complete = saved.filter { it.mangaId == title && it.completeReaderCopy }.mapTo(hashSetOf()) { it.releaseId }
+        // Filter before Smart Chapters so a partial translation cannot hide a complete alternative.
+        return selectReaderChapters(chapters.value.filter { it.id in complete })
+    }
+
+    internal fun startCandidates(saved: List<Download>): List<Release> =
+        if (offlineLanguage != null && sourceKey(selected.value?.id.orEmpty()) != "local") completeChapters(saved)
+        else selectedChapters()
 
     private fun selectReaderChapters(rows: List<Release>): List<Release> {
         val pref = preferences.value.find { it.mangaId == selected.value?.id }
@@ -1501,22 +1511,23 @@ class ReaderViewModel(
     }
 
     private fun reportNoContinue(candidates: List<Release>) {
-        notice.value = if (candidates.none { it.readable })
-            "No chapters match your language and group preferences."
-        else "You're caught up. Use Read again to start at the beginning."
+        notice.value = when {
+            offlineLanguage != null && candidates.none { it.readable } ->
+                "No complete offline chapter is available. Open a partial copy from Downloads."
+            offlineLanguage != null -> "No unread complete offline chapter is available. Use Read again or open a partial copy from Downloads."
+            candidates.none { it.readable } -> "No chapters match your language and group preferences."
+            else -> "You're caught up. Use Read again to start at the beginning."
+        }
     }
 
-    fun startReading(fromBeginning: Boolean = false): Job {
+    fun startReading(fromBeginning: Boolean = false, automatic: Boolean = false): Job {
         cancelReadEntry()
         val generation = readEntryGeneration
         val entry = navigationEntry.value
         val title = selected.value?.id
         val session = readerSession.value
         return task {
-            val available = if (offlineLanguage == null || sourceKey(title.orEmpty()) == "local") selectedChapters() else {
-                val complete = dao.observeDownloads().first().filter { it.completeReaderCopy }.mapTo(hashSetOf()) { it.releaseId }
-                selectReaderChapters(chapters.value.filter { it.id in complete })
-            }
+            val available = startCandidates(if (offlineLanguage == null) emptyList() else dao.observeDownloads().first())
             val last = shelf.value.find { it.mangaId == title }?.lastRelease
             val completed = dao.observeProgressForManga(title.orEmpty()).first()
                 .filter { it.completed }.map { it.chapterKey }.toSet()
@@ -1526,7 +1537,7 @@ class ReaderViewModel(
             val next =
                 if (fromBeginning) available.firstOrNull { it.readable }
                 else ChapterPolicy.start(available, last, completed,
-                    reread = offlineLanguage != null || sourceKey(title.orEmpty()) == "local")
+                    reread = !automatic && sourceKey(title.orEmpty()) == "local")
             if (next == null) {
                 reportNoContinue(available)
                 return@task

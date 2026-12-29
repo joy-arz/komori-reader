@@ -135,10 +135,13 @@ internal fun Details(
                 .distinctBy { it.id }
         }
     val metadata = remember(manga.tagsJson) { manga.metadata() }
-    val start = remember(selected, entry?.lastRelease, completed, progress != null) {
-        if (progress == null) null else detailReadingAction(selected, entry?.lastRelease, completed)
+    val startCandidates = remember(selected, downloadsSnapshot, readingLanguage, loading) {
+        vm.startCandidates(downloads)
     }
-    val canReadFirst = remember(selected) { selected.any { it.readable } }
+    val start = remember(startCandidates, entry?.lastRelease, completed, progress != null) {
+        if (progress == null) null else detailReadingAction(startCandidates, entry?.lastRelease, completed)
+    }
+    val canReadFirst = startCandidates.any { it.readable }
     val releasesByKey = remember(raw) { raw.groupBy { it.key } }
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = ShelfSpacing.Gutter).roundedScrollViewport(),
