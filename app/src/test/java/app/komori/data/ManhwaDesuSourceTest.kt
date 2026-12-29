@@ -57,7 +57,30 @@ class ManhwaDesuSourceTest {
             respond(manifest(protected = true))
             assertTrue(runCatching { source.pages(chapter.id) }.exceptionOrNull() is ContentFailure)
             respond(manifest().replace("https://images.example/1.jpg", "http://images.example/1.jpg"))
+            assertTrue("A short backup must not replace a two-page chapter",
+                runCatching { source.pages(chapter.id) }.exceptionOrNull() is ContentFailure)
+            respond(manifest().replace("https://images.example/1.jpg", "http://images.example/1.jpg")
+                .replace("\"https://images.example/backup.jpg\"", "\"https://images.example/b2.jpg\",\"https://images.example/b1.jpg\""))
+            assertEquals(listOf("https://images.example/b2.jpg", "https://images.example/b1.jpg"), source.pages(chapter.id))
+            respond(manifest().replace("https://images.example/", "http://images.example/"))
             assertTrue(runCatching { source.pages(chapter.id) }.exceptionOrNull() is ContentFailure)
+        }
+    }
+
+    @Test fun manhwaDesuDoesNotCountDuplicateOrForeignChapterLinksTowardDeclaredTotal() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val source = IndonesianComicSource(OkHttpClient(), "manhwadesu", server.url("/"))
+            server.enqueue(MockResponse().setBody("""
+                <button id="mdTabChapter">Chapters <small>2</small></button>
+                <div id="chapterlist"><ul>
+                  <li><a href="/sample-chapter-1/">Chapter 1</a></li>
+                  <li><a href="/sample-chapter-1">Duplicate</a></li>
+                  <li><a href="https://foreign.example/sample-chapter-2/">Foreign</a></li>
+                </ul></div>
+            """))
+            assertTrue(runCatching {
+                source.chapters(sourceId("manhwadesu", "/komik/sample/"))
+            }.exceptionOrNull() is ContentFailure)
         }
     }
 
@@ -287,6 +310,7 @@ class ManhwaDesuSourceTest {
             fun respond(html: String) = server.enqueue(MockResponse().setBody(html))
             respond("""
                 <div class="listupd popularslider">${dewasaCard("popular", "Popular")}</div>
+                <div class="listupd"><div class="bsx"><a href="/about/">Not a title</a></div></div>
                 <div class="bixbox"><div class="listupd">
                   ${dewasaCard("example", "Example")}${dewasaCard("example", "Duplicate")}
                 </div></div>
@@ -321,6 +345,14 @@ class ManhwaDesuSourceTest {
             assertEquals(1, genreNext.titles.size)
             assertFalse(genreNext.hasMore)
             assertEquals("/genres/drama/page/2/", server.takeRequest().requestUrl!!.encodedPath)
+
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/genres/drama/"))
+            respond("""<div class="listupd">${dewasaCard("example", "Page one again")}</div>""")
+            assertTrue(runCatching {
+                source.browse("", 2, BrowseFilter(tags = setOf("/genres/drama/")))
+            }.exceptionOrNull() is ContentFailure)
+            assertEquals("/genres/drama/page/2/", server.takeRequest().requestUrl!!.encodedPath)
+            assertEquals("/genres/drama/", server.takeRequest().requestUrl!!.encodedPath)
 
             val before = server.requestCount
             for (invalid in listOf(
@@ -372,7 +404,7 @@ class ManhwaDesuSourceTest {
             assertFalse(second.hasMore)
             assertEquals("2", server.takeRequest().requestUrl!!.queryParameter("page"))
 
-            val nextLink = "<" + server.url("/wp-json/wp/v2/search?page=4") + ">; rel=\"next\""
+            val nextLink = "<" + server.url("/wp-json/wp/v2/search?page=5") + ">; rel=\"next\""
             server.enqueue(MockResponse().setHeader("Link", nextLink).setBody("[]"))
             assertTrue(source.browse("si gadis", 4, BrowseFilter()).hasMore)
             assertEquals("4", server.takeRequest().requestUrl!!.queryParameter("page"))
@@ -380,6 +412,18 @@ class ManhwaDesuSourceTest {
             val previousLink = "<" + server.url("/wp-json/wp/v2/search?page=5") + ">; rel=\"prev\""
             server.enqueue(MockResponse().setHeader("Link", previousLink).setBody("[]"))
             assertFalse(source.browse("si gadis", 5, BrowseFilter()).hasMore)
+        }
+    }
+
+    @Test fun mangaPoiAcceptsExplicitEmptySearchButNotBrokenResults() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val source = IndonesianComicSource(OkHttpClient(), "mangapoi", server.url("/"))
+            server.enqueue(MockResponse().setBody("<main><div class='pagenon'><h2>No Post Found</h2></div></main>"))
+            val result = source.browse("unknown", 1, BrowseFilter())
+            assertTrue(result.titles.isEmpty())
+            assertFalse(result.hasMore)
+            server.enqueue(MockResponse().setBody("<main><h2>Catalog layout changed</h2></main>"))
+            assertTrue(runCatching { source.browse("unknown", 1, BrowseFilter()) }.exceptionOrNull() is ContentFailure)
         }
     }
 
@@ -564,6 +608,7 @@ class ManhwaDesuSourceTest {
               <div id="readerarea">
                 <img src="https://v1.rdkomik.xyz/page-1.jpg">
                 <img data-src="https://i3.wp.com/komikdewasa.art/wp-content/uploads/page-2.jpg">
+                <img data-src="/wp-content/uploads/loading.png" src="/wp-content/uploads/chapter/page-3.webp">
               </div>
               <div id="readerarea-loading"><img src="https://komikdewasa.art/readerarea.svg"></div>
               <div class="kln">
@@ -575,7 +620,16 @@ class ManhwaDesuSourceTest {
         assertEquals(listOf(
             "https://v1.rdkomik.xyz/page-1.jpg",
             "https://i3.wp.com/komikdewasa.art/wp-content/uploads/page-2.jpg",
+            "https://komikdewasa.art/wp-content/uploads/chapter/page-3.webp",
         ), nested.pages(chapter))
+        val malformed = sourceReturning("""
+            <div id="readerarea">
+                <img src="https://v1.rdkomik.xyz/page-1.jpg">
+                <img data-src="http://v1.rdkomik.xyz/page-2.jpg">
+                <img src="https://v1.rdkomik.xyz/page-3.jpg">
+            </div>
+        """)
+        assertTrue(runCatching { malformed.pages(chapter) }.exceptionOrNull() is ContentFailure)
     }
 
     @Test fun liveNativeKomikDewasaSmoke() = runBlocking<Unit> {

@@ -127,7 +127,11 @@ class SourceVerificationActivity : Activity() {
                     android.widget.Toast.makeText(this@SourceVerificationActivity, "Native catalog access verified", android.widget.Toast.LENGTH_SHORT).show()
                     setResult(RESULT_OK, Intent().putExtra("source", key)); finish()
                 } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { status.text = connectionMessage(e) }
+                catch (e: Exception) {
+                    status.text = if (key == "nhentai") {
+                        "${connectionMessage(e)}\nYou can still browse the site below if it loads. This does not confirm access in Discover or Downloads."
+                    } else connectionMessage(e)
+                }
                 finally { button.isEnabled = true }
             }
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))

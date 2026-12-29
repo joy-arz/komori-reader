@@ -567,6 +567,26 @@ class SourcesTest {
         }
     }
 
+    @Test fun nhentaiSeparatesVerificationFromCatalogParsingAndSkipsMalformedCards() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val source = WebSource("nhentai", server.url("/").toString().trimEnd('/'), MangaDex.client())
+            server.enqueue(MockResponse().setResponseCode(403).setHeader("cf-mitigated", "challenge"))
+            assertTrue(runCatching { source.browse("", 1, BrowseFilter()) }.exceptionOrNull() is SourceVerificationRequired)
+            server.enqueue(MockResponse().setBody("""
+                <div class="gallery"><a class="cover" href="mailto:broken"><div class="caption">Invalid</div></a></div>
+                <div class="gallery"><a class="cover" href="https://foreign.example/g/7/"><div class="caption">Foreign</div></a></div>
+                <div class="gallery"><a class="cover" href="/g/9"><img src="data:image/png;base64,a" data-src="https://images.example/thumb.webp"><div class="caption">Sample</div></a></div>
+                <div class="gallery"><a class="cover" href="/g/9/"><div class="caption">Duplicate</div></a></div>
+                <div class="gallery"><a class="cover" href="/g/10/"><div class="caption">No cover yet</div></a></div>
+                <div class="pagination"><a class="next" href="https://foreign.example/?page=2">Next</a></div>
+            """.trimIndent()))
+            val page = source.browse("", 1, BrowseFilter())
+            assertEquals(listOf("/g/9/", "/g/10/"), page.titles.map { sourcePath(it.id) })
+            assertEquals("https://images.example/thumb.webp", page.titles.first().cover)
+            assertFalse(page.hasMore)
+        }
+    }
+
     @Test
     fun nhentaiRejectsIncompleteAndMismatchedManifests() {
         val source = WebSource("nhentai", "https://example.com", MangaDex.client())

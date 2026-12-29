@@ -457,6 +457,8 @@ class WebSource(
                     .apply { if (form != null) post(form) }
                     .build()
             connectionRecovery.read(request) {
+                if (it.header("cf-mitigated").equals("challenge", ignoreCase = true) &&
+                    sourceOriginMatches(it.request.url)) throw SourceVerificationRequired(key)
                 if (!it.isSuccessful)
                     throw httpFailure(it, key)
                 val location = it.request.url
@@ -735,16 +737,34 @@ class WebSource(
         if (terms.isNotEmpty()) url.addQueryParameter("q", terms.joinToString(" "))
         addGallerySort(url, filter.sort)
         val d = document(url.build().toString().removePrefix(base))
-        return BrowsePage(parseBrowse(d), hasNext(d, page))
+        val titles = parseBrowse(d)
+        if (page == 1 && titles.isEmpty() && terms.isEmpty())
+            throw ContentFailure("Nhentai responded, but its catalog could not be read.")
+        return BrowsePage(titles, nhentaiHasNext(d, page))
+    }
+
+    private fun nhentaiHasNext(doc: Document, page: Int): Boolean {
+        val listing = doc.location().toHttpUrlOrNull() ?: return false
+        return doc.select("a[rel=next][href], .pagination a[href]").any { link ->
+            if (link.closest(".disabled, [aria-disabled=true]") != null) return@any false
+            val url = link.absUrl("href").toHttpUrlOrNull() ?: return@any false
+            sourceOriginMatches(url) && url.encodedPath.trimEnd('/') == listing.encodedPath.trimEnd('/') &&
+                url.queryParameter("page")?.toLongOrNull() == page.toLong() + 1
+        }
     }
 
     fun parseBrowse(doc: Document): List<Manga> {
         if (key == "nhentai")
             return doc.select(".gallery > a.cover[href]").mapNotNull { link ->
-                val path = link.absUrl("href").toHttpUrl().encodedPath
+                val gallery = link.absUrl("href").toHttpUrlOrNull()?.takeIf(::sourceOriginMatches)
+                    ?: return@mapNotNull null
+                val path = gallery.encodedPath.trimEnd('/') + "/"
                 val title = link.selectFirst(".caption")?.text().orEmpty()
-                val cover = link.selectFirst("img")?.absUrl("src").orEmpty()
-                if (!Regex("/g/\\d+/").matches(path) || title.isBlank() || !cover.startsWith("https://")) null
+                val img = link.selectFirst("img")
+                val cover = listOf("data-src", "data-lazy-src", "src").firstNotNullOfOrNull { attr ->
+                    img?.absUrl(attr)?.toHttpUrlOrNull()?.takeIf(::isSecureSourceOrigin)?.toString()
+                }.orEmpty()
+                if (!Regex("/g/\\d+/").matches(path) || title.isBlank()) null
                 else Manga(sourceId(key, path), title, "", cover,
                     tagsJson = coverLanguageTags(link.parent()?.classNames().orEmpty()
                         .filter { it.startsWith("lang-") }.mapNotNull { coverLanguage(it.removePrefix("lang-")) }))
