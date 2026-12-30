@@ -1,5 +1,10 @@
 # Komori changelog
 
+## 0.8.44
+
+- Remove embedded metadata from the README logo and support banner without changing the artwork.
+- Leave the Android app and its features unchanged from 0.8.43.
+
 ## 0.8.43
 
 - Show an empty result for MangaPoi searches with no matches. Keep valid KomikDewasa pages hosted on the source itself and reject malformed page lists or catalog redirects that return the wrong page.
