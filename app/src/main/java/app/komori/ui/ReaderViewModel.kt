@@ -828,7 +828,9 @@ class ReaderViewModel(
                             .filter { it.completed }
                             .map { it.chapterKey }
                             .toSet(),
-                        reread = !startReading || settings.value.reread,
+                        // Details can select a language without opening the reader. Only the
+                        // Downloaded route honors the legacy reread setting for remote titles.
+                        reread = !startReading || sourceKey(book.id) == "local" || settings.value.reread,
                     )
                 } else chapters.value.find { it.id == download.releaseId }
             currentCoroutineContext().ensureActive()
@@ -888,7 +890,7 @@ class ReaderViewModel(
                 if (!ownsDetails()) throw CancellationException()
             }
             fun startIfRequested() {
-                if (immediately && readGeneration == readEntryGeneration) startReading(automatic = true)
+                if (immediately && readGeneration == readEntryGeneration) startReading()
             }
             fun ownsContinue() = immediately && readGeneration == readEntryGeneration && openingSession == readerSession.value
             suspend fun continueUnread(
@@ -1524,7 +1526,7 @@ class ReaderViewModel(
         }
     }
 
-    fun startReading(fromBeginning: Boolean = false, automatic: Boolean = false): Job {
+    fun startReading(fromBeginning: Boolean = false): Job {
         cancelReadEntry()
         val generation = readEntryGeneration
         val entry = navigationEntry.value
@@ -1541,7 +1543,7 @@ class ReaderViewModel(
             val next =
                 if (fromBeginning) available.firstOrNull { it.readable }
                 else ChapterPolicy.start(available, last, completed,
-                    reread = !automatic && sourceKey(title.orEmpty()) == "local")
+                    reread = sourceKey(title.orEmpty()) == "local")
             if (next == null) {
                 reportNoContinue(available)
                 return@task
