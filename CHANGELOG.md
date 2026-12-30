@@ -1,5 +1,13 @@
 # Komori changelog
 
+## 0.8.45
+
+- **Downloaded** honors the saved reread setting. **Direct Read** still opens completed local imports, while remote **Offline Continue** no longer restarts completed chapters or clears their progress.
+- Protect published chapter files during download replacement, deletion, and compression recovery. Keep interrupted replacements from deleting the previous readable copy before the new one is ready.
+- Save Library title edits together and reject backup or edition-transfer references that would attach reading history to the wrong title.
+- Preserve search pagination through ManhwaDesu pages without comic results, reject mismatched Indonesian catalog redirects, and improve Nhentai pagination and cover selection. Native Nhentai access can still be blocked by the source's verification challenge.
+- Apply source consent consistently and prevent stale verification sessions from restoring cookies after a session reset.
+
 ## 0.8.44
 
 - Remove embedded metadata from the README logo and support banner without changing the artwork.
