@@ -820,6 +820,8 @@ class ReaderViewModel(
             val candidates = if (chooseStart) completeChapters(saved) else emptyList()
             val release =
                 if (chooseStart) {
+                    // Don't take the initial UI settings snapshot as the stored preference.
+                    val allowReread = !startReading || sourceKey(book.id) == "local" || app.settings.flow.first().reread
                     ChapterPolicy.start(
                         candidates,
                         dao.shelf(book.id)?.lastRelease,
@@ -830,7 +832,7 @@ class ReaderViewModel(
                             .toSet(),
                         // Details can select a language without opening the reader. Only the
                         // Downloaded route honors the legacy reread setting for remote titles.
-                        reread = !startReading || sourceKey(book.id) == "local" || settings.value.reread,
+                        reread = allowReread,
                     )
                 } else chapters.value.find { it.id == download.releaseId }
             currentCoroutineContext().ensureActive()

@@ -74,7 +74,7 @@ class ReadingAndBackgroundTest {
         val vm = withContext(Dispatchers.Main) { ReaderViewModel(app, Sources(client, client), online = { false }) }
         try {
             if (priorReread != reread) app.settings.set("reread", reread)
-            assertNotNull("Stored reread preference", withTimeoutOrNull(5000) { vm.settings.first { it.reread == reread } })
+            assertEquals("Stored reread preference", reread, app.settings.flow.first().reread)
             chapterDirectory(app, id).mkdirs()
             repeat(copy.total) { pageFile(app, id, it).writeBytes(png()) }
             app.dao.putManga(book)
