@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import app.komori.KomoriApp
 import app.komori.data.*
+import app.komori.domain.PaginationPolicy
 import app.komori.domain.Release
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
@@ -87,7 +88,10 @@ class MigrationViewModel internal constructor(
                 val found = discovery.request(old.sourceKey) { requests.browse(old.sourceKey, old.query, page) }
                 if (generation.get() != token) return@launch
                 val merged = ((if (more) old.results else emptyList()) + found.titles).distinctBy { it.id }
-                state.value = old.copy(results = merged, page = page + 1, hasMore = found.hasMore && merged.size > if (more) old.results.size else 0,
+                val previous = if (more) old.paginationIds else emptySet()
+                val seen = previous + found.paginationIds
+                state.value = old.copy(results = merged, page = page + 1, paginationIds = seen,
+                    hasMore = PaginationPolicy.hasNext(found.hasMore, previous.size, seen.size),
                     loading = false, selected = null, targets = emptyList(), plan = emptyList(), error = null)
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) { if (generation.get() == token) state.value = state.value.copy(loading = false, error = connectionMessage(error)) }
@@ -172,7 +176,8 @@ class MigrationViewModel internal constructor(
                             lastTarget = release.id
                         }
                     }
-                    app.dao.putManga(app.dao.manga(target.id) ?: target)
+                    if (app.dao.manga(book.id) == null) app.dao.putManga(book)
+                    if (app.dao.manga(target.id) == null) app.dao.putManga(target)
                     app.dao.putShelf((toShelf ?: fromShelf.copy(mangaId = target.id, lastRelease = null)).copy(saved = true, lastRelease = lastTarget,
                         status = if (toShelf == null && fromShelf.status == "Completed") "Reading" else toShelf?.status ?: fromShelf.status,
                         touched = System.currentTimeMillis()))
@@ -199,4 +204,5 @@ data class MigrationReview(
     val query: String = "", val sourceKey: String = "", val results: List<Manga> = emptyList(),
     val page: Int = 1, val hasMore: Boolean = false, val loading: Boolean = false, val error: String? = null,
     val applying: Boolean = false, val selected: Manga? = null, val targets: List<Release> = emptyList(), val plan: List<MigrationProgress> = emptyList(),
+    internal val paginationIds: Set<String> = emptySet(),
 )

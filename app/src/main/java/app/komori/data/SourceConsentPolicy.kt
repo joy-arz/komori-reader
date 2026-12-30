@@ -1,11 +1,26 @@
 package app.komori.data
 
+import java.io.File
+import java.io.IOException
+
 object SourceConsentPolicy {
     val adultSources = setOf("zap", "imhentai", "nhentai", "manhwa18", "manhwa18cc", "atsuadult") + indonesianSources
     const val defaultEnabled = "asura,hive,demonic,weeb,atsu"
     const val legacyEnabled = "demonic,weeb,zap,imhentai,nhentai,manhwa18,manhwa18cc"
 
     data class Initial(val enabled: String, val confirmed: Boolean)
+
+    /** Presence only; never stores consent or replaces explicit DataStore choices. */
+    internal fun inheritLegacyDefaults(existingData: Boolean, directory: File): Boolean {
+        val fresh = File(directory, "fresh-source-defaults")
+        if (existingData) return !fresh.exists()
+        try {
+            fresh.createNewFile()
+        } catch (_: IOException) {
+            // Storage failure must not enable legacy defaults on a new installation.
+        }
+        return false
+    }
 
     fun initial(existing: String?, legacyInstall: Boolean, confirmed: Boolean?): Initial {
         val enabled = existing ?: if (legacyInstall) legacyEnabled else defaultEnabled

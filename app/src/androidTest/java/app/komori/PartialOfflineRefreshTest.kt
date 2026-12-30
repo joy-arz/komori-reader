@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.test.platform.app.InstrumentationRegistry
 import app.komori.data.*
 import app.komori.ui.ReaderViewModel
+import app.komori.ui.detailReadingAction
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -15,6 +16,66 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PartialOfflineRefreshTest {
+    @Test fun offlineContinueNeverReplacesAnUnfinishedPartialVisitWithACompletedChapter() = runBlocking<Unit> {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as KomoriApp
+        val book = Manga(UUID.randomUUID().toString(), "Continue fixture", "", "")
+        val rows = (1..2).map { n ->
+            val id = "${book.id}-$n"
+            Chapter(id, book.id, """{"id":"$id","attributes":{"chapter":"$n","translatedLanguage":"en","pages":2},"relationships":[{"type":"manga","id":"${book.id}"}]}""")
+        }
+        val complete = Download(rows[0].id, book.id, "First", 2, 2, "Complete")
+        val partial = Download(rows[1].id, book.id, "Second", 2, 1, "Paused")
+        val finished = Progress(complete.releaseId, book.id, rows[0].release().key, 1, true)
+        val current = Progress(partial.releaseId, book.id, rows[1].release().key, 0, false, .25f)
+        val visit = Shelf(book.id, saved = true, lastRelease = partial.releaseId, touched = 123)
+        val client = okhttp3.OkHttpClient.Builder().addInterceptor { error("Offline means no network") }.build()
+        val vm = withContext(Dispatchers.Main) { ReaderViewModel(app, Sources(client, client), online = { false }) }
+        try {
+            app.dao.putManga(book)
+            app.dao.putShelf(visit)
+            app.dao.saveFeed(book.id, "en", rows)
+            app.dao.putProgress(finished)
+            app.dao.putProgress(current)
+            val copies = listOf(complete, partial)
+            val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+            try {
+                for (copy in copies) {
+                    chapterDirectory(app, copy.releaseId).mkdirs()
+                    repeat(copy.done) { index ->
+                        pageFile(app, copy.releaseId, index).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    }
+                    app.dao.putDownload(copy)
+                }
+            } finally { bitmap.recycle() }
+            withContext(Dispatchers.Main) { vm.open(book, immediately = true) }.join()
+            withTimeout(5000) { vm.notice.first { it?.contains("No unread complete") == true } }
+            assertNull(vm.reader.value)
+            withContext(Dispatchers.Main) { vm.readOffline(partial, chooseStart = true) }.join()
+            assertNull(vm.reader.value)
+            assertEquals(visit, app.dao.shelf(book.id))
+            assertEquals(finished, app.dao.progress(complete.releaseId))
+            assertEquals(current, app.dao.progress(partial.releaseId))
+            val action = withContext(Dispatchers.Main) {
+                detailReadingAction(vm.startCandidates(copies), visit.lastRelease, setOf(finished.chapterKey))
+            }
+            assertEquals("Read again", action?.label)
+            withContext(Dispatchers.Main) { vm.startReading(requireNotNull(action).fromBeginning) }.join()
+            withTimeout(5000) { vm.readerReady.first { it } }
+            assertEquals(complete.releaseId, vm.reader.value?.id)
+            assertEquals(0, vm.readerPage.value)
+            assertFalse(app.dao.progress(complete.releaseId)!!.completed)
+        } finally {
+            withContext(Dispatchers.Main) { vm.closeReader() }
+            vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+            rows.forEach { app.dao.removeDownload(it.id); chapterStorageRoot(app, it.id).deleteRecursively() }
+            for (table in listOf("progress", "shelf", "chapter_feeds", "chapter_index", "chapters", "manga")) {
+                val column = if (table == "manga") "id" else "mangaId"
+                app.database.openHelper.writableDatabase.execSQL("DELETE FROM $table WHERE $column = ?", arrayOf(book.id))
+            }
+            client.dispatcher.executorService.shutdown()
+        }
+    }
+
     @Test fun downloadedContinueSkipsPartialButExplicitOpenFindsItsIntactPage() = runBlocking<Unit> {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as KomoriApp
         val title = Manga(UUID.randomUUID().toString(), "Downloaded routes fixture", "", "")

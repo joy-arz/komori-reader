@@ -204,7 +204,6 @@ internal fun Library(vm: ReaderViewModel, discover: () -> Unit) {
             LibraryTab("Libraries", librarySection && !imagesSection) { librarySection = true; imagesSection = false }
             LibraryTab("Images", imagesSection) {
                 imagesSection = true
-                librarySection = false
                 closeSearch()
             }
         }

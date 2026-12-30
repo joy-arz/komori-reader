@@ -374,6 +374,27 @@ class ManhwaDesuSourceTest {
         }
     }
 
+    @Test fun komikDewasaNonTitleHitsAdvanceOnceAndNextLinksStillRequireTheRightListing() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val source = IndonesianComicSource(OkHttpClient(), "komikdewasa", server.url("/"))
+            val body = """[{"id":17,"type":"post","title":"News","url":"${server.url("/news/")}"}]"""
+            val endpoint = server.url("/wp-json/wp/v2/search")
+            server.enqueue(MockResponse().setHeader("X-WP-TotalPages", "3").setBody(body))
+            val first = source.browse("test", 1, BrowseFilter())
+            assertTrue(first.titles.isEmpty())
+            assertTrue(first.hasMore)
+            assertTrue(first.paginationIds.isNotEmpty())
+            server.enqueue(MockResponse().setHeader("Link", """<$endpoint?page=3>; type="application/json";rel = "next"; title="More"""").setBody(body))
+            val repeated = source.browse("test", 2, BrowseFilter())
+            assertTrue(repeated.hasMore)
+            assertEquals(first.paginationIds, repeated.paginationIds)
+            for (bad in listOf("$endpoint?page=2&search=other", "$endpoint?page=3", "https://other.example/wp-json/wp/v2/search?page=2")) {
+                server.enqueue(MockResponse().setHeader("Link", "<$bad>; rel=next").setBody(body))
+                assertFalse(source.browse("test", 1, BrowseFilter()).hasMore)
+            }
+        }
+    }
+
     @Test fun komikDewasaSearchUsesRestApiAndKeepsOnlyMangaResults() = runBlocking<Unit> {
         MockWebServer().use { server ->
             val source = IndonesianComicSource(OkHttpClient(), "komikdewasa", server.url("/"))

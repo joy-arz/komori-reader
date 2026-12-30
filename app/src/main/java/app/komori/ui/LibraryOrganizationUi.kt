@@ -73,7 +73,11 @@ internal fun CategoryManagerDialog(vm: ReaderViewModel, dismiss: () -> Unit) {
     deleting?.let { category ->
         AlertDialog(onDismissRequest = { deleting = null }, title = { Text("Delete ${category.name}?") },
             text = { Text("Titles, downloads and reading progress are kept.") },
-            confirmButton = { TextButton(onClick = { vm.deleteCategory(category.id); deleting = null }) { Text("Delete library") } },
+            confirmButton = { TextButton(onClick = {
+                if (editing?.id == category.id) { editing = null; name = "" }
+                vm.deleteCategory(category.id)
+                deleting = null
+            }) { Text("Delete library") } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } })
     }
 }

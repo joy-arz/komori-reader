@@ -119,13 +119,18 @@ class SourceVerificationActivity : Activity() {
             status.text = "Checking ${sourceNames[key]} through the app's native client…"
             scope.launch {
                 try {
-                    if (!SourceConsentPolicy.canUseSourceTools(key, app.settings.flow.first())) { finish(); return@launch }
-                    CookieManager.getInstance().flush()
-                    val result = app.source.browse(key, "", 1, BrowseFilter(), null)
-                    if (result.titles.isEmpty()) throw ContentFailure("The source responded, but no titles were parsed. Native catalog access is not confirmed.")
-                    if (key in atsumaruSources) resumeVerifiedAtsumaruDownloads(app)
-                    android.widget.Toast.makeText(this@SourceVerificationActivity, "Native catalog access verified", android.widget.Toast.LENGTH_SHORT).show()
-                    setResult(RESULT_OK, Intent().putExtra("source", key)); finish()
+                    app.sessions.verifyNative(key, test = {
+                        if (!SourceConsentPolicy.canUseSourceTools(key, app.settings.flow.first())) throw DiscoveryDenied()
+                        CookieManager.getInstance().flush()
+                        val result = app.source.browse(key, "", 1, BrowseFilter(), null)
+                        if (result.titles.isEmpty()) throw ContentFailure("The source responded, but no titles were parsed. Native catalog access is not confirmed.")
+                    }) {
+                        if (isFinishing || isDestroyed || !SourceConsentPolicy.canUseSourceTools(key, app.settings.flow.first()))
+                            return@verifyNative
+                        if (key in atsumaruSources) resumeVerifiedAtsumaruDownloads(app)
+                        android.widget.Toast.makeText(this@SourceVerificationActivity, "Native catalog access verified", android.widget.Toast.LENGTH_SHORT).show()
+                        setResult(RESULT_OK, Intent().putExtra("source", key)); finish()
+                    }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
                     status.text = if (key == "nhentai") {

@@ -817,30 +817,31 @@ class ReaderViewModel(
             selected.value = book
             showReaderCatalog(ReaderCatalog(book.id, emptyList(), rows, offline = true), saved)
             offlineLanguage = if (chooseStart) "*" else chapters.value.find { it.id == download.releaseId }?.language ?: "*"
+            val candidates = if (chooseStart) completeChapters(saved) else emptyList()
             val release =
                 if (chooseStart) {
-                    val complete = saved.filter { it.completeReaderCopy }.mapTo(hashSetOf()) { it.releaseId }
-                    val ordered = selectReaderChapters(chapters.value.filter { it.id in complete })
                     ChapterPolicy.start(
-                        ordered,
+                        candidates,
                         dao.shelf(book.id)?.lastRelease,
                         dao.observeProgressForManga(book.id)
                             .first()
                             .filter { it.completed }
                             .map { it.chapterKey }
                             .toSet(),
-                        settings.value.reread,
-                    ) ?: ordered.firstOrNull()
+                        // Details can select a language without opening the reader. Only the
+                        // Downloaded route honors the legacy reread setting for remote titles.
+                        reread = !startReading || sourceKey(book.id) == "local" || settings.value.reread,
+                    )
                 } else chapters.value.find { it.id == download.releaseId }
             currentCoroutineContext().ensureActive()
             if (generation != detailGeneration || entry != navigationEntry.value ||
                 readGeneration != readEntryGeneration || selected.value?.id != book.id) return@task
+            chapterStatus.value = "Saved chapter list · Offline"
             if (release == null) {
-                if (startReading) notice.value = "No complete offline chapter is available. Open a partial copy from Downloads."
+                if (startReading) reportNoContinue(candidates)
                 return@task
             }
             offlineLanguage = release.language
-            chapterStatus.value = "Saved chapter list · Offline"
             if (startReading) read(release, completeOnly = chooseStart)
         }.also { detailJob = it }
     }
@@ -1117,6 +1118,17 @@ class ReaderViewModel(
 
     fun selectedChapters(): List<Release> = selectReaderChapters(chapters.value)
 
+    private fun completeChapters(saved: List<Download>): List<Release> {
+        val title = selected.value?.id
+        val complete = saved.filter { it.mangaId == title && it.completeReaderCopy }.mapTo(hashSetOf()) { it.releaseId }
+        // Filter before Smart Chapters so a partial translation cannot hide a complete alternative.
+        return selectReaderChapters(chapters.value.filter { it.id in complete })
+    }
+
+    internal fun startCandidates(saved: List<Download>): List<Release> =
+        if (offlineLanguage != null && sourceKey(selected.value?.id.orEmpty()) != "local") completeChapters(saved)
+        else selectedChapters()
+
     private fun selectReaderChapters(rows: List<Release>): List<Release> {
         val pref = preferences.value.find { it.mangaId == selected.value?.id }
         val current = shelf.value.find { it.mangaId == selected.value?.id }?.lastRelease
@@ -1376,17 +1388,25 @@ class ReaderViewModel(
         }
     }
 
-    fun toggle(manga: Manga, liked: Boolean = false) = task {
+    // Details can be interactive before the first feed succeeds. Store the exact title
+    // alongside the user's change, without replacing richer metadata from a refresh.
+    private suspend fun editTitle(manga: Manga, edit: suspend (String) -> Unit) {
         mutation.withLock { database.withTransaction {
             if (dao.manga(manga.id) == null) dao.putManga(manga)
-            val old = dao.shelf(manga.id) ?: Shelf(manga.id)
-            dao.putShelf(if (liked) old.copy(liked = !old.liked) else old.copy(saved = !old.saved))
+            edit(manga.id)
         } }
     }
 
+    fun toggle(manga: Manga, liked: Boolean = false) = task {
+        editTitle(manga) { id ->
+            val old = dao.shelf(id) ?: Shelf(id)
+            dao.putShelf(if (liked) old.copy(liked = !old.liked) else old.copy(saved = !old.saved))
+        }
+    }
+
     fun status(manga: Manga, value: String) = task {
-        mutation.withLock {
-            val old = dao.shelf(manga.id) ?: Shelf(manga.id)
+        editTitle(manga) { id ->
+            val old = dao.shelf(id) ?: Shelf(id)
             dao.putShelf(old.copy(saved = true, status = value))
         }
     }
@@ -1399,13 +1419,14 @@ class ReaderViewModel(
     fun saveCategory(name: String, id: String? = null) = task {
         val clean = name.trim()
         require(clean.isNotEmpty() && clean.length <= 100) { "Category names must contain 1–100 characters." }
-        mutation.withLock {
+        mutation.withLock { database.withTransaction {
             val existing = dao.backupCategories()
+            require(id == null || existing.any { it.id == id }) { "This library no longer exists." }
             require(existing.none { it.id != id && it.name.equals(clean, true) }) { "A category with this name already exists." }
             require(id != null || existing.size < 1000) { "The category limit is 1,000." }
             dao.putCategory(LibraryCategory(id ?: java.util.UUID.randomUUID().toString(), clean,
                 existing.find { it.id == id }?.position ?: ((existing.maxOfOrNull { it.position } ?: -1) + 1)))
-        }
+        } }
     }
 
     fun libraryView(value: String, default: Boolean = false) = task { app.settings.libraryView(value, default) }
@@ -1424,7 +1445,10 @@ class ReaderViewModel(
     }
 
     fun deleteCategory(id: String) = task {
-        dao.deleteCategory(id)
+        mutation.withLock {
+            dao.deleteCategory(id)
+            shuffledLibraries.update { it - id }
+        }
         val current = app.settings.flow.first()
         if (current.libraryStart == "library:$id") app.settings.libraryView("library:", true)
         if (current.lastLibraryView == "library:$id") app.settings.libraryView("library:")
@@ -1452,18 +1476,18 @@ class ReaderViewModel(
     }
 
     fun titleLanguage(value: String) = task {
-        val id = selected.value?.id ?: return@task
+        val title = selected.value ?: return@task
         require(value.isEmpty() || value == "*" || value.matches(Regex("[a-z]{2,3}(?:-[A-Za-z]{2,8})*"))) { "Invalid language." }
-        mutation.withLock {
+        editTitle(title) { id ->
             dao.putTitlePreferences((dao.titlePreferences(id) ?: TitlePreferences(id)).copy(language = value))
         }
-        selected.value?.let { open(it) }
+        selected.value?.takeIf { it.id == title.id }?.let { open(it) }
     }
 
     fun group(id: String, strict: Boolean = false) {
-        val mangaId = selected.value?.id ?: return
+        val title = selected.value ?: return
         task {
-            mutation.withLock {
+            editTitle(title) { mangaId ->
                 val old = dao.titlePreferences(mangaId) ?: TitlePreferences(mangaId)
                 dao.putTitlePreferences(old.copy(groupId = id, strict = strict))
             }
@@ -1493,9 +1517,13 @@ class ReaderViewModel(
     }
 
     private fun reportNoContinue(candidates: List<Release>) {
-        notice.value = if (candidates.none { it.readable })
-            "No chapters match your language and group preferences."
-        else "You're caught up. Use Read again to start at the beginning."
+        notice.value = when {
+            offlineLanguage != null && candidates.none { it.readable } ->
+                "No complete offline chapter is available. Open a partial copy from Downloads."
+            offlineLanguage != null -> "No unread complete offline chapter is available. Use Read again or open a partial copy from Downloads."
+            candidates.none { it.readable } -> "No chapters match your language and group preferences."
+            else -> "You're caught up. Use Read again to start at the beginning."
+        }
     }
 
     fun startReading(fromBeginning: Boolean = false): Job {
@@ -1505,10 +1533,7 @@ class ReaderViewModel(
         val title = selected.value?.id
         val session = readerSession.value
         return task {
-            val available = if (offlineLanguage == null || sourceKey(title.orEmpty()) == "local") selectedChapters() else {
-                val complete = dao.observeDownloads().first().filter { it.completeReaderCopy }.mapTo(hashSetOf()) { it.releaseId }
-                selectReaderChapters(chapters.value.filter { it.id in complete })
-            }
+            val available = startCandidates(if (offlineLanguage == null) emptyList() else dao.observeDownloads().first())
             val last = shelf.value.find { it.mangaId == title }?.lastRelease
             val completed = dao.observeProgressForManga(title.orEmpty()).first()
                 .filter { it.completed }.map { it.chapterKey }.toSet()
@@ -1518,7 +1543,7 @@ class ReaderViewModel(
             val next =
                 if (fromBeginning) available.firstOrNull { it.readable }
                 else ChapterPolicy.start(available, last, completed,
-                    reread = offlineLanguage != null || sourceKey(title.orEmpty()) == "local")
+                    reread = sourceKey(title.orEmpty()) == "local")
             if (next == null) {
                 reportNoContinue(available)
                 return@task

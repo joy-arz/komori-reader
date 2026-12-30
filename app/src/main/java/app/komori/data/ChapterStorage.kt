@@ -13,7 +13,7 @@ private val transferTemporary = Regex("((page-[0-9]+-|chapter-control-)[0-9]+|[0
 private const val MAX_STAGED_MANIFEST_BYTES = 16L * 1024 * 1024
 internal const val MAX_CHAPTER_PAGES = 10_000
 
-private fun storageDigest(value: String) =
+internal fun storageDigest(value: String) =
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
 /** Keep existing legal path components in place; encoded routes over NAME_MAX never had a legacy file. */
@@ -150,11 +150,16 @@ internal class PublishedChapter(private val root: File) {
             throw ContentFailure("The chapter page list could not be saved safely.")
     }
 
-    /** Only an empty or positively owned replacement can be adopted for the new manifest. */
+    /** The worker passes the unpublished generation derived from the incoming manifest. */
     fun requireUsableReplacement(directory: File, pages: Int) {
         if (!existsOrLinked(directory)) return
         val files = stageFiles(directory)
-        if (files?.isEmpty() != true && !ownedStage(directory))
+        // A crash before the first manifest rename leaves only regular control temporaries.
+        // The caller removes them after validation. Never adopt pages without a manifest.
+        val uninitialized = files != null && files.all {
+            it.name.startsWith("chapter-control-") && transferTemporary.matches(it.name)
+        }
+        if (current() == directory || !uninitialized && !ownedStage(directory))
             throw StorageFailure("Could not verify replacement staging. Existing files were kept.")
         if (hasPendingCheckpointIn(directory) && pendingCheckpoint(directory) != pages)
             throw StorageFailure("The replacement checkpoint does not match the page list. Existing files were kept.")

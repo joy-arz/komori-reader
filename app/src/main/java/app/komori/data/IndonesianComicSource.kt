@@ -90,22 +90,30 @@ internal class IndonesianComicSource(
             val results = try { JSONArray(body) } catch (error: org.json.JSONException) {
                 throw ContentFailure("No $name search results could be read.")
             }
+            // WordPress paginates all posts. Even a page with no comic titles can
+            // advance the search; use stable hit IDs, never the requested offset.
+            val hits = linkedSetOf<String>()
             val titles = (0 until results.length()).mapNotNull { index ->
                 val result = results.optJSONObject(index) ?: return@mapNotNull null
+                val wpId = result.optLong("id")
+                if (wpId > 0) hits.add("wp:${result.optString("type")}:$wpId")
                 val path = route(result.optString("url"), titleRoute) ?: return@mapNotNull null
                 val title = Jsoup.parse(result.optString("title")).text().trim()
                     .takeIf { it.isNotEmpty() } ?: return@mapNotNull null
                 Manga(sourceId(key, path), title, "", "")
             }.distinctBy { it.id }
             val totalPages = response.header("X-WP-TotalPages")?.toIntOrNull()
-            val linkNext = response.headers("Link").flatMap { it.split(',') }.any { link ->
+            val linkNext = response.headers("Link").flatMap { it.split(Regex(",\\s*(?=<)")) }.any { link ->
                 val next = link.substringAfter('<', "").substringBefore('>').toHttpUrlOrNull()
-                val rel = link.substringAfter('>', "").trim()
-                next != null && (rel == "; rel=\"next\"" || rel == "; rel=next") &&
+                val rel = link.substringAfter('>', "").split(';').firstOrNull {
+                    it.substringBefore('=').trim().equals("rel", ignoreCase = true)
+                }?.substringAfter('=')?.trim()?.removeSurrounding("\"")
+                next != null && rel?.split(' ')?.any { it.equals("next", ignoreCase = true) } == true &&
                     sameOrigin(next) && next.encodedPath == url.encodedPath &&
+                    next.queryParameter("search")?.let { it == query } != false &&
                     next.queryParameter("page")?.toLongOrNull() == page.toLong() + 1
-            } == true
-            BrowsePage(titles, totalPages?.let { page < it } ?: linkNext)
+            }
+            BrowsePage(titles, totalPages?.let { page < it } ?: linkNext, paginationIds = hits.toList() + titles.map { it.id })
         }
     }
 
@@ -130,7 +138,9 @@ internal class IndonesianComicSource(
                 .apply { if (query.isNotBlank()) addQueryParameter("s", query) }.build()
         }
         val doc = document(url)
-        if (page > 1 && doc.location().toHttpUrlOrNull()?.encodedPath?.trimEnd('/') != url.encodedPath.trimEnd('/'))
+        val actual = doc.location().toHttpUrlOrNull()
+        if (page > 1 && (actual?.encodedPath?.trimEnd('/') != url.encodedPath.trimEnd('/') ||
+                actual.queryParameter("s").orEmpty() != url.queryParameter("s").orEmpty()))
             throw ContentFailure("$name returned a different catalog page.")
         val titles = (if (dewasa) {
             val lists = doc.select("div.listupd").filter { list ->

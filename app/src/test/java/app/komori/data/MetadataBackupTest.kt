@@ -181,6 +181,18 @@ class MetadataBackupTest {
     }
 
     @Test
+    fun lastReleaseCanOutliveItsChapterButCannotHaveTwoOwners() {
+        val base = fixture()
+        val second = Manga("title-2", "Another edition", "", "")
+        val snapshot = base.copy(manga = base.manga + second, chapters = emptyList(), progress = emptyList(),
+            shelf = base.shelf + Shelf(second.id, lastRelease = "chapter-2"))
+        assertEquals(snapshot.shelf, BackupCodec.decode(BackupCodec.encode(snapshot)).shelf)
+        assertThrows(InvalidBackup::class.java) {
+            BackupCodec.encode(snapshot.copy(shelf = base.shelf + Shelf(second.id, lastRelease = "chapter-1")))
+        }
+    }
+
+    @Test
     fun missingChapterCannotHideCrossTitleLastReadReferences() {
         rejected { root ->
             root.put("chapters", JSONArray())

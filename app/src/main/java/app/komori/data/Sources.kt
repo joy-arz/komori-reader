@@ -621,7 +621,7 @@ class WebSource(
                     if (key != "zap") addGallerySort(url, filter.sort)
                     return try {
                         val d = document(url.build().toString().removePrefix(base))
-                        BrowsePage(parseBrowse(d), hasNext(d, nativePage))
+                        BrowsePage(parseBrowse(d), if (key == "nhentai") nhentaiHasNext(d, nativePage) else hasNext(d, nativePage))
                     } catch (failure: SourceHttpException) {
                         if (zapCreator && failure.status == 404) BrowsePage(emptyList(), false) else throw failure
                     }
@@ -753,6 +753,11 @@ class WebSource(
         }
     }
 
+    private fun nhentaiCover(img: org.jsoup.nodes.Element?): String? =
+        listOf("data-src", "data-lazy-src", "src").firstNotNullOfOrNull { attr ->
+            img?.absUrl(attr)?.toHttpUrlOrNull()?.takeIf(::isSecureSourceOrigin)?.toString()
+        }
+
     fun parseBrowse(doc: Document): List<Manga> {
         if (key == "nhentai")
             return doc.select(".gallery > a.cover[href]").mapNotNull { link ->
@@ -760,10 +765,7 @@ class WebSource(
                     ?: return@mapNotNull null
                 val path = gallery.encodedPath.trimEnd('/') + "/"
                 val title = link.selectFirst(".caption")?.text().orEmpty()
-                val img = link.selectFirst("img")
-                val cover = listOf("data-src", "data-lazy-src", "src").firstNotNullOfOrNull { attr ->
-                    img?.absUrl(attr)?.toHttpUrlOrNull()?.takeIf(::isSecureSourceOrigin)?.toString()
-                }.orEmpty()
+                val cover = nhentaiCover(link.selectFirst("img")).orEmpty()
                 if (!Regex("/g/\\d+/").matches(path) || title.isBlank()) null
                 else Manga(sourceId(key, path), title, "", cover,
                     tagsJson = coverLanguageTags(link.parent()?.classNames().orEmpty()
@@ -859,7 +861,7 @@ class WebSource(
                 creatorsJson = metadata.first,
                 tagsJson = metadata.second,
                 title = d.selectFirst("#info h1.title")?.text()?.ifBlank { manga.title } ?: manga.title,
-                cover = d.selectFirst("#cover img")?.absUrl("src")?.ifBlank { manga.cover } ?: manga.cover,
+                cover = nhentaiCover(d.selectFirst("#cover img")) ?: manga.cover,
                 description = listOf(description, tags.takeIf { it.isNotEmpty() }?.joinToString(prefix = "Tags: "))
                     .filterNotNull().filter { it.isNotBlank() }.joinToString("\n\n").ifBlank { manga.description },
             )

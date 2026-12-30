@@ -12,7 +12,9 @@ import app.komori.data.ChapterFiles
 import app.komori.data.ContentFailure
 import app.komori.data.Download
 import app.komori.data.DownloadCoordinator
+import app.komori.data.DownloadMaintenance
 import app.komori.data.ImageFormats
+import app.komori.data.IntegrityReport
 import app.komori.data.LocalFiles
 import app.komori.data.Manga
 import app.komori.data.Progress
@@ -22,7 +24,10 @@ import app.komori.data.StorageFailure
 import app.komori.data.chapterDirectory
 import app.komori.data.chapterStorageRoot
 import app.komori.data.imageDigest
+import app.komori.data.markPageForRepair
 import app.komori.data.pageFile
+import app.komori.data.reconcileDownload
+import app.komori.data.repairMarker
 import app.komori.data.sourceId
 import app.komori.data.validImage
 import app.komori.data.writePageDigest
@@ -130,6 +135,29 @@ class CompressionStorageTest {
             assertEquals(installed, fixture.pages.indices.map { imageDigest(pageFile(app, fixture.id, it)) })
             fixture.pages.forEach { assertFalse(it.exists()); assertFalse(signature(it).exists()) }
             assertEquals("keep", unknown.readText())
+            assertRows(fixture)
+        }
+    }
+
+    @Test fun inspectionCannotQuarantineOrReclassifyAnUnsettledGeneration() = runBlocking<Unit> {
+        withChapter(listOf(detailedJpeg(185))) { fixture ->
+            val id = fixture.id
+            val root = chapterStorageRoot(app, id)
+            val interrupted = java.io.IOException("Interrupted retirement")
+            assertSame(interrupted, runCatching {
+                ChapterCompression.compress(app, id, afterPublication = { throw interrupted })
+            }.exceptionOrNull())
+            pageFile(app, id, 0).writeText("damaged replacement")
+            assertEquals(IntegrityReport(0, 0, 0, 1), DownloadMaintenance(app).scan(setOf(id)) {})
+            ChapterFiles.locked(id) {
+                markPageForRepair(app, id, 0)
+                reconcileDownload(app, id)
+                assertFalse(repairMarker(app, id, 0).exists())
+                ChapterCompression.recover(root, id)
+            }
+            assertUnchanged(fixture)
+            assertTrue(ChapterCompression.compress(app, id).savedBytes > 0)
+            assertFalse(ChapterCompression.hasJournal(root))
             assertRows(fixture)
         }
     }

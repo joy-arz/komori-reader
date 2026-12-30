@@ -340,8 +340,13 @@ class WorkManagerLifecycleTest {
                 fixture.failSecond = false
                 command(first, "queue")
                 complete(first)
+                // Room publishes Complete before the worker durably retires the old files.
+                // Wait for that separate boundary before exercising fixture deletion.
+                val publication = PublishedChapter(chapterStorageRoot(app, first))
+                waitFor("replacement checkpoint retirement") { !publication.hasPendingCheckpoint() }
                 assertNotEquals(oldDirectory, chapterDirectory(app, first))
                 assertNotEquals(oldManifest, java.io.File(chapterDirectory(app, first), "manifest").readText())
+                assertFalse("Previous manifest should be retired", java.io.File(oldDirectory, "manifest").exists())
                 assertEquals(1, fixture.count("${first}revision2", 0))
             } finally { command(first, "cleanup") }
         }
@@ -464,6 +469,40 @@ class WorkManagerLifecycleTest {
             ChapterFiles.releaseReader(owner)
             app.dao.removeDownload(id)
             root.deleteRecursively()
+        }
+    }
+
+    @Test fun oversizedRouteResolvesItsOwnCheckpointWithoutBlockingOrdinaryWork() = runBlocking<Unit> {
+        app.startupRecovery?.join()
+        val long = sourceId("hive", "/series/${id()}/chapter-${"x".repeat(9000)}")
+        val ordinary = id()
+        val client = OkHttpClient.Builder().addInterceptor { error("Recovery must not call the source") }.build()
+        val rows = listOf(long, "$long-other", ordinary)
+        Fixture().use { fixture ->
+            try {
+                for (key in rows) {
+                    val publication = PublishedChapter(chapterStorageRoot(app, key))
+                    val stage = publication.replacement("fixture")
+                    check(stage.mkdirs())
+                    java.io.File(stage, "manifest").writeText("fixture")
+                    writePageDigest(java.io.File(stage, "0.img").apply { writeBytes(fixture.bytes) })
+                    publication.publish(stage, 1)
+                    app.dao.putDownload(Download(key, key, "Same name", 0))
+                }
+                for (key in listOf(long, ordinary)) {
+                    downloadRequest(key, Settings(), attemptBase = 3)
+                    val input = chapterWorkInput(key, 3)
+                    assertEquals(3, input.getInt("attemptBase", 0))
+                    assertEquals(key.takeIf { it == ordinary }, input.getString("chapter"))
+                    val worker = TestListenableWorkerBuilder<ChapterDownloadWorker>(app).setInputData(input).build()
+                    assertEquals(ListenableWorker.Result.success(), worker.download(Sources(client, client)))
+                    assertEquals("Complete", app.dao.download(key)?.state)
+                    assertEquals("Queued", app.dao.download("$long-other")?.state)
+                }
+            } finally {
+                rows.forEach { app.dao.removeDownload(it); chapterStorageRoot(app, it).deleteRecursively() }
+                client.dispatcher.executorService.shutdown()
+            }
         }
     }
 

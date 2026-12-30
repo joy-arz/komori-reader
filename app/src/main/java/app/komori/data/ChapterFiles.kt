@@ -123,8 +123,10 @@ fun repairMarker(app: KomoriApp, id: String, page: Int) =
 /** Must be called under the chapter lock. File names persist the affected page indices. */
 internal suspend fun markPageForRepair(app: KomoriApp, id: String, page: Int, afterQuarantine: () -> Unit = {}) {
     val record = app.dao.download(id) ?: return
-    if (page !in 0 until record.total || record.state in DownloadPolicy.activeStates ||
-        PublishedChapter(chapterStorageRoot(app, id)).hasPendingCheckpoint()) return
+    val root = chapterStorageRoot(app, id)
+    if (record.total !in 1..MAX_CHAPTER_PAGES || page !in 0 until record.total ||
+        record.state in DownloadPolicy.activeStates || ChapterCompression.hasJournal(root) ||
+        PublishedChapter(root).hasPendingCheckpoint()) return
     val file = pageFile(app, id, page)
     val marker = repairMarker(app, id, page)
     currentCoroutineContext().ensureActive()
@@ -142,8 +144,9 @@ internal suspend fun markPageForRepair(app: KomoriApp, id: String, page: Int, af
 /** Must be called under the chapter lock, after a repair or integrity scan. */
 suspend fun reconcileDownload(app: KomoriApp, id: String) {
     val record = app.dao.download(id) ?: return
-    if (record.state in DownloadPolicy.activeStates || record.total <= 0 ||
-        PublishedChapter(chapterStorageRoot(app, id)).hasPendingCheckpoint()) return
+    val root = chapterStorageRoot(app, id)
+    if (record.state in DownloadPolicy.activeStates || record.total !in 1..MAX_CHAPTER_PAGES ||
+        ChapterCompression.hasJournal(root) || PublishedChapter(root).hasPendingCheckpoint()) return
     val directory = chapterDirectory(app, id)
     val valid =
         (0 until record.total).count {

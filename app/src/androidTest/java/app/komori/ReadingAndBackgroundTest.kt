@@ -35,6 +35,74 @@ class ReadingAndBackgroundTest {
     }
     private suspend fun until(check: suspend () -> Boolean) = withTimeout(10000) { while (!check()) delay(25) }
 
+    @Test fun directReadReopensCompletedImportAtPageOne() = completedCopyEntry { vm, book, _ ->
+        withContext(Dispatchers.Main) { vm.open(book, immediately = true) }.join()
+    }
+
+    @Test fun downloadedDirectReadAlsoReopensCompletedImport() = completedCopyEntry { vm, _, copy ->
+        withContext(Dispatchers.Main) { vm.readOffline(copy, chooseStart = true) }.join()
+    }
+
+    @Test fun storedRereadAppliesToDownloadedButNotRemoteOfflineContinue() =
+        completedCopyEntry(imported = false, reread = true) { vm, book, copy ->
+            val visit = app.dao.shelf(book.id)
+            val finished = app.dao.progress(copy.releaseId)
+            withContext(Dispatchers.Main) { vm.open(book, immediately = true) }.join()
+            val notice = withTimeoutOrNull(5000) { vm.notice.first { it != null } }
+            assertTrue("Notice: $notice, error: ${vm.error.value}", notice.orEmpty().contains("No unread complete"))
+            assertNull(vm.reader.value)
+            assertEquals(visit, app.dao.shelf(book.id))
+            assertEquals(finished, app.dao.progress(copy.releaseId))
+            vm.notice.value = null
+            withContext(Dispatchers.Main) { vm.readOffline(copy, chooseStart = true) }.join()
+        }
+
+    private fun completedCopyEntry(
+        imported: Boolean = true,
+        reread: Boolean = false,
+        open: suspend (ReaderViewModel, Manga, Download) -> Unit,
+    ) = runBlocking<Unit> {
+        val token = UUID.randomUUID().toString()
+        val book = Manga(if (imported) sourceId("local", "/book/$token/") else token, "Direct Read", "", "")
+        val id = if (imported) sourceId("local", "/chapter/$token/") else UUID.randomUUID().toString()
+        val row = Chapter(id, book.id, """{"id":"$id","attributes":{"chapter":"1","translatedLanguage":"en","pages":2},"relationships":[{"type":"manga","id":"${book.id}"}]}""")
+        val copy = Download(id, book.id, book.title, 2, 2, "Complete")
+        val finished = Progress(id, book.id, row.release().key, page = 1, completed = true)
+        val visit = Shelf(book.id, saved = true, lastRelease = id, touched = 123)
+        val priorReread = app.settings.flow.first().reread
+        val client = OkHttpClient.Builder().addInterceptor { error("Saved comic must not need the network") }.build()
+        val vm = withContext(Dispatchers.Main) { ReaderViewModel(app, Sources(client, client), online = { false }) }
+        try {
+            if (priorReread != reread) app.settings.set("reread", reread)
+            assertNotNull("Stored reread preference", withTimeoutOrNull(5000) { vm.settings.first { it.reread == reread } })
+            chapterDirectory(app, id).mkdirs()
+            repeat(copy.total) { pageFile(app, id, it).writeBytes(png()) }
+            app.dao.putManga(book)
+            app.dao.saveFeed(book.id, "en", listOf(row))
+            app.dao.putDownload(copy)
+            app.dao.putShelf(visit)
+            app.dao.putProgress(finished)
+
+            open(vm, book, copy)
+            val ready = withTimeoutOrNull(5000) { vm.readerReady.first { it } }
+            assertNotNull("Expected a reread: ${vm.notice.value} ${vm.readerError.value} ${vm.error.value}", ready)
+            assertEquals(id, vm.reader.value?.id)
+            assertEquals(0, vm.readerPage.value)
+            assertFalse(app.dao.progress(id)!!.completed)
+        } finally {
+            withContext(Dispatchers.Main) { vm.closeReader() }
+            vm.viewModelScope.coroutineContext.job.cancelAndJoin()
+            if (priorReread != reread) app.settings.set("reread", priorReread)
+            app.dao.removeDownload(id)
+            chapterStorageRoot(app, id).deleteRecursively()
+            for (table in listOf("progress", "shelf", "chapter_feeds", "chapter_index", "chapters", "manga")) {
+                val column = if (table == "manga") "id" else "mangaId"
+                app.database.openHelper.writableDatabase.execSQL("DELETE FROM $table WHERE $column = ?", arrayOf(book.id))
+            }
+            client.dispatcher.executorService.shutdown()
+        }
+    }
+
     @Test fun lastPageCompletesWithoutFinishAndExplicitReadRestartsAtPageOne() = runBlocking<Unit> {
         val token = UUID.randomUUID().toString()
         val book = Manga(sourceId("local", "/book/$token/"), "Reread fixture", "", "")

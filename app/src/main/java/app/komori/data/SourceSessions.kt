@@ -164,6 +164,17 @@ class SourceSessions(context: Context) {
     private val resetLock = Mutex()
     private val cookieWrites = SourceCookieEpochs()
 
+    /** Do not hold the reset lock during network I/O. Publish only in the same session. */
+    internal suspend fun verifyNative(key: String, test: suspend () -> Unit, publish: suspend () -> Unit) {
+        val hosts = sourceSessionHosts(key)
+        val before = resetLock.withLock { cookieWrites.snapshot(hosts) }
+        test()
+        resetLock.withLock {
+            currentCoroutineContext().ensureActive()
+            if (before == cookieWrites.snapshot(hosts)) publish()
+        }
+    }
+
     private fun rememberPath(url: String) {
         val parsed = url.toHttpUrlOrNull() ?: return
         if (parsed.encodedPath.length > 512 || ';' in parsed.encodedPath) return
@@ -198,6 +209,9 @@ class SourceSessions(context: Context) {
                 candidates.add(path)
                 path.indices.filter { path[it] == '/' }.forEach { candidates.add(path.take(it + 1)) }
             }
+            // Cookie matching accepts /g for /g/1/, but expiry requires the exact path.
+            candidates.toList().filter { it.length > 1 && it.endsWith('/') }
+                .forEach { candidates.add(it.dropLast(1)) }
             val names = candidates.take(256).flatMap { path ->
                 manager.getCookie("https://$host$path").orEmpty().split(';').map { it.substringBefore('=').trim() }
             }.filter { it.matches(Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]{1,256}")) }.distinct().take(64)
@@ -299,6 +313,9 @@ internal class SourceCookieEpochs {
     private val generations = mutableMapOf<String, Long>()
     private val resetting = mutableSetOf<String>()
     private val callEpoch = ThreadLocal<Map<String, Long>>()
+
+    fun snapshot(hosts: Set<String>): Map<String, Long> =
+        synchronized(lock) { hosts.associateWith { generations[it] ?: 0L } }
 
     fun <T> forCall(block: () -> T): T {
         val previous = callEpoch.get()

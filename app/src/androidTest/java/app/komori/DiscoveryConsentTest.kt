@@ -41,6 +41,48 @@ class DiscoveryConsentTest {
     private val title = Manga(sourceId("zap", "/gallery/91/"), "Fixture", "", "")
     private val creator = Creator(sourceId("zap", "/artist/fixture/"), "Fixture creator", "artist")
 
+    @Test fun chapterCheckRevocationKeepsBaselineAndBlocksNextRequestUntilReapproved() = runBlocking<Unit> {
+        val db = Room.inMemoryDatabaseBuilder(app, LibraryDatabase::class.java).build()
+        val allowed = approved().copy(libraryCheckHours = 12)
+        val settings = MutableStateFlow(allowed)
+        val access = libraryCheckAccess(settings, manual = false)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val second = title.copy(id = sourceId("zap", "/gallery/92/"))
+        try {
+            for (book in listOf(title, second)) {
+                db.dao().putManga(book)
+                db.dao().putShelf(Shelf(book.id, saved = true))
+            }
+            db.dao().saveFeed(title.id, "en", emptyList())
+            val before = db.dao().feed(title.id, "en")
+            val pending = async {
+                runCatching {
+                    refreshSavedChapters(db, access, title.id, allowed) {
+                        entered.complete(Unit)
+                        withContext(NonCancellable) { release.await() }
+                        emptyList()
+                    }
+                }.exceptionOrNull()
+            }
+            withTimeout(5000) { entered.await() }
+            settings.value = allowed.copy(enabledSources = "")
+            release.complete(Unit)
+            assertTrue(withTimeout(5000) { pending.await() } is DiscoveryDenied)
+            assertEquals(before, db.dao().feed(title.id, "en"))
+            assertTrue(runCatching {
+                refreshSavedChapters(db, access, second.id, allowed) { error("A revoked source cannot be fetched") }
+            }.exceptionOrNull() is DiscoveryDenied)
+            assertTrue(db.dao().observeLibraryUpdates().first().isEmpty())
+            settings.value = allowed
+            refreshSavedChapters(db, access, second.id, allowed) { emptyList() }
+            assertNotNull(db.dao().feed(second.id, "en"))
+        } finally {
+            release.complete(Unit)
+            db.close()
+        }
+    }
+
     @Test fun freshSettingsBlockDisabledMigrationDestination() = runBlocking {
         for (denied in listOf(Settings(), Settings(enabledSources = "zap"), Settings(adultSourcesConfirmed = true),
             approved().copy(preferencesUnavailable = true), Settings(enabledSources = ""))) {

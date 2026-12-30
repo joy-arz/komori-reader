@@ -97,10 +97,19 @@ data class TitlePreferences(
 
 data class BackupChapterOwner(val id: String, val mangaId: String, val isChapter: Boolean)
 
+// Keep preflight and export in sync. A restored edition link can be the only
+// remaining reference to either endpoint, even if neither edition is saved.
+private const val BACKUP_TITLE_IDS = """SELECT mangaId FROM shelf
+    UNION SELECT mangaId FROM progress
+    UNION SELECT mangaId FROM chapter_preferences
+    UNION SELECT mangaId FROM category_memberships
+    UNION SELECT fromId FROM migration_links
+    UNION SELECT toId FROM migration_links"""
+
 @Dao
 interface LibraryDao {
     @Query("""SELECT
-        (SELECT COUNT(*) FROM manga WHERE id IN (SELECT mangaId FROM shelf UNION SELECT mangaId FROM progress UNION SELECT mangaId FROM chapter_preferences UNION SELECT mangaId FROM category_memberships)) <= 10000 AND
+        (SELECT COUNT(*) FROM manga WHERE id IN ($BACKUP_TITLE_IDS)) <= 10000 AND
         (SELECT COUNT(*) FROM shelf) <= 10000 AND
         (SELECT COUNT(*) FROM chapters WHERE id IN (SELECT releaseId FROM progress UNION SELECT lastRelease FROM shelf)) <= 50000 AND
         (SELECT COUNT(*) FROM progress) <= 50000 AND
@@ -110,7 +119,7 @@ interface LibraryDao {
     suspend fun backupCountsWithinLimits(): Boolean
 
     @Query("""SELECT
-        COALESCE((SELECT SUM(length(CAST(id || title || description || cover || creatorsJson || status || tagsJson AS BLOB))) FROM manga WHERE id IN (SELECT mangaId FROM shelf UNION SELECT mangaId FROM progress UNION SELECT mangaId FROM chapter_preferences UNION SELECT mangaId FROM category_memberships)), 0) +
+        COALESCE((SELECT SUM(length(CAST(id || title || description || cover || creatorsJson || status || tagsJson AS BLOB))) FROM manga WHERE id IN ($BACKUP_TITLE_IDS)), 0) +
         COALESCE((SELECT SUM(length(CAST(id || mangaId || json AS BLOB))) FROM chapters WHERE id IN (SELECT releaseId FROM progress UNION SELECT lastRelease FROM shelf)), 0) +
         COALESCE((SELECT SUM(length(CAST(releaseId || mangaId || chapterKey AS BLOB))) FROM progress), 0) +
         COALESCE((SELECT SUM(length(CAST(mangaId || status || COALESCE(lastRelease, '') AS BLOB))) FROM shelf), 0) +
@@ -122,7 +131,7 @@ interface LibraryDao {
     """)
     suspend fun backupSizeEstimate(): Long
 
-    @Query("SELECT * FROM manga WHERE id IN (SELECT mangaId FROM shelf UNION SELECT mangaId FROM progress UNION SELECT mangaId FROM chapter_preferences UNION SELECT mangaId FROM category_memberships) ORDER BY id")
+    @Query("SELECT * FROM manga WHERE id IN ($BACKUP_TITLE_IDS) ORDER BY id")
     suspend fun backupManga(): List<Manga>
 
     @Query("SELECT id FROM manga") suspend fun allMangaIds(): List<String>

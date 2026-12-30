@@ -24,6 +24,9 @@ class KomoriApp : Application(), ImageLoaderFactory {
         super.onCreate()
         legacySourceInstall = getDatabasePath("komori.db").exists() ||
             java.io.File(filesDir, "datastore/settings.preferences_pb").exists()
+        // Room recovery and UI collectors can create the database before DataStore's
+        // first edit. Record fresh provenance before either has a chance to run.
+        inheritSourceDefaults = SourceConsentPolicy.inheritLegacyDefaults(legacySourceInstall, noBackupFilesDir)
         startupRecovery = applicationScope.launch {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { AppUpdates.recoverTemporaryFiles(this@KomoriApp) }
@@ -52,7 +55,8 @@ class KomoriApp : Application(), ImageLoaderFactory {
     val dao
         get() = database.dao()
 
-    val settings by lazy { SettingsStore(this, legacySourceInstall) }
+    private var inheritSourceDefaults = false
+    val settings by lazy { SettingsStore(this, inheritSourceDefaults) }
     val sessions by lazy { SourceSessions(this) }
     val source by lazy { Sources(sessions.client(), MangaDex.client()) }
 

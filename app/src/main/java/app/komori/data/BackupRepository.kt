@@ -116,14 +116,12 @@ class BackupRepository(private val database: LibraryDatabase) {
         rows.map(id).distinct().chunked(400).flatMap { query(it) }.toSet()
 
     private suspend fun checkOwners(backup: MetadataBackup): Set<String> {
-        val expected = (backup.chapters.map { it.id to it.mangaId } +
-            backup.progress.map { it.releaseId to it.mangaId } +
-            backup.shelf.mapNotNull { row -> row.lastRelease?.let { it to row.mangaId } }).groupBy({ it.first }, { it.second })
+        val expected = backup.releaseOwners()
         val chapters = mutableSetOf<String>()
         // Each ID is bound four times by the UNION query. Stay below SQLite's older 999 limit.
         for (ids in expected.keys.chunked(200)) {
             for (owner in dao.backupReleaseOwners(ids)) {
-                if (expected.getValue(owner.id).any { it != owner.mangaId }) throw InvalidBackup(
+                if (expected.getValue(owner.id) != owner.mangaId) throw InvalidBackup(
                     "A chapter identifier already belongs to another title on this device. Nothing was restored."
                 )
                 if (owner.isChapter) chapters += owner.id
