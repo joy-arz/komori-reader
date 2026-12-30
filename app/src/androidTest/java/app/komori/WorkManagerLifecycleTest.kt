@@ -340,8 +340,13 @@ class WorkManagerLifecycleTest {
                 fixture.failSecond = false
                 command(first, "queue")
                 complete(first)
+                // Room publishes Complete before the worker durably retires the old files.
+                // Wait for that separate boundary before exercising fixture deletion.
+                val publication = PublishedChapter(chapterStorageRoot(app, first))
+                waitFor("replacement checkpoint retirement") { !publication.hasPendingCheckpoint() }
                 assertNotEquals(oldDirectory, chapterDirectory(app, first))
                 assertNotEquals(oldManifest, java.io.File(chapterDirectory(app, first), "manifest").readText())
+                assertFalse("Previous manifest should be retired", java.io.File(oldDirectory, "manifest").exists())
                 assertEquals(1, fixture.count("${first}revision2", 0))
             } finally { command(first, "cleanup") }
         }
