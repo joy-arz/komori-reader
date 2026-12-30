@@ -9,7 +9,7 @@ Built with Kotlin and Compose. Native online and offline reading.
 
 <br>
 
-[![Release](https://img.shields.io/badge/release-0.8.44-A3E635?style=for-the-badge&labelColor=0A0A0A)](https://github.com/joy-arz/komori-reader/releases/latest)
+[![Release](https://img.shields.io/badge/release-0.8.45-A3E635?style=for-the-badge&labelColor=0A0A0A)](https://github.com/joy-arz/komori-reader/releases/latest)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-A3E635?style=for-the-badge&logo=android&logoColor=A3E635&labelColor=0A0A0A)](#install)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Compose-A3E635?style=for-the-badge&logo=kotlin&logoColor=A3E635&labelColor=0A0A0A)](#build)
 [![No ads](https://img.shields.io/badge/no%20ads-no%20analytics-A3E635?style=for-the-badge&labelColor=0A0A0A)](#features)
@@ -31,7 +31,7 @@ Built with Kotlin and Compose. Native online and offline reading.
 
 <br>
 
-> **Komori 0.8.44 is available.** Android 8.0 and newer. Install the signed APK over your existing app to preserve your Library, progress, and downloads.
+> **Komori 0.8.45 is available.** Android 8.0 and newer. Install the signed APK over your existing app to preserve your Library, progress, and downloads.
 
 ---
 
@@ -193,7 +193,7 @@ MangaDex and scanlation groups are credited in the application. This is an indep
 
 <div align="center">
 
-### [Download komori-0.8.44.apk](https://github.com/joy-arz/komori-reader/releases/download/v0.8.44/komori-0.8.44.apk)
+### [Download komori-0.8.45.apk](https://github.com/joy-arz/komori-reader/releases/download/v0.8.45/komori-0.8.45.apk)
 
 </div>
 
@@ -202,13 +202,13 @@ Or open [GitHub Releases](https://github.com/joy-arz/komori-reader/releases) and
 Full releases and earlier alpha builds use the same private release key. Install over your existing app to keep your Library, downloads and reading progress.
 
 <!-- VIRUSTOTAL:START -->
-### VirusTotal scan · 0.8.44
+### VirusTotal scan · 0.8.45
 
-[![VirusTotal result for Komori 0.8.44](docs/security/virustotal/0.8.44.svg)](https://www.virustotal.com/gui/file/e30d672684df7ee8b4d71b6394e7c04acaf23a5ec05d09b2907d8c82c6c61220/detection)
+[![VirusTotal result for Komori 0.8.45](docs/security/virustotal/0.8.45.svg)](https://www.virustotal.com/gui/file/f552a58a59f471d8ee7c5fcf8ff9803c39bd05465ae32e27dba99ee1c7453b49/detection)
 
-**0 malicious · 0 suspicious · 68 undetected.** [Open this APK’s VirusTotal report](https://www.virustotal.com/gui/file/e30d672684df7ee8b4d71b6394e7c04acaf23a5ec05d09b2907d8c82c6c61220/detection).
+**0 malicious · 0 suspicious · 68 undetected.** [Open this APK’s VirusTotal report](https://www.virustotal.com/gui/file/f552a58a59f471d8ee7c5fcf8ff9803c39bd05465ae32e27dba99ee1c7453b49/detection).
 
-APK: `komori-0.8.44.apk` · SHA-256: `e30d672684df7ee8b4d71b6394e7c04acaf23a5ec05d09b2907d8c82c6c61220`.
+APK: `komori-0.8.45.apk` · SHA-256: `f552a58a59f471d8ee7c5fcf8ff9803c39bd05465ae32e27dba99ee1c7453b49`.
 
 This is a point-in-time result for this exact APK, separate from Google Play Protect’s installation checks.
 <!-- VIRUSTOTAL:END -->
